@@ -9,7 +9,7 @@ import numpy as np
 import pandas as pd
 
 import gmeterpy.units as u
-from gmeterpy.models.vgg import FloatingGravityFitResults
+from gmeterpy.models.vgg import FloatingGravityFitResults, PolynomialVerticalGravity
 
 from .input import resolve_columns
 
@@ -44,7 +44,7 @@ def write_report(
         Station name shown in the fit summary.
     data : pandas.DataFrame, optional
         Original tie table. Printed with its original column names, units,
-        and row order when supplied.
+        and row order when supplied. Mapped ties include original row numbers.
     input_source : str, optional
         Source label accepted for compatibility with earlier callers.
     columns : mapping, optional
@@ -68,25 +68,13 @@ def write_report(
 
     Notes
     -----
-    The fit summary includes the report generation time in UTC. The
-    Review section records exclusions and ties to check in the final fit. The transfer model
-    section gives its full-precision
-    coefficients, covariance, and base units. The full fit lists all
-    parameters and their regression covariance. Each covariance entry has
-    the product of the corresponding parameter units.
-    Predictions use metres for heights, microgals for gravity differences,
-    and microgals per metre for average gradients.
-    Prediction uncertainties have coverage factor k = 1 and are shown
-    with two significant digits when nonzero. A prediction is flagged
-    as extrapolated if either height is outside the fitted height range.
-
-    For each pair of control heights :math:`h_j>h_i`, the reported
-    average gradient and its standard uncertainty are
-
-    .. math::
-
-       \bar\gamma = \frac{\Delta g_{ij}}{h_j-h_i},
-       \qquad u(\bar\gamma)=\frac{u(\Delta g_{ij})}{|h_j-h_i|}.
+    The fit summary includes the report generation time in UTC. The Review
+    section records exclusions and ties to check in the final fit. The transfer model
+    section gives its full-precision coefficients, covariance, and base
+    units, and summarizes transfer uncertainty, the fitted gradient range,
+    and departure from the line joining the fitted endpoints. Heights are
+    treated as exact. The full fit lists all parameters and their regression
+    covariance. Each entry has the product of the corresponding parameter units.
     """
 
     observations = results.observations
@@ -112,17 +100,17 @@ def write_report(
         f"offset[run={run}]": f"offset[{run}]" for run in offset_min_heights.index
     }
 
-    h_control = np.array(
-        [0.000, 0.05, 0.130, 0.270, 0.700, 0.720, 0.900, 1.000, 1.200, 1.300, 1.4]
-    )
-    initial, final = np.triu_indices(len(h_control), k=1)
     model = results.fitted_model
     coefficients = model.coefficients
     covariance = model.covariance
     if covariance is None:
         raise ValueError("Coefficient covariance is required to report uncertainty")
-    predictions = results.prediction_table(
-        h_control[initial] * u.m, h_control[final] * u.m
+    maximum_to_zero = model.max_transfer_uncertainty(
+        observed_min * u.m, observed_max * u.m, destination=0 * u.m
+    )
+    assert maximum_to_zero is not None
+    transfer_diagnostics = _transfer_diagnostics(
+        model, observed_min, observed_max, maximum_to_zero
     )
     inspection = []
     if held_out_ties is None:
@@ -135,7 +123,7 @@ def write_report(
                 or ties_by_set is None
                 or set_id not in ties_by_set.groups
             ):
-                levels = ", ".join(f"{h:.6g}" for h in heights)
+                levels = ", ".join(f"{h:.4g}" for h in heights)
                 inspection.append(
                     f"Set {set_id}: check ties involving the flagged heights "
                     f"({levels} m). Check every tie if the reference height is flagged."
@@ -147,8 +135,8 @@ def write_report(
             if len(ties) == 1:
                 target_height = float(first_tie[source_columns["h2"]])
                 inspection.append(
-                    f"Set {set_id}: check the {reference_height:.6g} to "
-                    f"{target_height:.6g} {height_unit} tie."
+                    f"Set {set_id}: check the {reference_height:.4g} to "
+                    f"{target_height:.4g} {height_unit} tie."
                 )
                 continue
             if np.isclose(
@@ -156,13 +144,13 @@ def write_report(
             ).any():
                 inspection.append(
                     f"Set {set_id}: check all ties. The shared reference height "
-                    f"({reference_height:.6g} {height_unit}) is flagged."
+                    f"({reference_height:.4g} {height_unit}) is flagged."
                 )
             else:
                 for height in heights:
                     inspection.append(
-                        f"Set {set_id}: check ties from {reference_height:.6g} {height_unit} "
-                        f"to {height * u.m.to(height_unit):.6g} {height_unit}."
+                        f"Set {set_id}: check ties from {reference_height:.4g} {height_unit} "
+                        f"to {height * u.m.to(height_unit):.4g} {height_unit}."
                     )
     held_out_check = ""
     if held_out_ties is not None:
@@ -177,6 +165,7 @@ def write_report(
             inspected,
             tie_tolerance,
             held_out_transfers,
+            maximum_to_zero[0].to_value(u.uGal),
         )
 
     note = (review_note or "").strip()
@@ -188,10 +177,6 @@ def write_report(
             ("Method", results.method_name),
             ("Polynomial degree", model.degree),
             (
-                "Observed height range",
-                f"{observed_min:.3f} to {observed_max:.3f} m",
-            ),
-            (
                 "Ties used" if excluded_sets else "Input ties",
                 len(observations) - number_of_sets,
             ),
@@ -199,15 +184,13 @@ def write_report(
             ("Fitted level observations", f"{results.number_of_observations:.0f}"),
             ("Fitted parameters", results.number_of_unknowns),
             ("Residual degrees of freedom", f"{results.degrees_of_freedom:.0f}"),
-            ("Residual standard deviation", f"{results.s0:.3g} uGal"),
-            ("Sum of squared residuals", f"{res.ssr:.6g} uGal^2"),
+            ("Residual standard deviation", f"{results.s0:.4g} uGal"),
+            ("Sum of squared residuals", f"{res.ssr:.4g} uGal^2"),
         ]
         exclusion_summary = str(len(excluded_sets))
         if excluded_sets:
             exclusion_summary += f" (IDs {', '.join(map(str, excluded_sets))})"
         fit_summary.append(("Excluded sets", exclusion_summary))
-        if held_out_ties is not None:
-            fit_summary.append(("Inspection threshold", f"{tie_tolerance:g} uGal"))
         f.write("Fit summary:\n" + 12 * "*" + "\n")
         for label, value in fit_summary:
             f.write(f"{label:<28} {value}\n")
@@ -237,25 +220,33 @@ def write_report(
 
         f.write("Transfer model:\n" + 15 * "*" + "\n")
         coefficient_names = [f"a{k}" for k in range(model.degree + 1)]
+        height_powers = ["1"]
+        height_powers.extend(f"h^{k}" for k in range(1, model.degree + 1))
         polynomial_terms = ["a0"]
         polynomial_terms.extend(
-            "a1*h" if k == 1 else f"a{k}*h^{k}" for k in range(1, model.degree + 1)
+            f"{name}*{power}"
+            for name, power in zip(
+                coefficient_names[1:], height_powers[1:], strict=True
+            )
         )
         difference_terms = ["0"]
-        difference_terms.extend(
-            "h2 - h1" if k == 1 else f"h2^{k} - h1^{k}"
-            for k in range(1, model.degree + 1)
-        )
+        difference_terms.extend(f"h2^{k} - h1^{k}" for k in range(1, model.degree + 1))
         covariance_rows = ",\n".join(f"    {row}" for row in covariance.tolist())
         f.write(
-            "Use heights in metres. Gravity differences and uncertainties are in uGal.\n\n"
+            "Use heights in metres.\n"
+            "Gravity differences and uncertainties are in uGal.\n\n"
             "Gravity difference\n"
-            f"  g(h) = {' + '.join(polynomial_terms)}\n"
-            "  delta_g = g(h2) - g(h1)\n\n"
+            f"  a = [{', '.join(coefficient_names)}]^T\n"
+            f"  h = [{', '.join(height_powers)}]  (height vector)\n"
+            f"  g(h) = {' + '.join(polynomial_terms)} = h @ a\n"
+            "  delta_g = g(h2) - g(h1) = (h2 - h1) @ a\n\n"
             "Standard uncertainty (k = 1)\n"
-            f"  d = [{', '.join(difference_terms)}]\n"
-            "  u(delta_g) = sqrt(d @ C @ d.T)\n"
+            f"  d = h2 - h1 = [{', '.join(difference_terms)}]\n"
+            "  u(delta_g) = sqrt(d @ C @ d^T)\n"
             "  Transfer heights are treated as exact.\n\n"
+        )
+        f.write(transfer_diagnostics)
+        f.write(
             "Full-precision coefficients and covariance\n"
             f"a and the rows and columns of C follow the order [{', '.join(coefficient_names)}].\n"
             f"a = {coefficients.tolist()}\n"
@@ -271,9 +262,9 @@ def write_report(
                 unit = "uGal/m"
             elif order > 1:
                 unit = f"uGal/m^{order}"
-            uncertainty = "fixed" if order == 0 and sigma == 0 else f"{sigma:.6g}"
+            uncertainty = "fixed" if order == 0 and sigma == 0 else f"{sigma:.4g}"
             parameters.append(
-                (f"a{order}", "", f"{coefficient:.6g}", uncertainty, unit)
+                (f"a{order}", "", f"{coefficient:.4g}", uncertainty, unit)
             )
 
         estimates, uncertainties = results.params, results.sigma
@@ -282,9 +273,9 @@ def write_report(
             parameters.append(
                 (
                     offset_names[name],
-                    f"{height:.3f}",
-                    f"{estimates[name]:.6g}",
-                    f"{uncertainties[name]:.6g}",
+                    f"{height:.4g}",
+                    f"{estimates[name]:.4g}",
+                    f"{uncertainties[name]:.4g}",
                     "uGal",
                 )
             )
@@ -306,11 +297,12 @@ def write_report(
         f.write(
             "Full covariance matrix\n"
             "Entries use products of parameter units.\n"
-            + covariance_table.to_string(index=False, float_format="{:.6g}".format)
+            + covariance_table.to_string(index=False, float_format="{:.4g}".format)
             + "\n\n"
         )
 
         if data is not None:
+            data_table = data
             f.write("Data:\n")
             f.write(5 * "*" + "\n")
             if excluded_sets:
@@ -327,33 +319,68 @@ def write_report(
                     f"Input heights ({source_columns['h1']}, {source_columns['h2']}) in {height_unit}. "
                     f"Gravity differences ({source_columns['delta_g']}) in {gravity_unit}.\n"
                 )
-            f.write(data.to_string(index=False, na_rep="", float_format=str) + "\n\n")
-
-        f.write("Prediction table:\n")
-        f.write(18 * "*" + "\n")
-        f.write(
-            f"{'h1 --> h2 (m)':<15} {'Gravity diff. (uGal)':>21} "
-            f"{'Mean grad. (uGal/m)':>21}  Extrap.\n"
-        )
-        for (
-            start,
-            end,
-            difference,
-            sigma,
-            gradient,
-            gradient_sigma,
-            extrapolated,
-        ) in predictions.itertuples(index=False, name=None):
-            interval = f"{start:.3f} --> {end:.3f}"
-            transfer = _format_uncertainty(difference, sigma)
-            mean_gradient = _format_uncertainty(gradient, gradient_sigma)
+                rows = pd.Series(range(1, len(data) + 1), name="Row")
+                data_table = pd.concat(
+                    [rows, data.reset_index(drop=True)], axis="columns"
+                )
             f.write(
-                f"{interval:<15} {transfer:>21} {mean_gradient:>21}  "
-                f"{'yes' if extrapolated else 'no'}\n"
+                data_table.to_string(index=False, na_rep="", float_format=str) + "\n\n"
             )
-            if end == h_control[-1]:
-                f.write("\n")
-        f.write("\n")
+
+
+def _transfer_diagnostics(
+    model: PolynomialVerticalGravity,
+    lower_height: float,
+    upper_height: float,
+    maximum_to_zero: tuple[u.Quantity, u.Quantity, u.Quantity],
+) -> str:
+    """Format the model's behavior over the fitted interval."""
+    lower, upper = lower_height * u.m, upper_height * u.m
+
+    maximum = model.max_transfer_uncertainty(lower, upper)
+    transfer_summary = "Optimization failed"
+    if maximum is not None:
+        uncertainty, start, end = maximum
+        transfer_summary = f"{uncertainty.to_value(u.uGal):.4g} uGal"
+        if uncertainty.value > 0:
+            transfer_summary += (
+                f" from {start.to_value(u.m):.4g} to {end.to_value(u.m):.4g} m"
+            )
+
+    uncertainty, start, _ = maximum_to_zero
+    zero_transfer_summary = f"{uncertainty.to_value(u.uGal):.4g} uGal"
+    if uncertainty.value > 0:
+        zero_transfer_summary += f" from {start.to_value(u.m):.4g} m"
+
+    gradients, _ = model.gradient_range(lower, upper)
+    minimum, maximum_gradient = gradients.to_value(u.uGal / u.m)
+    gradient_range = (
+        f"{minimum:.4g} uGal/m (constant)"
+        if minimum == maximum_gradient
+        else f"{minimum:.4g} to {maximum_gradient:.4g} uGal/m"
+    )
+
+    secant, _ = model.mean_gradient(lower, upper)
+    departure_summary = "0 uGal"
+    if model.degree > 1:
+        departure, height = model.max_secant_departure(lower, upper)
+        departure_summary = (
+            f"{departure.to_value(u.uGal):+.4g} uGal at {height.to_value(u.m):.4g} m"
+        )
+
+    metrics = [
+        ("Fitted height domain", f"{lower_height:.4g} to {upper_height:.4g} m"),
+        ("Max transfer uncertainty in domain", transfer_summary),
+        ("Max transfer uncertainty to 0 m", zero_transfer_summary),
+        ("Fitted gradient range", gradient_range),
+        ("Reference secant gradient", f"{secant.to_value(u.uGal / u.m):.4g} uGal/m"),
+        ("Largest departure from secant", departure_summary),
+    ]
+    return (
+        "Model behavior\n"
+        + "".join(f"{label:<34}  {value}\n" for label, value in metrics)
+        + "\n"
+    )
 
 
 def _held_out_diagnostics(
@@ -362,6 +389,7 @@ def _held_out_diagnostics(
     held_out_ties: pd.DataFrame,
     tolerance: float,
     held_out_transfers: pd.DataFrame | None,
+    max_uncertainty_to_zero: float,
 ) -> str:
     """Show the evidence and consequences of omitting flagged sets."""
     ties_by_set = dict(iter(held_out_ties.groupby("set_id", sort=False)))
@@ -378,12 +406,17 @@ def _held_out_diagnostics(
         shift = "n/a"
         if pd.notna(transfer.transfer_shift):
             extrapolated = transfer.full_fit_extrapolated or transfer.refit_extrapolated
-            shift = f"{transfer.transfer_shift:+.2f}{' E' if extrapolated else ''}"
+            shift = f"{transfer.transfer_shift:+.4g}{' E' if extrapolated else ''}"
         shifts[set_id] = shift
 
     details = []
     flagged_sets = set()
     unavailable_count = 0
+    threshold = f"{tolerance:.4g}"
+    displayed_tolerance = float(threshold)
+    lower, upper = fitted_height_range
+    fitted_domain = f"{lower:.4g} to {upper:.4g}"
+    fitted_uncertainty = f"{max_uncertainty_to_zero:.4g}"
     for set_id in set_ids:
         ties = ties_by_set.get(set_id)
         if ties is None:
@@ -398,41 +431,61 @@ def _held_out_diagnostics(
             details.extend(
                 [
                     "",
-                    f"Set {set_id} retained ({len(flagged)} of {len(ties)} {noun} flagged)",
+                    f"Set {set_id} - {len(flagged)} of {len(ties)} {noun} flagged",
                 ]
             )
             for tie in flagged.itertuples(index=False):
                 source_row = getattr(tie, "source_row", None)
                 row_label = f"Row {int(source_row)}  " if pd.notna(source_row) else ""
-                error = f"{tie.prediction_error:+.2f}"
-                if abs(float(error)) <= tolerance:
-                    error = f"{tie.prediction_error:+}"
+                residual = f"{tie.prediction_error:+.4g}"
+                if abs(float(residual)) <= displayed_tolerance:
+                    residual = f"{tie.prediction_error:+}"
                 details.append(
-                    f"  {row_label}{tie.h1:.6g} to {tie.h2:.6g} m  {error} uGal"
+                    f"  {row_label}{tie.h1:.4g} to {tie.h2:.4g} m  residual {residual} uGal"
                 )
             reference = ties.iloc[0]
-            for label, original, column in zip(
-                ("Lowest", "Highest"),
-                fitted_height_range,
-                ("refit_height_min", "refit_height_max"),
-                strict=True,
+            effects = []
+            refit_min = reference.get("refit_height_min", np.nan)
+            refit_max = reference.get("refit_height_max", np.nan)
+            if pd.notna(refit_min) and pd.notna(refit_max):
+                refit_domain = f"{refit_min:.4g} to {refit_max:.4g}"
+                if refit_domain != fitted_domain:
+                    effects.append(
+                        ("Fitted height domain", f"{fitted_domain} -> {refit_domain} m")
+                    )
+            refit_max_uncertainty = reference.get(
+                "refit_max_transfer_uncertainty", np.nan
+            )
+            destination = reference.get("uncertainty_destination", np.nan)
+            if (
+                pd.notna(destination)
+                and destination == 0
+                and pd.notna(refit_max_uncertainty)
             ):
-                refitted = reference.get(column, np.nan)
-                if pd.notna(refitted) and refitted != original:
-                    details.append(
-                        f"  {label} fitted height on omission  {original:.6g} to {refitted:.6g} m"
+                refit_uncertainty_display = f"{refit_max_uncertainty:.4g}"
+                if refit_uncertainty_display != fitted_uncertainty:
+                    effects.append(
+                        (
+                            "Max transfer uncertainty to 0 m",
+                            f"{fitted_uncertainty} -> {refit_uncertainty_display} uGal",
+                        )
                     )
             if set_id in transfers:
                 transfer = transfers[set_id]
-                details.append(f"  Transfer shift on omission (uGal)  {shifts[set_id]}")
+                effects.append(("Transfer shift (uGal)", shifts[set_id]))
                 refit_uncertainty = getattr(transfer, "refit_uncertainty", np.nan)
                 if pd.notna(refit_uncertainty) and pd.notna(
                     transfer.full_fit_uncertainty
                 ):
-                    details.append(
-                        "  Standard uncertainty (uGal)  "
-                        f"{transfer.full_fit_uncertainty:.3g} to {refit_uncertainty:.3g}"
+                    effects.append(
+                        (
+                            "Transfer standard uncertainty",
+                            f"{transfer.full_fit_uncertainty:.4g} -> {refit_uncertainty:.4g} uGal",
+                        )
                     )
+            if effects:
+                details.append("  If omitted")
+                details.extend(f"    {label:<32}  {value}" for label, value in effects)
         if missing:
             unavailable_count += 1
             noun = "tie" if missing == 1 else "ties"
@@ -443,23 +496,20 @@ def _held_out_diagnostics(
             if pd.notna(fit_error):
                 details.append(f"  {fit_error}.")
 
-    lines = ["Leave-one-set-out check"]
     set_label = "set" if len(set_ids) == 1 else "sets"
-    lines.append(
-        f"{len(set_ids)} {set_label} checked, {len(flagged_sets)} flagged, "
-        f"{unavailable_count} with unavailable predictions."
-    )
+    lines = [
+        f"Leave-one-set-out - {len(flagged_sets)} of {len(set_ids)} {set_label} "
+        f"flagged at |residual| > {threshold} uGal"
+    ]
     if flagged_sets:
-        lines.extend(
-            [
-                "A tie is flagged when its absolute error exceeds the Inspection threshold in Fit summary.",
-                "Errors are predicted minus observed.",
-            ]
-        )
+        lines.append("Held-out residuals are predicted minus observed.")
+    if unavailable_count:
+        noun = "set" if unavailable_count == 1 else "sets"
+        lines.append(f"{unavailable_count} {noun} with unavailable predictions.")
     if transfers and flagged_sets:
         baseline = next(iter(transfers.values()))
         lines.append(
-            f"Transfer from {baseline.h1!r} to {baseline.h2!r} m "
+            f"Transfer from {baseline.h1:.4g} to {baseline.h2:.4g} m "
             "(shifts are refit minus final fit)."
         )
     lines.extend(details)
@@ -474,24 +524,10 @@ def _held_out_diagnostics(
         else:
             baseline = next(iter(transfers.values()))
             heading = (
-                f"Transfer shifts (uGal) from {baseline.h1!r} to {baseline.h2!r} m, "
+                f"Transfer shifts (uGal) from {baseline.h1:.4g} to {baseline.h2:.4g} m, "
                 "refit minus final fit."
             )
         lines.extend(["", heading, fill(", ".join(other_shifts), width=88)])
     if any(shift.endswith(" E") for shift in shifts.values()):
         lines.append("E marks extrapolation in either fit.")
     return "\n".join(lines) + "\n"
-
-
-def _format_uncertainty(value: float, uncertainty: float) -> str:
-    """Format a value and its standard uncertainty for the report."""
-    if uncertainty == 0 or not np.isfinite(uncertainty):
-        return f"{value:.1f} +/- {uncertainty:.1f}"
-
-    scientific = f"{uncertainty:.1e}"
-    decimals = 1 - int(scientific.split("e")[1])
-    if decimals > 5:
-        return f"{value:.6g} +/- {scientific}"
-
-    places = max(decimals, 0)
-    return f"{round(value, decimals):.{places}f} +/- {float(scientific):.{places}f}"

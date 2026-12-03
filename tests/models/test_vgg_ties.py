@@ -141,21 +141,23 @@ def test_report_shows_held_out_ties_without_transfer_heights(tmp_path):
     result = fitter.fit(*ties, set_id=set_id)
     write_report(result, path, held_out_ties=held_out)
     report = path.read_text(encoding="utf-8")
-    diagnostics = report.split("Leave-one-set-out check\n", 1)[1]
+    diagnostics = report.split("Leave-one-set-out - ", 1)[1]
     overview, first_set, second_set, _ = diagnostics.split("\n\n", 3)
     assert first_set.splitlines() == [
-        "Set 1 retained (2 of 2 ties flagged)",
-        "  Row 1  0 to 0.5 m  -10.00 uGal",
-        "  Row 2  0 to 1 m  -20.00 uGal",
-        "  Lowest fitted height on omission  0 to 2 m",
+        "Set 1 - 2 of 2 ties flagged",
+        "  Row 1  0 to 0.5 m  residual -10 uGal",
+        "  Row 2  0 to 1 m  residual -20 uGal",
+        "  If omitted",
+        "    Fitted height domain              0 to 3 -> 2 to 3 m",
     ]
     assert second_set.splitlines() == [
-        "Set 2 retained (2 of 2 ties flagged)",
-        "  Row 3  2 to 2.5 m  +10.00 uGal",
-        "  Row 4  2 to 3 m  +20.00 uGal",
-        "  Highest fitted height on omission  3 to 1 m",
+        "Set 2 - 2 of 2 ties flagged",
+        "  Row 3  2 to 2.5 m  residual +10 uGal",
+        "  Row 4  2 to 3 m  residual +20 uGal",
+        "  If omitted",
+        "    Fitted height domain              0 to 3 -> 0 to 1 m",
     ]
-    assert "predicted minus observed" in overview
+    assert "Held-out residuals are predicted minus observed." in overview
 
 
 def test_leave_one_set_out_flags_refit_without_residual_degrees_of_freedom():

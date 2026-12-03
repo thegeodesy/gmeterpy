@@ -289,6 +289,7 @@ def main(argv=None):
                 exclude_sets=result.excluded_set_ids,
                 transfer_h1=transfer_h1,
                 transfer_h2=transfer_h2,
+                uncertainty_destination=0 * u.m,
             )
     except ValueError as error:
         parser.error(str(error))

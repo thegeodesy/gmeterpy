@@ -530,26 +530,50 @@ or missing predictions to check after the final fit.
 The Review section includes a review note when supplied.
 From Python, pass ``review_note="..."`` and ``exclusion_reasons={set_id: "reason"}``
 to ``write_report()``.
-The transfer model starts with the units and the formulas for the gravity
-difference and its standard uncertainty. The full-precision coefficient
-vector and covariance matrix follow, with their shared coefficient order.
+The **Transfer model** section starts with the units and formulas for the gravity
+difference and its standard uncertainty. **Model behavior** lists the
+fitted height domain, from the lowest to the highest retained observation
+height. Over that interval it reports the maximum transfer standard
+uncertainty (k = 1), the minimum and maximum fitted gradient, the secant
+gradient, and the largest departure from the straight line joining the
+fitted height endpoints.
+For the fitted gradient range and secant departure, the report checks
+polynomial stationary points and the fitted endpoints.
+For **Max transfer uncertainty in domain**, the report uses SciPy's SHGO
+optimizer to vary both heights continuously within the fitted range at
+every polynomial degree. It reports zero if transfer
+variance is identically zero, or marks the metric as unavailable if the
+optimization fails or returns a lower variance than its initial probes.
+**Max transfer uncertainty to 0 m** fixes the destination at 0 m and
+checks stationary points of the transfer variance and both fitted
+endpoints as source heights.
+From Python, use ``PolynomialVerticalGravity.max_transfer_uncertainty()``
+with a height interval and an optional ``destination``. The model also
+exposes ``gradient_range()`` and ``max_secant_departure()`` for the same
+interval.
+Heights are treated as exact. Report summaries and diagnostic tables use
+up to four significant digits, with extra digits when needed to show that a
+held-out error exceeds the inspection threshold. The input data and
+transfer model coefficients and covariance retain their precision.
+The transfer model ends with the full-precision coefficient vector and
+covariance matrix, with their shared coefficient order.
 The full fit lists the polynomial coefficients, set offsets, and their
 standard uncertainties, followed by a separate full regression covariance
 table. Its rows and columns follow the order of estimated parameters and
 its entries use products of parameter units.
 The data section shows the input column mapping and units and prints the
-original tie table in source row order, including any excluded ties. Pass
-the source table as ``data`` when writing a report from Python.
-The prediction table flags pairs outside the fitted height range and shows
-nonzero standard uncertainties with two significant digits.
+original tie table with one-based source row numbers, including excluded
+ties. Pass the source table as ``data`` when writing a report from Python.
 
-With leave-one-set-out enabled, **Review** includes a **Leave-one-set-out
-check** that counts all checked sets. Each flagged set has its own entry
-with the original input rows, height pairs, and signed errors for its
-flagged ties. The entry shows any change to the lowest or highest fitted
-height when the set is omitted.
-The **Inspection threshold** in **Fit summary** applies to absolute errors
-before rounding. Review also identifies sets with unavailable predictions.
+With leave-one-set-out enabled, **Review** shows how many sets were flagged
+and the residual threshold in its opening line. Each flagged set has its own entry
+with the original input rows, height pairs, and signed held-out residuals
+(predicted minus observed) for its flagged ties. The entry compares
+**Fitted height domain** and **Max transfer uncertainty to 0 m** from
+**Model behavior** under **If omitted** when their displayed values change. Each
+maximum uses that fit's own height domain.
+The threshold applies to absolute residuals before rounding. Review
+identifies sets with unavailable predictions when present.
 Each diagnostic refit omits every tie in the selected measurement set.
 With a transfer pair, each flagged set entry gives its transfer shift and
 change in standard uncertainty. The check also lists the shifts for the
@@ -562,7 +586,9 @@ floating-observation diagnostics are available through
 ``results.influence_table()`` in Python.
 From Python, pass the second table from ``fitter.leave_one_set_out()`` as
 ``held_out_ties`` and the first as ``held_out_transfers`` if it contains one
-transfer pair. Set ``tie_tolerance`` to override the default in microgals.
+transfer pair. Pass ``uncertainty_destination=0 * u.m`` to
+``leave_one_set_out()`` to include the comparison to 0 m. Set
+``tie_tolerance`` to override the default in microgals.
 
 Library plots use the same detrending rule and automatic axis limits.
 You can set the gradient, limits, and other presentation options by keyword.

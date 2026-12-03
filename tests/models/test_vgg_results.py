@@ -3,6 +3,7 @@
 from ast import literal_eval
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from types import SimpleNamespace
 
 import matplotlib.pyplot as plt
 import numpy as np
@@ -339,11 +340,10 @@ def test_report_starts_with_fit_summary(quadratic_fit, tmp_path):
     assert started <= generated <= datetime.now(UTC)
     summary = " ".join(summary.split())
     assert "Method Floating gravity OLS" in summary
-    assert "Observed height range 0.000 to 1.500 m" in summary
     assert "Input ties 6 Measurement sets 2 Fitted level observations 8" in summary
+    assert f"Residual standard deviation {quadratic_fit.s0:.4g} uGal" in summary
     assert (
-        f"Residual standard deviation {quadratic_fit.s0:.3g} uGal "
-        f"Sum of squared residuals {quadratic_fit.regression.ssr:.6g} uGal^2" in summary
+        f"Sum of squared residuals {quadratic_fit.regression.ssr:.4g} uGal^2" in summary
     )
     assert "Attention" not in summary
     assert report.index("Fit summary:") < report.index("Transfer model:")
@@ -363,6 +363,98 @@ def test_max_transfer_uncertainty_to_supplied_destination():
     assert end.to_value(u.m) == pytest.approx(0.1)
 
 
+def test_model_diagnostics_find_quadratic_transfer_maximum(quadratic_fit, tmp_path):
+    # The one-dimensional covariance mode 1.57*h - h^2 has its minimum
+    # at the lower endpoint and its maximum at h = 0.785 m.
+    errors = [0, 1.57, -1]
+    model = PolynomialVerticalGravity(
+        quadratic_fit.fitted_model.coefficients, np.outer(errors, errors)
+    )
+    results = FloatingGravityFitResults(
+        quadratic_fit.observations, quadratic_fit.regression, model
+    )
+    path = tmp_path / "report.txt"
+    write_report(results, path)
+
+    report = " ".join(path.read_text().split())
+    assert "Max transfer uncertainty in domain 0.6162 uGal from 0 to 0.785 m" in report
+    assert (
+        "Max transfer uncertainty to 0 m 0.6162 uGal from 0.785 m Fitted gradient"
+        in report
+    )
+
+
+@pytest.mark.parametrize("zero_variance", [False, True])
+def test_report_writes_transfer_status(
+    quadratic_fit, tmp_path, monkeypatch, zero_variance
+):
+    def fail_optimization(*args, **kwargs):
+        assert not zero_variance, "A constant-only covariance needs no optimization"
+        return SimpleNamespace(success=False)
+
+    monkeypatch.setattr("gmeterpy.numerics.polynomial.shgo", fail_optimization)
+    results = quadratic_fit
+    expected = "Optimization failed"
+    if zero_variance:
+        model = PolynomialVerticalGravity(
+            quadratic_fit.fitted_model.coefficients, np.diag([1, 0, 0])
+        )
+        results = FloatingGravityFitResults(
+            quadratic_fit.observations, quadratic_fit.regression, model
+        )
+        expected = "0 uGal"
+
+    path = tmp_path / "report.txt"
+    write_report(results, path)
+    report = " ".join(path.read_text().split())
+    assert (
+        f"Max transfer uncertainty in domain {expected} Max transfer uncertainty to 0 m"
+        in report
+    )
+    if zero_variance:
+        assert "Max transfer uncertainty to 0 m 0 uGal Fitted gradient range" in report
+    assert "Transfer model:" in report
+
+
+def test_model_diagnostics_find_maximum_secant_departure(tmp_path):
+    heights = np.array([0.25, 0.5, 0.75, 1])
+    fit = FloatingGravityFit(degree=3).fit(
+        np.zeros_like(heights) * u.m,
+        heights * u.m,
+        heights**3 * u.uGal,
+        set_id=[1] * len(heights),
+    )
+    path = tmp_path / "report.txt"
+    write_report(fit, path)
+
+    report = " ".join(path.read_text().split())
+    assert "Largest departure from secant -0.3849 uGal at 0.5774 m" in report
+
+
+def test_model_diagnostics_optimize_both_transfer_endpoints(tmp_path):
+    lower = -1.5
+    heights = np.array([-1, -0.5, 0.5, 1, 1.5])
+    fit = FloatingGravityFit(degree=3).fit(
+        np.full_like(heights, lower) * u.m,
+        heights * u.m,
+        (heights**3 - lower**3) * u.uGal,
+        set_id=[1] * len(heights),
+    )
+    # This covariance mode has its global extrema at +/-peak on [-1.5, 1.5].
+    peak = 0.963
+    errors = [0, -3 * peak**2, 0, 1]
+    model = PolynomialVerticalGravity([0, 0, 0, 1], np.outer(errors, errors))
+    results = FloatingGravityFitResults(fit.observations, fit.regression, model)
+    path = tmp_path / "report.txt"
+    write_report(results, path)
+
+    report = " ".join(path.read_text().split())
+    assert (
+        f"Max transfer uncertainty in domain {4 * peak**3:.4g} uGal from -0.963 to 0.963 m"
+    ) in report
+    assert "Fitted gradient range 0 to 6.75 uGal/m" in report
+
+
 def test_set_report_uses_strict_unrounded_inspection_threshold(quadratic_fit, tmp_path):
     ties = pd.DataFrame(
         {
@@ -370,18 +462,18 @@ def test_set_report_uses_strict_unrounded_inspection_threshold(quadratic_fit, tm
             "set_id": [1, 1, 2, 2],
             "h1": [0.0] * 4,
             "h2": [0.5, 1.0, 0.5, 1.0],
-            "prediction_error": [+3.0, -3.0, +3.001, -3.001],
+            "prediction_error": [+3.0, -3.0, +3.000001, -3.000001],
         }
     )
     path = tmp_path / "report.txt"
     write_report(quadratic_fit, path, held_out_ties=ties)
 
-    diagnostics = path.read_text().split("Leave-one-set-out check\n", 1)[1]
+    diagnostics = path.read_text().split("Leave-one-set-out - ", 1)[1]
     _, details, _ = diagnostics.split("\n\n", 2)
     assert details.splitlines() == [
-        "Set 2 retained (2 of 2 ties flagged)",
-        "  Row 3  0 to 0.5 m  +3.001 uGal",
-        "  Row 4  0 to 1 m  -3.001 uGal",
+        "Set 2 - 2 of 2 ties flagged",
+        "  Row 3  0 to 0.5 m  residual +3.000001 uGal",
+        "  Row 4  0 to 1 m  residual -3.000001 uGal",
     ]
 
 
@@ -401,6 +493,8 @@ def test_report_keeps_review_note_after_a_clean_refit(tmp_path):
 
     report = path.read_text()
     assert "Final-fit inspection" not in report
+    assert "Fitted gradient range -300 uGal/m (constant)" in " ".join(report.split())
+    assert "Largest departure from secant 0 uGal" in " ".join(report.split())
     summary = report.split("Fit summary:", 1)[1].split("\n\n", 1)[0]
     assert "Excluded sets 1 (IDs 5)" in " ".join(summary.split())
     assert "Review note" not in summary
@@ -418,12 +512,19 @@ def test_report_lists_full_fit_and_recreates_transfer_model(quadratic_fit, tmp_p
     transfer_section, full_fit = report.split("Transfer model:\n", 1)[1].split(
         "\n\nFull fit:\n", 1
     )
-    assert "Use heights in metres." in transfer_section
-    assert "Gravity differences and uncertainties are in uGal." in transfer_section
-    assert "g(h) = a0 + a1*h + a2*h^2" in transfer_section
-    assert "d = [0, h2 - h1, h2^2 - h1^2]" in transfer_section
-    assert "delta_g = g(h2) - g(h1)" in transfer_section
-    assert "u(delta_g) = sqrt(d @ C @ d.T)" in transfer_section
+    assert (
+        "Use heights in metres.\nGravity differences and uncertainties are in uGal."
+        in transfer_section
+    )
+    assert transfer_section.isascii()
+    assert (
+        "  a = [a0, a1, a2]^T\n"
+        "  h = [1, h^1, h^2]  (height vector)\n"
+        "  g(h) = a0 + a1*h^1 + a2*h^2 = h @ a\n"
+        "  delta_g = g(h2) - g(h1) = (h2 - h1) @ a\n"
+    ) in transfer_section
+    assert "d = h2 - h1 = [0, h2^1 - h1^1, h2^2 - h1^2]" in transfer_section
+    assert "u(delta_g) = sqrt(d @ C @ d^T)" in transfer_section
     assert (
         "a and the rows and columns of C follow the order [a0, a1, a2]."
         in transfer_section
@@ -443,16 +544,16 @@ def test_report_lists_full_fit_and_recreates_transfer_model(quadratic_fit, tmp_p
     rows = [line.split() for line in table.splitlines()[2:]]
     assert rows[:3] == [
         ["a0", "0", "fixed", "uGal"],
-        ["a1", "-300", f"{quadratic_fit.sigma['a1']:.6g}", "uGal/m"],
-        ["a2", "12", f"{quadratic_fit.sigma['a2']:.6g}", "uGal/m^2"],
+        ["a1", "-300", f"{quadratic_fit.sigma['a1']:.4g}", "uGal/m"],
+        ["a2", "12", f"{quadratic_fit.sigma['a2']:.4g}", "uGal/m^2"],
     ]
     for run, row in enumerate(rows[3:], start=1):
         name = f"offset[run={run}]"
         assert row == [
             f"offset[{run}]",
-            "0.000",
-            f"{quadratic_fit.params[name]:.6g}",
-            f"{quadratic_fit.sigma[name]:.6g}",
+            "0",
+            f"{quadratic_fit.params[name]:.4g}",
+            f"{quadratic_fit.sigma[name]:.4g}",
             "uGal",
         ]
     assert len(rows) == 5
@@ -469,7 +570,7 @@ def test_report_lists_full_fit_and_recreates_transfer_model(quadratic_fit, tmp_p
         quadratic_fit.parameter_covariance.loc[
             expected_order, expected_order
         ].to_numpy(),
-        rtol=5e-6,
+        rtol=5e-4,
     )
 
 

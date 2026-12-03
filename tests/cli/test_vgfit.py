@@ -18,6 +18,12 @@ from gmeterpy.models.vgg import FloatingGravityFitResults
 SOCHI_TIES = Path(__file__).resolve().parents[1] / "data/sochi.csv"
 
 
+def _expected_tie_table(source):
+    data = pd.read_csv(source)
+    data.insert(0, "Row", range(1, len(data) + 1))
+    return data.to_string(index=False, na_rep="", float_format=str)
+
+
 @pytest.mark.parametrize(
     ("station", "include_sensitivity"), [("", False), ("Sochi", True)]
 )
@@ -36,55 +42,65 @@ def test_main_writes_station_outputs(
     assert plt.imread(tmp_path / "sochi_vgg_fit.png").size > 0
     report = (tmp_path / "sochi_vgg_fit.txt").read_text()
     assert report.splitlines()[0] == "Vertical gravity fit report"
-    assert "0.000 --> 1.400" in report
-    assert "h1 --> h2 (m)" in report
-    assert "Gravity diff. (uGal)" in report
-    assert "Mean grad. (uGal/m)" in report
-    assert "Extrap." in report
-    prediction_rows = report.split("Prediction table:", 1)[1].splitlines()
-    outside = next(row for row in prediction_rows if row.startswith("0.000 --> 1.000"))
-    short = next(row for row in prediction_rows if row.startswith("0.700 --> 0.720"))
-    assert outside.endswith("yes")
-    assert short.endswith("no")
-    assert short.split()[3:6] == ["-6.711", "+/-", "0.024"]
+    assert "Prediction table:" not in report
+    transfer_model = report.split("Transfer model:\n", 1)[1]
+    diagnostics = transfer_model.split("Model behavior\n", 1)[1].split("\n\n", 1)[0]
+    metrics = " ".join(diagnostics.split())
+    assert metrics.startswith("Fitted height domain 0.258 to 1.293 m")
+    assert (
+        "Max transfer uncertainty in domain 1.227 uGal from 0.6459 to 1.293 m"
+        in metrics
+    )
+    assert (
+        "Max transfer uncertainty to 0 m 2.278 uGal from 0.8284 m Fitted gradient"
+        in metrics
+    )
+    assert "Fitted gradient range -345.7 to -322.4 uGal/m" in metrics
+    assert "Reference secant gradient -334.1 uGal/m" in metrics
+    assert "Largest departure from secant -3.012 uGal at 0.7755 m" in metrics
     data_section = report.split("Data:\n", 1)[1].split("\n\n", 1)[0]
-    source = pd.read_csv(SOCHI_TIES)
-    assert source.to_string(index=False, na_rep="", float_format=str) in data_section
+    assert "Resid" not in data_section
+    assert _expected_tie_table(SOCHI_TIES) in data_section
     assert "Influence diagnostics:" not in report
     summary, review = report.split("Review:\n", 1)
     assert summary.split("\n\n")[-2].startswith("Fit summary:")
+    assert "Largest fitted residual" not in report
     assert f"Station {station or 'Unspecified'}" in " ".join(summary.split())
     assert "Excluded sets 0" in " ".join(summary.split())
-    assert "Observed height range 0.258 to 1.293 m" in " ".join(summary.split())
+    assert "0.258 to 1.293 m" not in summary
     assert "Leave-one-set-out" not in summary
+    assert "Inspection threshold" not in summary
     review = review.split("\n\nTransfer model:\n", 1)[0]
     assert "Review status" not in review
     if include_sensitivity:
         assert f"Review note    {review_note}" in review
-        diagnostics = review.split("Leave-one-set-out check\n", 1)[1]
+        diagnostics = review.split("Leave-one-set-out - ", 1)[1]
         overview, details = diagnostics.split("\n\n", 1)
         set_one, set_five, other_shifts = details.split("\n\n")
         assert set_one.splitlines() == [
-            "Set 1 retained (2 of 2 ties flagged)",
-            "  Row 1  0.258 to 0.678 m  -3.54 uGal",
-            "  Row 2  0.258 to 1.165 m  -5.66 uGal",
-            "  Lowest fitted height on omission  0.258 to 0.261 m",
-            "  Transfer shift on omission (uGal)  -1.20",
-            "  Standard uncertainty (uGal)  1.06 to 0.799",
+            "Set 1 - 2 of 2 ties flagged",
+            "  Row 1  0.258 to 0.678 m  residual -3.538 uGal",
+            "  Row 2  0.258 to 1.165 m  residual -5.655 uGal",
+            "  If omitted",
+            "    Fitted height domain              0.258 to 1.293 -> 0.261 to 1.293 m",
+            "    Max transfer uncertainty to 0 m   2.278 -> 1.711 uGal",
+            "    Transfer shift (uGal)             -1.196",
+            "    Transfer standard uncertainty     1.057 -> 0.7987 uGal",
         ]
-        assert "Set 5 retained (1 of 1 tie flagged)" in set_five
-        assert "Row 6  0.711 to 1.292 m  +3.66 uGal" in set_five
-        assert "Lowest fitted height" not in set_five
+        assert "Set 5 - 1 of 1 tie flagged" in set_five
+        assert "Row 6  0.711 to 1.292 m  residual +3.664 uGal" in set_five
+        assert "Fitted height domain" not in set_five
+        assert "Max transfer uncertainty to 0 m 2.278 -> 2.238 uGal" in " ".join(
+            set_five.split()
+        )
         assert "set 5" not in other_shifts
-        assert "8 sets checked, 2 flagged, 0 with unavailable predictions." in overview
-        assert "Inspection threshold 3 uGal" in " ".join(summary.split())
-        assert "exceeds the Inspection threshold in Fit summary" in overview
+        assert overview.startswith("2 of 8 sets flagged at |residual| > 3 uGal\n")
+        assert "unavailable predictions" not in overview
         assert "Final-fit inspection" not in review
-        assert "predicted minus observed" in overview
+        assert "Held-out residuals are predicted minus observed." in overview
     else:
         assert "Review note" not in review
-        assert "Inspection threshold" not in summary
-        assert "Leave-one-set-out check" not in report
+        assert "Leave-one-set-out" not in report
         assert (
             "Set 1: check all ties. The shared reference height (258 mm) is flagged."
             in review
@@ -106,11 +122,13 @@ def test_leave_one_set_out_report_uses_original_rows(tmp_path):
     )
 
     report = (tmp_path / "sochi_vgg_fit.txt").read_text()
-    diagnostics = report.split("Leave-one-set-out check\n", 1)[1]
+    diagnostics = report.split("Leave-one-set-out - ", 1)[1]
     _, details = diagnostics.split("\n\n", 1)
     assert details.split("\n\n", 1)[0].splitlines() == [
-        "Set 5 retained (1 of 1 tie flagged)",
-        "  Row 6  0.711 to 1.292 m  +3.53 uGal",
+        "Set 5 - 1 of 1 tie flagged",
+        "  Row 6  0.711 to 1.292 m  residual +3.532 uGal",
+        "  If omitted",
+        "    Max transfer uncertainty to 0 m   1.711 -> 1.084 uGal",
     ]
 
 
@@ -124,12 +142,12 @@ def test_leave_one_set_out_inspects_errors_above_tolerance(
     main([str(SOCHI_TIES), "-o", str(tmp_path), "--no-plot", *options])
 
     report = (tmp_path / "sochi_vgg_fit.txt").read_text()
-    diagnostics = report.split("Leave-one-set-out check\n", 1)[1]
+    diagnostics = report.split("Leave-one-set-out - ", 1)[1]
     check = diagnostics.split("\n\nTransfer model:", 1)[0]
     assert {
         int(line.split()[1]) for line in check.splitlines() if line.startswith("Set ")
     } == flagged_sets
-    assert f"8 sets checked, {len(flagged_sets)} flagged" in diagnostics
+    assert check.startswith(f"{len(flagged_sets)} of 8 sets flagged")
 
 
 def test_leave_one_set_out_reports_unavailable_predictions(tmp_path):
@@ -140,10 +158,13 @@ def test_leave_one_set_out_reports_unavailable_predictions(tmp_path):
     main([str(source), "-o", str(tmp_path), "--leave-one-set-out", "--no-plot"])
 
     report = (tmp_path / "ties_vgg_fit.txt").read_text()
-    check = report.split("Leave-one-set-out check\n", 1)[1]
+    check = report.split("Leave-one-set-out - ", 1)[1]
     assert "Set A has 4 ties with unavailable predictions." in check
     assert "No measurement sets remain." in check
-    assert "1 set checked, 0 flagged, 1 with unavailable predictions." in check
+    assert check.startswith(
+        "0 of 1 set flagged at |residual| > 3 uGal\n"
+        "1 set with unavailable predictions.\n"
+    )
 
 
 def test_leave_one_set_out_flags_large_errors_in_review(tmp_path):
@@ -168,8 +189,8 @@ def test_leave_one_set_out_flags_large_errors_in_review(tmp_path):
     )
 
     report = (tmp_path / "ties_vgg_fit.txt").read_text()
-    check = report.split("Leave-one-set-out check\n", 1)[1]
-    assert "Set A retained (2 of 2 ties flagged)" in check
+    check = report.split("Leave-one-set-out - ", 1)[1]
+    assert "Set A - 2 of 2 ties flagged" in check
     assert "Row 1  0 to 1 m" in check
     assert "Row 2  0 to 2 m" in check
 
@@ -192,13 +213,16 @@ def test_set_diagnostics_include_requested_transfer_shift(tmp_path):
     )
 
     report = (tmp_path / "sochi_vgg_fit.txt").read_text()
-    summary, diagnostics = report.split("Leave-one-set-out check\n", 1)
+    summary, diagnostics = report.split("Leave-one-set-out - ", 1)
     overview, explanation = diagnostics.split("\n\n", 1)
-    assert "7 sets checked, 0 flagged, 0 with unavailable predictions." in overview
-    assert "Inspection threshold 4 uGal" in " ".join(summary.split())
+    assert overview == "0 of 7 sets flagged at |residual| > 4 uGal"
+    assert "Inspection threshold" not in summary
     assert "from 0.27 to 1.2 m" in explanation
-    assert "set 5 +0.38" in explanation
-    assert "set 7 -0.30" in explanation
+    wrapped = " ".join(explanation.split())
+    assert "set 5 +0.3798" in wrapped
+    assert "set 7 -0.3036" in wrapped
+    assert "Fitted height domain 0.261 to 1.293 m" in " ".join(report.split())
+    assert "Optimization failed" not in report
 
 
 def test_fit_with_mapped_columns_and_source_units(tmp_path, capsys):
@@ -248,11 +272,10 @@ def test_fit_with_mapped_columns_and_source_units(tmp_path, capsys):
     assert str(source) not in report
     assert "Input columns  set_id=set, h1=lower, h2=upper, delta_g=diff" in report
     assert "Set 5: check the 0.711 to 1.292 m tie." in report
-    assert "-6.711 +/- 0.024" in report
-    assert (
-        pd.read_csv(source).to_string(index=False, na_rep="", float_format=str)
-        in report
+    assert "Largest departure from secant -3.012 uGal at 0.7755 m" in " ".join(
+        report.split()
     )
+    assert _expected_tie_table(source) in report
 
 
 def test_exclude_sets_from_cli_preserves_input(tmp_path):
@@ -278,7 +301,7 @@ def test_exclude_sets_from_cli_preserves_input(tmp_path):
 
     assert source.read_bytes() == original
     report = (tmp_path / "ties_vgg_fit.txt").read_text()
-    summary, diagnostics = report.split("Leave-one-set-out check\n", 1)
+    summary, diagnostics = report.split("Leave-one-set-out - ", 1)
     assert "Excluded sets 2 (IDs 1, 5)" in " ".join(summary.split())
     assert (
         "Manual exclusions\n  Set 1: Reference height could not be verified.\n"
@@ -287,11 +310,9 @@ def test_exclude_sets_from_cli_preserves_input(tmp_path):
     assert "Ties used 6" in " ".join(summary.split())
     overview = diagnostics.split("\n\n", 1)[0]
     data = diagnostics.split("\nData:\n", 1)[1]
-    assert overview == "6 sets checked, 0 flagged, 0 with unavailable predictions."
+    assert overview == "0 of 6 sets flagged at |residual| > 3 uGal"
     assert "Original input ties, including excluded sets." in data
-    assert (
-        pd.read_csv(source).to_string(index=False, na_rep="", float_format=str) in data
-    )
+    assert _expected_tie_table(source) in data
 
 
 def test_cli_rejects_removed_auto_exclusion(tmp_path, capsys):
