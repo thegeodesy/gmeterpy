@@ -240,7 +240,14 @@ class FloatingGravityFit:
             excluded_set_ids=excluded_set_ids,
         )
 
-    @u.quantity_input(h1=u.m, h2=u.m, delta_g=u.uGal, transfer_h1=u.m, transfer_h2=u.m)
+    @u.quantity_input(
+        h1=u.m,
+        h2=u.m,
+        delta_g=u.uGal,
+        transfer_h1=u.m,
+        transfer_h2=u.m,
+        uncertainty_destination=u.m,
+    )
     def leave_one_set_out(
         self,
         h1: u.Quantity,
@@ -251,6 +258,7 @@ class FloatingGravityFit:
         exclude_sets: ArrayLike | Sequence[Hashable] = (),
         transfer_h1: u.Quantity | None = None,
         transfer_h2: u.Quantity | None = None,
+        uncertainty_destination: u.Quantity | None = None,
     ) -> tuple[pd.DataFrame, pd.DataFrame]:
         """Refit without each set and predict its held-out ties.
 
@@ -269,6 +277,9 @@ class FloatingGravityFit:
             Initial and final heights for optional transfer comparisons.
             When supplied, arrays must broadcast and heights in each pair
             must differ.
+        uncertainty_destination : ~astropy.units.Quantity, optional
+            Scalar destination for a comparison of maximum transfer
+            uncertainty over each refit's own height domain.
 
         Returns
         -------
@@ -292,6 +303,9 @@ class FloatingGravityFit:
             and errors are NaN when the refit is unavailable. The fitted
             height range after omission is given by ``refit_height_min`` and
             ``refit_height_max``. ``fit_error`` records why a refit was unavailable.
+            When requested, ``uncertainty_destination`` gives the fixed
+            destination and ``refit_max_transfer_uncertainty`` the maximum
+            standard uncertainty to that destination, repeated per set.
             ``set_p_value`` and ``set_p_value_adjusted`` give the raw and
             Holm-adjusted test p-values, repeated on all ties in a set.
             They are NaN when the test is unavailable.
@@ -314,6 +328,13 @@ class FloatingGravityFit:
         """
         if (transfer_h1 is None) != (transfer_h2 is None):
             raise ValueError("Supply both transfer heights or omit both")
+        if uncertainty_destination is not None and (
+            not uncertainty_destination.isscalar
+            or not np.isfinite(uncertainty_destination)
+        ):
+            raise ValueError(
+                "The uncertainty destination must be a finite scalar height"
+            )
         set_id = np.asarray(set_id)
         included = _included_ties(set_id, exclude_sets)
         if pd.isna(set_id[included]).any():
@@ -343,6 +364,11 @@ class FloatingGravityFit:
                 "fit_error": None,
             }
         )
+        if uncertainty_destination is not None:
+            held_out_ties["uncertainty_destination"] = uncertainty_destination.to_value(
+                u.m
+            )
+            held_out_ties["refit_max_transfer_uncertainty"] = np.nan
         refits = {}
         fit_errors = {}
         p_values = {}
@@ -369,9 +395,21 @@ class FloatingGravityFit:
                 cast(u.Quantity, h1[omitted]), cast(u.Quantity, h2[omitted])
             )
             held_out_ties.loc[omitted, "predicted_delta_g"] = predicted.to_value(u.uGal)
+            refit_min, refit_max = refit.fitted_height_range
             held_out_ties.loc[omitted, ["refit_height_min", "refit_height_max"]] = (
-                refit.fitted_height_range
+                refit_min,
+                refit_max,
             )
+            if uncertainty_destination is not None:
+                maximum = refit.fitted_model.max_transfer_uncertainty(
+                    refit_min * u.m,
+                    refit_max * u.m,
+                    destination=uncertainty_destination,
+                )
+                if maximum is not None:
+                    held_out_ties.loc[omitted, "refit_max_transfer_uncertainty"] = (
+                        maximum[0].to_value(u.uGal)
+                    )
             p_value = _held_out_p_value(refit, held_out_ties.loc[omitted])
             if np.isfinite(p_value):
                 p_values[omitted_set_id] = p_value

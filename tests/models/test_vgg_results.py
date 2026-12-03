@@ -349,6 +349,20 @@ def test_report_starts_with_fit_summary(quadratic_fit, tmp_path):
     assert report.index("Fit summary:") < report.index("Transfer model:")
 
 
+def test_max_transfer_uncertainty_to_supplied_destination():
+    errors = [0, 1.57, -1]
+    model = PolynomialVerticalGravity([0, -300, 12], np.outer(errors, errors))
+
+    result = model.max_transfer_uncertainty(
+        0 * u.mm, 1500 * u.mm, destination=100 * u.mm
+    )
+    assert result is not None
+    uncertainty, start, end = result
+    assert uncertainty.to_value(u.uGal) == pytest.approx(0.469225)
+    assert start.to_value(u.m) == pytest.approx(0.785)
+    assert end.to_value(u.m) == pytest.approx(0.1)
+
+
 def test_set_report_uses_strict_unrounded_inspection_threshold(quadratic_fit, tmp_path):
     ties = pd.DataFrame(
         {

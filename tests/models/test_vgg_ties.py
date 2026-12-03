@@ -166,6 +166,7 @@ def test_leave_one_set_out_flags_refit_without_residual_degrees_of_freedom():
         set_id=[1, 1, 1, 2, 2],
         transfer_h1=0.5 * u.m,
         transfer_h2=1 * u.m,
+        uncertainty_destination=0 * u.m,
     )
 
     assert "residual degrees of freedom" in transfers.loc[0, "fit_error"]
@@ -175,6 +176,16 @@ def test_leave_one_set_out_flags_refit_without_residual_degrees_of_freedom():
     assert pd.isna(transfers.loc[1, "fit_error"])
     assert pd.notna(transfers.loc[1, "refit_uncertainty"])
     assert held_out.loc[held_out.set_id == 1, "refit_height_min"].isna().all()
+    assert (
+        held_out.loc[held_out.set_id == 1, "refit_max_transfer_uncertainty"]
+        .isna()
+        .all()
+    )
+    assert (
+        held_out.loc[held_out.set_id == 2, "refit_max_transfer_uncertainty"]
+        .notna()
+        .all()
+    )
     assert held_out.loc[held_out.set_id == 2, "refit_height_max"].tolist() == [1.5, 1.5]
     assert held_out.loc[held_out.set_id == 1, "prediction_error"].isna().all()
     assert held_out.loc[held_out.set_id == 1, "set_p_value_adjusted"].isna().all()

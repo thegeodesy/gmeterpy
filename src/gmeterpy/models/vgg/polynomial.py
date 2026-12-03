@@ -265,6 +265,31 @@ class PolynomialVerticalGravity:
             uncertainty = np.hypot(uncertainty, height_sigma)
         return _gravity_quantities(value, uncertainty, unit=u.uGal)
 
+    @u.quantity_input(lower=u.m, upper=u.m, destination=u.m)
+    def max_transfer_uncertainty(
+        self,
+        lower: u.Quantity,
+        upper: u.Quantity,
+        *,
+        destination: u.Quantity | None = None,
+    ) -> tuple[u.Quantity, u.Quantity, u.Quantity] | None:
+        """Return (standard uncertainty, source height, destination height).
+
+        The source varies over the supplied interval. With no fixed destination,
+        both heights vary within it and the maximum is sought numerically.
+        Heights are exact. Return None if covariance is missing or the numerical
+        optimization fails.
+        """
+        maximum = self._polynomial.max_difference_uncertainty(
+            lower.to_value(u.m),
+            upper.to_value(u.m),
+            destination=None if destination is None else destination.to_value(u.m),
+        )
+        if maximum is None:
+            return None
+        uncertainty, start, end = maximum
+        return uncertainty * u.uGal, start * u.m, end * u.m
+
     @u.quantity_input(
         target_height=u.m,
         reference_gravity=u.uGal,
@@ -519,6 +544,42 @@ class PolynomialVerticalGravity:
             covariance.
         """
         return self._evaluate_at_height(height, height_uncertainty, 1, u.uGal / u.m)
+
+    @u.quantity_input(lower=u.m, upper=u.m)
+    def gradient_range(
+        self, lower: u.Quantity, upper: u.Quantity
+    ) -> tuple[u.Quantity, u.Quantity]:
+        """Return the minimum and maximum gradient and their respective heights.
+
+        Each returned quantity has two elements ordered by gradient value.
+        """
+        candidates = polynomial.extremum_candidates(
+            self._polynomial.deriv(2).coef, lower.to_value(u.m), upper.to_value(u.m)
+        )
+        gradients = self._polynomial.value(candidates, derivative=1)
+        extrema = [gradients.argmin(), gradients.argmax()]
+        return gradients[extrema] * (u.uGal / u.m), candidates[extrema] * u.m
+
+    @u.quantity_input(lower=u.m, upper=u.m)
+    def max_secant_departure(
+        self, lower: u.Quantity, upper: u.Quantity
+    ) -> tuple[u.Quantity, u.Quantity]:
+        """Return the signed departure of greatest magnitude and its height."""
+        secant, _ = self.mean_gradient(lower, upper)
+        derivative = self._polynomial.deriv().coef
+        derivative[0] -= secant.to_value(u.uGal / u.m)
+        heights = (
+            polynomial.extremum_candidates(
+                derivative, lower.to_value(u.m), upper.to_value(u.m)
+            )
+            * u.m
+        )
+        if self.degree <= 1:
+            return 0 * u.uGal, heights[0]
+        curve, _ = self.gravity_difference(lower, heights)
+        departures = curve - secant * (heights - lower)
+        peak = np.abs(departures).argmax()
+        return departures[peak].to(u.uGal), heights[peak]
 
     @u.quantity_input(h1=u.m, h2=u.m)
     def mean_gradient(
