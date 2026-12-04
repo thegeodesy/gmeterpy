@@ -7,8 +7,7 @@ from typing import TYPE_CHECKING, Any, ClassVar, cast
 import numpy as np
 import pandas as pd
 from numpy.typing import ArrayLike, NDArray
-from scipy.stats import f as f_distribution
-from statsmodels.stats.multitest import multipletests
+from statsmodels.iolib.summary2 import summary_params
 
 import gmeterpy.units as u
 from gmeterpy.numerics import polynomial
@@ -21,6 +20,7 @@ if TYPE_CHECKING:
     from statsmodels.regression.linear_model import RegressionResultsWrapper
 
 
+DEFAULT_TRANSFER_TOLERANCE = 1.0
 _UNIT_LEVERAGE = 1.0 - 1e-12
 
 
@@ -42,41 +42,6 @@ def _included_ties(
     if not included.any():
         raise _InsufficientFitData("No measurement sets remain after exclusions")
     return included
-
-
-def _held_out_p_value(refit: "FloatingGravityFitResults", ties: pd.DataFrame) -> float:
-    """Test the omitted set against the refit using its joint prediction covariance."""
-    model = refit.fitted_model
-    coefficient_covariance = model.covariance
-    variance = float(refit.regression.mse_resid)
-    if coefficient_covariance is None or not np.isfinite(variance) or variance <= 0:
-        return np.nan
-
-    contrast = polynomial.polyvander(ties.h2.to_numpy(), model.degree) - (
-        polynomial.polyvander(ties.h1.to_numpy(), model.degree)
-    )
-    errors = (ties.predicted_delta_g - ties.observed_delta_g).to_numpy()
-    count = len(errors)
-    # Each target contributes its own error plus the error of the shared reference.
-    covariance = contrast @ coefficient_covariance @ contrast.T
-    covariance += variance * (np.eye(count) + 1)
-    if not np.isfinite(covariance).all() or not np.isfinite(errors).all():
-        return np.nan
-    try:
-        standardized = np.linalg.solve(np.linalg.cholesky(covariance), errors)
-    except np.linalg.LinAlgError:
-        return np.nan
-    statistic = standardized @ standardized / count
-    return float(f_distribution.sf(statistic, count, refit.degrees_of_freedom))
-
-
-def _holm_adjusted(p_values: pd.Series) -> pd.Series:
-    """Adjust available p-values and preserve the original index."""
-    available = p_values.dropna()
-    adjusted = pd.Series(np.nan, index=p_values.index, dtype=float)
-    if not available.empty:
-        adjusted.loc[available.index] = multipletests(available, method="holm")[1]
-    return adjusted
 
 
 class FloatingGravityFit:
@@ -258,6 +223,7 @@ class FloatingGravityFit:
         exclude_sets: ArrayLike | Sequence[Hashable] = (),
         transfer_h1: u.Quantity | None = None,
         transfer_h2: u.Quantity | None = None,
+        transfer_tolerance: float = DEFAULT_TRANSFER_TOLERANCE,
         uncertainty_destination: u.Quantity | None = None,
     ) -> tuple[pd.DataFrame, pd.DataFrame]:
         """Refit without each set and predict its held-out ties.
@@ -277,6 +243,9 @@ class FloatingGravityFit:
             Initial and final heights for optional transfer comparisons.
             When supplied, arrays must broadcast and heights in each pair
             must differ.
+        transfer_tolerance : float, optional
+            Maximum acceptable magnitude of an omission shift in microgals.
+            Defaults to 1.0.
         uncertainty_destination : ~astropy.units.Quantity, optional
             Scalar destination for a comparison of maximum transfer
             uncertainty over each refit's own height domain.
@@ -288,6 +257,9 @@ class FloatingGravityFit:
             gravity difference and its standard uncertainty, the refitted
             difference and standard uncertainty (``refit_delta_g`` and
             ``refit_uncertainty``), and ``transfer_shift`` (refit minus full fit).
+            ``transfer_tolerance`` gives the limit in microgals.
+            ``transfer_tolerance_exceeded`` is true when the shift magnitude
+            exceeds the limit and missing when the shift is unavailable.
             ``full_fit_extrapolated`` and
             ``refit_extrapolated`` flag either endpoint outside the
             respective fitted height range.
@@ -306,28 +278,23 @@ class FloatingGravityFit:
             When requested, ``uncertainty_destination`` gives the fixed
             destination and ``refit_max_transfer_uncertainty`` the maximum
             standard uncertainty to that destination, repeated per set.
-            ``set_p_value`` and ``set_p_value_adjusted`` give the raw and
-            Holm-adjusted test p-values, repeated on all ties in a set.
-            They are NaN when the test is unavailable.
 
         Raises
         ------
         ValueError
-            If just one transfer height is supplied or exclusions are invalid.
+            If just one transfer height is supplied, the tolerance is invalid,
+            or exclusions are invalid.
 
         Notes
         -----
         Heights in the tables are in metres, and gravity values are in
         microgals. The full fit and refits use the same polynomial degree
         and equal weights. Transfer shifts measure sensitivity to set omission.
-        The outlier test assumes independent Gaussian level errors of equal
-        variance before differencing. The prediction covariance includes
-        refit coefficient uncertainty and the covariance of ties that share
-        a reference level. The joint F test reduces to a two-sided t test
-        for one tie. Holm adjustment uses one p-value per testable set.
         """
         if (transfer_h1 is None) != (transfer_h2 is None):
             raise ValueError("Supply both transfer heights or omit both")
+        if not np.isfinite(transfer_tolerance) or transfer_tolerance <= 0:
+            raise ValueError("Transfer tolerance must be finite and greater than zero")
         if uncertainty_destination is not None and (
             not uncertainty_destination.isscalar
             or not np.isfinite(uncertainty_destination)
@@ -371,7 +338,6 @@ class FloatingGravityFit:
             held_out_ties["refit_max_transfer_uncertainty"] = np.nan
         refits = {}
         fit_errors = {}
-        p_values = {}
         for omitted_set_id in pd.unique(set_id):
             omitted = set_id == omitted_set_id
             try:
@@ -410,17 +376,9 @@ class FloatingGravityFit:
                     held_out_ties.loc[omitted, "refit_max_transfer_uncertainty"] = (
                         maximum[0].to_value(u.uGal)
                     )
-            p_value = _held_out_p_value(refit, held_out_ties.loc[omitted])
-            if np.isfinite(p_value):
-                p_values[omitted_set_id] = p_value
 
         held_out_ties["prediction_error"] = (
             held_out_ties.predicted_delta_g - held_out_ties.observed_delta_g
-        )
-        raw = pd.Series(p_values, dtype=float)
-        held_out_ties["set_p_value"] = held_out_ties.set_id.map(raw)
-        held_out_ties["set_p_value_adjusted"] = held_out_ties.set_id.map(
-            _holm_adjusted(raw)
         )
         if transfer_h1 is None or transfer_h2 is None:
             return pd.DataFrame(
@@ -435,6 +393,8 @@ class FloatingGravityFit:
                         "refit_delta_g",
                         "refit_uncertainty",
                         "transfer_shift",
+                        "transfer_tolerance",
+                        "transfer_tolerance_exceeded",
                         "refit_extrapolated",
                         "fit_error",
                     ]
@@ -484,7 +444,16 @@ class FloatingGravityFit:
                 )
             )
 
-        return pd.concat(transfers, ignore_index=True), held_out_ties
+        transfer_results = pd.concat(transfers, ignore_index=True)
+        shifts = transfer_results.transfer_shift
+        transfer_results["transfer_tolerance"] = transfer_tolerance
+        transfer_results["transfer_tolerance_exceeded"] = (
+            shifts.abs()
+            .gt(transfer_tolerance)
+            .astype("boolean")
+            .where(np.isfinite(shifts))
+        )
+        return transfer_results, held_out_ties
 
 
 class FloatingGravityFitResults(PolynomialVerticalGravityFitResults):
@@ -607,6 +576,32 @@ class FloatingGravityFitResults(PolynomialVerticalGravityFitResults):
             Regression summary with parameter estimates and fit statistics.
         """
         return self.regression.summary2(alpha=alpha)
+
+    def parameter_summary(self, *, alpha: float = 0.05) -> pd.DataFrame:
+        """Return the statsmodels coefficient table for the floating-gravity fit.
+
+        Parameters
+        ----------
+        alpha : float, optional
+            Significance level for the confidence intervals. Defaults to
+            0.05 for 95% intervals.
+
+        Returns
+        -------
+        pandas.DataFrame
+            Estimates, standard errors, test statistics, p-values, and
+            confidence bounds indexed by fitted parameter name. The
+            ``Unit`` column applies to the estimates, standard errors,
+            and confidence bounds.
+        """
+        regression = self.regression
+        table = summary_params(regression, alpha=alpha, use_t=regression.use_t)
+        coefficient_units = {
+            f"a{order}": "uGal/m" if order == 1 else f"uGal/m^{order}"
+            for order in range(1, self.fitted_model.degree + 1)
+        }
+        table["Unit"] = [coefficient_units.get(name, "uGal") for name in table.index]
+        return table
 
     def influence_table(self) -> pd.DataFrame:
         """Return OLS influence diagnostics for the floating observations.

@@ -268,8 +268,9 @@ flags extrapolation when either endpoint falls outside that range.
 identifiers in ``set_id``, and geodetic residuals (fitted minus observed).
 ``results.parameter_covariance`` contains covariance of all fitted parameters,
 including offsets named ``offset[run=1]``. Each offset is the fitted intercept
-for that set at height zero. The report uses shorter labels such as
-``offset[1]`` and shows the set's minimum measured height in a separate column.
+for that set at height zero. The parameter table includes the set's minimum
+measured height in the label, for example ``offset[1, 0.258 m]``.
+The covariance matrix uses the corresponding short label ``offset[1]``.
 Polynomial parameters are labeled ``a1``, ``a2``, and so on.
 ``model.covariance`` returns the polynomial coefficient block as a NumPy
 array in ascending power order, including the off-diagonal terms.
@@ -298,9 +299,12 @@ Diagnostics are inherited from ``gmeterpy.numerics.statistics.FitResults``:
 ``degrees_of_freedom`` and ``s0``. Parameter counts include constants, and
 residual degrees of freedom are determined by the backend model rank.
 
-Use ``display(results.summary())`` in a notebook to see the statsmodels
-regression summary. Parameter confidence intervals default to 95%.
-Pass ``alpha=0.10`` for 90% intervals.
+Use ``display(results.summary())`` in a notebook to see the full statsmodels
+regression summary. Use ``results.parameter_summary()`` for the coefficient
+table as a DataFrame, including test statistics, p-values, confidence
+intervals, and a ``Unit`` column. The unit applies to the estimate,
+standard error, and confidence bounds. Both methods default to 95%
+intervals. Pass ``alpha=0.10`` for 90% intervals.
 
 Use ``results.influence_table()`` to see leverage, internally studentized
 residuals, and Cook's distance alongside the floating observations.
@@ -313,21 +317,23 @@ Cook's distance greater than ``4/n``, where ``p`` includes set offsets and
 separately because the studentized residual and Cook's distance are undefined
 there. These rules identify observations for inspection.
 
-To check agreement among entire measurement sets, predict the original
-ties in each set using a fit to the remaining sets.
+To check transfer stability, refit after omitting each measurement set
+and compare the correction at the same transfer heights.
 
 .. code-block:: python
 
-   _, held_out = fitter.leave_one_set_out(h1, h2, delta_g, set_id=ties["set"])
+   transfers, held_out = fitter.leave_one_set_out(
+       h1, h2, delta_g, set_id=ties["set"],
+       transfer_h1=0.710 * u.m, transfer_h2=0 * u.m,
+       transfer_tolerance=1.0,
+   )
 
 ``held_out`` gives predicted-minus-observed differences for ties excluded
-from each refit in microgals, the fitted height range after omission, and
-raw and Holm-adjusted p-values in ``set_p_value`` and ``set_p_value_adjusted``.
-Each tie in the same set carries
-the same test result. To assess a specific transfer, supply
-``transfer_h1`` and ``transfer_h2``. The first returned table then gives
-each refit's transfer, standard uncertainty, and shift from the full fit.
-It marks extrapolation and records fit failures in ``fit_error``.
+from each refit in microgals and the fitted height range after omission.
+``transfers`` gives each refit's transfer, standard uncertainty, and
+signed shift from the full fit. ``transfer_tolerance_exceeded`` marks
+absolute shifts above the tolerance and is missing for unavailable shifts.
+The table marks extrapolation and records fit failures in ``fit_error``.
 
 Models can also be created directly from published coefficients:
 
@@ -444,20 +450,25 @@ identifies the set and lists those heights in metres.
 .. rubric:: Fitting
 
 * ``-d DEGREE`` or ``--degree DEGREE`` sets the polynomial degree. Defaults to 2.
-* ``--exclude-set ID`` omits all ties with the given set ID.
+* ``--exclude-set ID`` omits a set from the primary fit. Supply
+  ``--exclude-reason ID TEXT`` to document the measurement problem.
   Repeat for multiple sets.
 
 .. rubric:: Diagnostics and reporting
 
-* ``--leave-one-set-out`` refits without each retained set in turn and reports
-  its worst held-out tie error and the number of held-out ties over tolerance.
-* ``--tie-tolerance UGAL`` runs leave-one-set-out and overrides its 3 microgal
-  tolerance for individual held-out errors.
-* ``--loso-transfer H1 H2`` runs the same refits and adds gravity transfer
-  shifts for the specified pair of heights in metres.
+* ``--leave-one-set-out`` checks the largest absolute transfer shift after
+  omitting each retained set in turn. It compares transfers from the
+  plot reference height (``--h-ref``, default 0.710 m) to 0 m, including
+  when ``--no-plot`` is used. Use ``--loso-transfer`` to select a pair
+  if the plot reference height is 0 m.
+* ``--transfer-tolerance UGAL`` runs leave-one-set-out with a custom maximum
+  acceptable transfer shift. It defaults to 1.00 microgal when the test
+  runs without this option.
+* ``--loso-transfer H1 H2`` runs the same refits and uses the specified
+  pair of heights in metres for the comparison.
 * ``--exclude-reason ID TEXT`` records a reason alongside a manual exclusion.
   Supply ``--exclude-set ID`` for the same set. Repeat for multiple sets.
-* ``--review-note TEXT`` records reviewer comments in the Review section.
+* ``--review-note TEXT`` adds a **Review note** section.
 
 .. rubric:: Plotting
 
@@ -523,15 +534,13 @@ and the command's report writer.
 
 Callers own figures returned by ``plot``; the command closes its own figure.
 The fit summary includes the station name, generation timestamp in UTC,
-and the count and IDs of explicitly excluded sets.
-When there are review details, the **Review** section follows the fit summary.
-**Manual exclusions** lists the sets and their reasons. Review also lists ties
-or missing predictions to check after the final fit.
-The Review section includes a review note when supplied.
+and the number of excluded sets. It lists each excluded set with its reason.
+**Review note** and **Leave-one-set-out test** follow when supplied or run,
+respectively.
 From Python, pass ``review_note="..."`` and ``exclusion_reasons={set_id: "reason"}``
 to ``write_report()``.
 The **Transfer model** section starts with the units and formulas for the gravity
-difference and its standard uncertainty. **Model behavior** lists the
+difference and its standard uncertainty. **Model behaviour** lists the
 fitted height domain, from the lowest to the highest retained observation
 height. Over that interval it reports the maximum transfer standard
 uncertainty (k = 1), the minimum and maximum fitted gradient, the secant
@@ -539,7 +548,7 @@ gradient, and the largest departure from the straight line joining the
 fitted height endpoints.
 For the fitted gradient range and secant departure, the report checks
 polynomial stationary points and the fitted endpoints.
-For **Max transfer uncertainty in domain**, the report uses SciPy's SHGO
+For **Max transfer uncertainty**, the report uses SciPy's SHGO
 optimizer to vary both heights continuously within the fitted range at
 every polynomial degree. It reports zero if transfer
 variance is identically zero, or marks the metric as unavailable if the
@@ -551,44 +560,46 @@ From Python, use ``PolynomialVerticalGravity.max_transfer_uncertainty()``
 with a height interval and an optional ``destination``. The model also
 exposes ``gradient_range()`` and ``max_secant_departure()`` for the same
 interval.
-Heights are treated as exact. Report summaries and diagnostic tables use
-up to four significant digits, with extra digits when needed to show that a
-held-out error exceeds the inspection threshold. The input data and
-transfer model coefficients and covariance retain their precision.
+Heights are treated as exact. Report summaries and diagnostic tables
+generally use up to four significant digits. The input data and transfer
+model coefficients and covariance retain their precision.
 The transfer model ends with the full-precision coefficient vector and
-covariance matrix, with their shared coefficient order.
-The full fit lists the polynomial coefficients, set offsets, and their
-standard uncertainties, followed by a separate full regression covariance
-table. Its rows and columns follow the order of estimated parameters and
-its entries use products of parameter units.
+covariance matrix, with their shared coefficient order. It identifies the
+fixed constant coefficient ``a0 = 0``.
+The full fit displays the statsmodels estimates and standard errors to
+three decimal places for the estimated polynomial coefficients and set
+offsets. It lists parameter units and includes each set's minimum
+measured height in its offset label.
+The separate regression covariance matrix follows the same parameter
+order, and its entries use products of parameter units.
 The data section shows the input column mapping and units and prints the
 original tie table with one-based source row numbers, including excluded
 ties. Pass the source table as ``data`` when writing a report from Python.
 
-With leave-one-set-out enabled, **Review** shows how many sets were flagged
-and the residual threshold in its opening line. Each flagged set has its own entry
-with the original input rows, height pairs, and signed held-out residuals
-(predicted minus observed) for its flagged ties. The entry compares
-**Fitted height domain** and **Max transfer uncertainty to 0 m** from
-**Model behavior** under **If omitted** when their displayed values change. Each
-maximum uses that fit's own height domain.
-The threshold applies to absolute residuals before rounding. Review
-identifies sets with unavailable predictions when present.
-Each diagnostic refit omits every tie in the selected measurement set.
-With a transfer pair, each flagged set entry gives its transfer shift and
-change in standard uncertainty. The check also lists the shifts for the
-other omissions and marks extrapolation.
+The **Leave-one-set-out test** shows the transfer pair, primary correction
+and its standard uncertainty, and the transfer tolerance. The table
+shows the signed shift and refitted transfer uncertainty for each omission
+from the primary fit. An asterisk in **Flagged** marks a shift whose
+magnitude exceeds the tolerance. Changes in fitted height coverage appear
+in the omission details for the affected set. Use the flag to review
+the transfer's dependence on the set. Exclude a set only for a documented
+measurement problem. Gravity quantities are displayed to 0.01 microgal.
+The report identifies unavailable shifts and marks an incomplete test.
 
-The Review section uses held-out errors when requested and influence rules
-otherwise. Both checks identify observations for inspection. Use
+For each flagged set, the details show changes in transfer correction,
+uncertainty, and height coverage. The numeric changes use unrounded values.
+The details also indicate when omitting the set makes the transfer extrapolate.
+If every available shift meets the tolerance, the report shows the changes
+for the largest shift.
+
+Use
 ``--exclude-set ID`` to omit a set from the fitted model. Individual
 floating-observation diagnostics are available through
 ``results.influence_table()`` in Python.
 From Python, pass the second table from ``fitter.leave_one_set_out()`` as
 ``held_out_ties`` and the first as ``held_out_transfers`` if it contains one
-transfer pair. Pass ``uncertainty_destination=0 * u.m`` to
-``leave_one_set_out()`` to include the comparison to 0 m. Set
-``tie_tolerance`` to override the default in microgals.
+transfer pair. Set ``transfer_tolerance`` in ``leave_one_set_out()`` to
+change the limit in microgals.
 
 Library plots use the same detrending rule and automatic axis limits.
 You can set the gradient, limits, and other presentation options by keyword.

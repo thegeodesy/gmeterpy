@@ -90,12 +90,15 @@ def test_leave_one_set_out_compares_transfers_and_predicts_original_ties():
         set_id=["A", "B", "A", "B"],
         transfer_h1=0.5 * u.m,
         transfer_h2=[1, 1.5] * u.m,
+        transfer_tolerance=6,
     )
 
     assert transfers.omitted_set_id.tolist() == ["A", "A", "B", "B"]
     assert transfers.full_fit_delta_g.tolist() == pytest.approx([-155, -310] * 2)
     assert transfers.refit_delta_g.tolist() == pytest.approx([-160, -320, -150, -300])
     assert transfers.transfer_shift.tolist() == pytest.approx([-5, -10, 5, 10])
+    assert transfers.transfer_tolerance.tolist() == [6] * 4
+    assert transfers.transfer_tolerance_exceeded.tolist() == [False, True, False, True]
     assert transfers.full_fit_extrapolated.tolist() == [False, True, False, True]
     assert transfers.refit_extrapolated.tolist() == [False, True, False, True]
     assert transfers.fit_error.isna().all()
@@ -124,7 +127,7 @@ def test_fit_and_refits_exclude_the_same_sets():
     assert held_out.prediction_error.tolist() == pytest.approx([-10, -20, 10, 20])
 
 
-def test_report_shows_held_out_ties_without_transfer_heights(tmp_path):
+def test_pairless_leave_one_set_out_reports_transfer_test_unavailable(tmp_path):
     fitter = FloatingGravityFit(degree=1)
     ties = (
         [0, 0, 2, 2] * u.m,
@@ -141,23 +144,8 @@ def test_report_shows_held_out_ties_without_transfer_heights(tmp_path):
     result = fitter.fit(*ties, set_id=set_id)
     write_report(result, path, held_out_ties=held_out)
     report = path.read_text(encoding="utf-8")
-    diagnostics = report.split("Leave-one-set-out - ", 1)[1]
-    overview, first_set, second_set, _ = diagnostics.split("\n\n", 3)
-    assert first_set.splitlines() == [
-        "Set 1 - 2 of 2 ties flagged",
-        "  Row 1  0 to 0.5 m  residual -10 uGal",
-        "  Row 2  0 to 1 m  residual -20 uGal",
-        "  If omitted",
-        "    Fitted height domain              0 to 3 -> 2 to 3 m",
-    ]
-    assert second_set.splitlines() == [
-        "Set 2 - 2 of 2 ties flagged",
-        "  Row 3  2 to 2.5 m  residual +10 uGal",
-        "  Row 4  2 to 3 m  residual +20 uGal",
-        "  If omitted",
-        "    Fitted height domain              0 to 3 -> 0 to 1 m",
-    ]
-    assert "Held-out residuals are predicted minus observed." in overview
+    assert "Transfer test unavailable. Supply two distinct transfer heights." in report
+    assert "Largest omission shift" not in report
 
 
 def test_leave_one_set_out_flags_refit_without_residual_degrees_of_freedom():
@@ -190,7 +178,7 @@ def test_leave_one_set_out_flags_refit_without_residual_degrees_of_freedom():
     )
     assert held_out.loc[held_out.set_id == 2, "refit_height_max"].tolist() == [1.5, 1.5]
     assert held_out.loc[held_out.set_id == 1, "prediction_error"].isna().all()
-    assert held_out.loc[held_out.set_id == 1, "set_p_value_adjusted"].isna().all()
+    assert pd.isna(transfers.loc[0, "transfer_tolerance_exceeded"])
     assert held_out.loc[held_out.set_id == 2, "prediction_error"].tolist() == (
         pytest.approx([1, 1])
     )

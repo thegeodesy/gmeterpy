@@ -165,7 +165,7 @@ def test_influence_table_handles_unit_leverage(tmp_path):
     assert target.unit_leverage
     write_report(result, path)
     report = path.read_text(encoding="utf-8")
-    assert "Final-fit inspection" in report
+    assert "Leave-one-set-out test:" not in report
     assert "\nData:\n" not in report
 
 
@@ -327,6 +327,23 @@ def test_report_preserves_pandas_formatting(quadratic_fit, tmp_path):
         assert pd.get_option("display.float_format") is formatter
 
 
+def test_parameter_summary_matches_full_summary(quadratic_fit):
+    table = quadratic_fit.parameter_summary()
+    assert table["Unit"].to_dict() == {
+        "offset[run=1]": "uGal",
+        "offset[run=2]": "uGal",
+        "a1": "uGal/m",
+        "a2": "uGal/m^2",
+    }
+    pd.testing.assert_frame_equal(
+        table.drop(columns="Unit"), quadratic_fit.summary().tables[1]
+    )
+    pd.testing.assert_frame_equal(
+        quadratic_fit.parameter_summary(alpha=0.10).drop(columns="Unit"),
+        quadratic_fit.summary(alpha=0.10).tables[1],
+    )
+
+
 def test_report_starts_with_fit_summary(quadratic_fit, tmp_path):
     path = tmp_path / "report.txt"
     started = datetime.now(UTC).replace(microsecond=0)
@@ -377,7 +394,7 @@ def test_model_diagnostics_find_quadratic_transfer_maximum(quadratic_fit, tmp_pa
     write_report(results, path)
 
     report = " ".join(path.read_text().split())
-    assert "Max transfer uncertainty in domain 0.6162 uGal from 0 to 0.785 m" in report
+    assert "Max transfer uncertainty 0.6162 uGal from 0 to 0.785 m" in report
     assert (
         "Max transfer uncertainty to 0 m 0.6162 uGal from 0.785 m Fitted gradient"
         in report
@@ -408,8 +425,7 @@ def test_report_writes_transfer_status(
     write_report(results, path)
     report = " ".join(path.read_text().split())
     assert (
-        f"Max transfer uncertainty in domain {expected} Max transfer uncertainty to 0 m"
-        in report
+        f"Max transfer uncertainty {expected} Max transfer uncertainty to 0 m" in report
     )
     if zero_variance:
         assert "Max transfer uncertainty to 0 m 0 uGal Fitted gradient range" in report
@@ -450,31 +466,38 @@ def test_model_diagnostics_optimize_both_transfer_endpoints(tmp_path):
 
     report = " ".join(path.read_text().split())
     assert (
-        f"Max transfer uncertainty in domain {4 * peak**3:.4g} uGal from -0.963 to 0.963 m"
+        f"Max transfer uncertainty {4 * peak**3:.4g} uGal from -0.963 to 0.963 m"
     ) in report
     assert "Fitted gradient range 0 to 6.75 uGal/m" in report
 
 
-def test_set_report_uses_strict_unrounded_inspection_threshold(quadratic_fit, tmp_path):
-    ties = pd.DataFrame(
+def test_set_report_uses_unrounded_transfer_shift(quadratic_fit, tmp_path):
+    transfers = pd.DataFrame(
         {
-            "source_row": [1, 2, 3, 4],
-            "set_id": [1, 1, 2, 2],
-            "h1": [0.0] * 4,
-            "h2": [0.5, 1.0, 0.5, 1.0],
-            "prediction_error": [+3.0, -3.0, +3.000001, -3.000001],
+            "omitted_set_id": [1, 2],
+            "h1": [0.5, 0.5],
+            "h2": [1.0, 1.0],
+            "full_fit_extrapolated": [False, False],
+            "refit_extrapolated": [True, False],
+            "transfer_shift": [1.0, -1.000001],
         }
     )
+    held_out = pd.DataFrame(
+        {"set_id": [1], "refit_height_min": [0.75], "refit_height_max": [1.5]}
+    )
     path = tmp_path / "report.txt"
-    write_report(quadratic_fit, path, held_out_ties=ties)
+    write_report(
+        quadratic_fit, path, held_out_ties=held_out, held_out_transfers=transfers
+    )
 
-    diagnostics = path.read_text().split("Leave-one-set-out - ", 1)[1]
-    _, details, _ = diagnostics.split("\n\n", 2)
-    assert details.splitlines() == [
-        "Set 2 - 2 of 2 ties flagged",
-        "  Row 3  0 to 0.5 m  residual +3.000001 uGal",
-        "  Row 4  0 to 1 m  residual -3.000001 uGal",
-    ]
+    report = path.read_text()
+    assert "1 +1.00 -- 2 -1.00 -- *" in " ".join(report.split())
+    assert "Compared before rounding." in report
+    assert (
+        "If omitted: Set 1\n"
+        "  Fitted height range    [0, 1.5] -> [0.75, 1.5] m\n"
+        "  Transfer coverage      Extrapolated after omission\n"
+    ) in report
 
 
 def test_report_keeps_review_note_after_a_clean_refit(tmp_path):
@@ -496,11 +519,14 @@ def test_report_keeps_review_note_after_a_clean_refit(tmp_path):
     assert "Fitted gradient range -300 uGal/m (constant)" in " ".join(report.split())
     assert "Largest departure from secant 0 uGal" in " ".join(report.split())
     summary = report.split("Fit summary:", 1)[1].split("\n\n", 1)[0]
-    assert "Excluded sets 1 (IDs 5)" in " ".join(summary.split())
+    assert "Excluded sets 1" in " ".join(summary.split())
+    assert summary.endswith("\n  Set 5: Unspecified reason")
+    assert (
+        "\n\n"
+        "Review note:\n************\nExcluded set 5 after checking field records."
+        in report
+    )
     assert "Review note" not in summary
-    review = report.split("Review:\n", 1)[1].split("\n\nTransfer model:\n", 1)[0]
-    assert "Review note    Excluded set 5 after checking field records." in review
-    assert "Manual exclusions\n  Set 5:" in review
 
 
 def test_report_lists_full_fit_and_recreates_transfer_model(quadratic_fit, tmp_path):
@@ -525,6 +551,7 @@ def test_report_lists_full_fit_and_recreates_transfer_model(quadratic_fit, tmp_p
     ) in transfer_section
     assert "d = h2 - h1 = [0, h2^1 - h1^1, h2^2 - h1^2]" in transfer_section
     assert "u(delta_g) = sqrt(d @ C @ d^T)" in transfer_section
+    assert "a0 is fixed at 0." in transfer_section
     assert (
         "a and the rows and columns of C follow the order [a0, a1, a2]."
         in transfer_section
@@ -541,28 +568,28 @@ def test_report_lists_full_fit_and_recreates_transfer_model(quadratic_fit, tmp_p
     )
 
     table, covariance_section, _ = full_fit.split("\n\n", 2)
-    rows = [line.split() for line in table.splitlines()[2:]]
-    assert rows[:3] == [
-        ["a0", "0", "fixed", "uGal"],
-        ["a1", "-300", f"{quadratic_fit.sigma['a1']:.4g}", "uGal/m"],
-        ["a2", "12", f"{quadratic_fit.sigma['a2']:.4g}", "uGal/m^2"],
+    _, note, header, *parameter_rows = table.splitlines()
+    assert note == "Offset labels give the set ID and minimum measured height."
+    assert " ".join(header.split()) == "Parameter Estimate Std. err. Unit"
+    rows = [line.strip().rsplit(maxsplit=3) for line in parameter_rows]
+    assert len(rows) == 4
+    assert rows[:2] == [
+        ["a1", "-300.000", "0.000", "uGal/m"],
+        ["a2", "12.000", "0.000", "uGal/m^2"],
     ]
-    for run, row in enumerate(rows[3:], start=1):
+    for run, row in enumerate(rows[2:], start=1):
         name = f"offset[run={run}]"
         assert row == [
-            f"offset[{run}]",
-            "0",
-            f"{quadratic_fit.params[name]:.4g}",
-            f"{quadratic_fit.sigma[name]:.4g}",
+            f"offset[{run}, 0 m]",
+            f"{quadratic_fit.params[name]:z.3f}",
+            f"{quadratic_fit.sigma[name]:.3f}",
             "uGal",
         ]
-    assert len(rows) == 5
     labels = ["a1", "a2", "offset[1]", "offset[2]"]
-    assert [row[0] for row in rows[1:]] == labels
     heading, units, header, *covariance_rows = covariance_section.splitlines()
     assert heading == "Full covariance matrix"
     assert units == "Entries use products of parameter units."
-    assert header.split() == ["Param.", *labels]
+    assert header.split() == ["Parameter", *labels]
     assert [row.split()[0] for row in covariance_rows] == labels
     expected_order = ["a1", "a2", "offset[run=1]", "offset[run=2]"]
     np.testing.assert_allclose(

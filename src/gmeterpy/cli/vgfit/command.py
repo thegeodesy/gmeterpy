@@ -10,10 +10,10 @@ from tempfile import TemporaryDirectory
 import pandas as pd
 
 import gmeterpy.units as u
-from gmeterpy.models.vgg.floating import FloatingGravityFit
+from gmeterpy.models.vgg.floating import DEFAULT_TRANSFER_TOLERANCE, FloatingGravityFit
 
 from .input import LEGACY_COLUMNS, numeric_column, resolve_columns
-from .report import DEFAULT_TIE_TOLERANCE, write_report
+from .report import write_report
 
 
 def main(argv=None):
@@ -96,22 +96,22 @@ def main(argv=None):
 
     reporting = parser.add_argument_group("Diagnostics and reporting")
     reporting.add_argument(
-        "--tie-tolerance",
+        "--transfer-tolerance",
         type=float,
         metavar="UGAL",
-        help=f"Run leave-one-set-out with this tie error tolerance in microgals (default: {DEFAULT_TIE_TOLERANCE:g})",
+        help=f"Run leave-one-set-out with this maximum transfer shift in microgals (default: {DEFAULT_TRANSFER_TOLERANCE:g})",
     )
     reporting.add_argument(
         "--leave-one-set-out",
         action="store_true",
-        help="Refit without each retained set and flag its large held-out tie errors",
+        help="Check the largest transfer shift from --h-ref to 0 m after omitting one set at a time",
     )
     reporting.add_argument(
         "--loso-transfer",
         type=float,
         nargs=2,
         metavar=("H1", "H2"),
-        help="Run leave-one-set-out and report transfer shifts between H1 and H2 in metres",
+        help="Run leave-one-set-out and use H1 and H2 in metres for transfer comparisons",
     )
     reporting.add_argument(
         "--exclude-reason",
@@ -143,7 +143,7 @@ def main(argv=None):
         type=float,
         default=0.710,
         metavar="METRES",
-        help="Reference height for the plot's uncertainty band in metres (default: 0.710)",
+        help="Reference height for the plot and default omission transfer in metres (default: 0.710)",
     )
     plotting.add_argument(
         "--subtract-gradient",
@@ -177,13 +177,15 @@ def main(argv=None):
     leave_one_set_out = (
         args.leave_one_set_out
         or args.loso_transfer is not None
-        or args.tie_tolerance is not None
+        or args.transfer_tolerance is not None
     )
-    tie_tolerance = (
-        DEFAULT_TIE_TOLERANCE if args.tie_tolerance is None else args.tie_tolerance
+    transfer_tolerance = (
+        DEFAULT_TRANSFER_TOLERANCE
+        if args.transfer_tolerance is None
+        else args.transfer_tolerance
     )
-    if not isfinite(tie_tolerance) or tie_tolerance <= 0:
-        parser.error("--tie-tolerance must be finite and greater than zero")
+    if not isfinite(transfer_tolerance) or transfer_tolerance <= 0:
+        parser.error("--transfer-tolerance must be finite and greater than zero")
     if args.file is not None and args.input is not None:
         parser.error("Supply the input as FILE or with --input, not both")
     input_file = args.file if args.file is not None else args.input
@@ -267,6 +269,11 @@ def main(argv=None):
             if not reason.strip():
                 raise ValueError(f"Empty exclusion reason for set {label!r}")
             exclusion_reasons[identifier] = reason.strip()
+        for label in args.exclude_set:
+            if label in ids_by_label and ids_by_label[label] not in exclusion_reasons:
+                raise ValueError(
+                    f"--exclude-set {label!r} requires --exclude-reason {label} TEXT"
+                )
         result = fitter.fit(
             h1,
             h2,
@@ -274,22 +281,30 @@ def main(argv=None):
             set_id=set_id,
             exclude_sets=exclusions,
         )
-        transfer_h1 = transfer_h2 = None
-        if args.loso_transfer is not None:
-            start, end = args.loso_transfer
-            if not (isfinite(start) and isfinite(end)) or start == end:
-                raise ValueError("--loso-transfer requires two distinct finite heights")
-            transfer_h1, transfer_h2 = start * u.m, end * u.m
         if leave_one_set_out:
+            if args.loso_transfer is not None:
+                start, end = args.loso_transfer
+                if not (isfinite(start) and isfinite(end)) or start == end:
+                    raise ValueError(
+                        "--loso-transfer requires two distinct finite heights"
+                    )
+            else:
+                if not isfinite(args.h_ref):
+                    raise ValueError("--h-ref must be finite for the omission transfer")
+                if args.h_ref == 0:
+                    raise ValueError(
+                        "--h-ref 0 requires --loso-transfer for leave-one-set-out"
+                    )
+                start, end = args.h_ref, 0
             held_out_transfers, held_out_ties = fitter.leave_one_set_out(
                 h1,
                 h2,
                 delta_g,
                 set_id=set_id,
                 exclude_sets=result.excluded_set_ids,
-                transfer_h1=transfer_h1,
-                transfer_h2=transfer_h2,
-                uncertainty_destination=0 * u.m,
+                transfer_h1=start * u.m,
+                transfer_h2=end * u.m,
+                transfer_tolerance=transfer_tolerance,
             )
     except ValueError as error:
         parser.error(str(error))
@@ -329,7 +344,6 @@ def main(argv=None):
             gravity_unit=gravity_unit,
             held_out_ties=held_out_ties,
             held_out_transfers=held_out_transfers,
-            tie_tolerance=tie_tolerance,
             review_note=args.review_note,
             exclusion_reasons=exclusion_reasons,
         )
