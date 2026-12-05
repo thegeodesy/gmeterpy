@@ -325,14 +325,15 @@ and compare the correction at the same transfer heights.
    transfers, held_out = fitter.leave_one_set_out(
        h1, h2, delta_g, set_id=ties["set"],
        transfer_h1=0.710 * u.m, transfer_h2=0 * u.m,
-       transfer_tolerance=1.0,
    )
 
 ``held_out`` gives predicted-minus-observed differences for ties excluded
 from each refit in microgals and the fitted height range after omission.
 ``transfers`` gives each refit's transfer, standard uncertainty, and
-signed shift from the full fit. ``transfer_tolerance_exceeded`` marks
-absolute shifts above the tolerance and is missing for unavailable shifts.
+signed shift from the full fit. The automatic tolerance is the full-fit
+standard uncertainty for each transfer pair. ``transfer_tolerance_exceeded``
+marks absolute shifts above the tolerance. It is missing if the shift or
+tolerance is unavailable.
 The table marks extrapolation and records fit failures in ``fit_error``.
 
 Models can also be created directly from published coefficients:
@@ -461,11 +462,10 @@ identifies the set and lists those heights in metres.
   plot reference height (``--h-ref``, default 0.710 m) to 0 m, including
   when ``--no-plot`` is used. Use ``--loso-transfer`` to select a pair
   if the plot reference height is 0 m.
-* ``--transfer-tolerance UGAL`` runs leave-one-set-out with a custom maximum
-  acceptable transfer shift. It defaults to 1.00 microgal when the test
-  runs without this option.
 * ``--loso-transfer H1 H2`` runs the same refits and uses the specified
   pair of heights in metres for the comparison.
+* ``--full-covariance`` includes the full regression covariance matrix as a
+  report appendix.
 * ``--exclude-reason ID TEXT`` records a reason alongside a manual exclusion.
   Supply ``--exclude-set ID`` for the same set. Repeat for multiple sets.
 * ``--review-note TEXT`` adds a **Review note** section.
@@ -477,23 +477,18 @@ identifies the set and lists those heights in metres.
   the others.
 * ``--h-ref METRES`` sets the reference height for the plot's uncertainty
   band. Defaults to 0.710 m.
-* ``--subtract-gradient GRADIENT`` sets the gradient subtracted in the plot
-  in microgals/m. Defaults to the automatic secant.
-* ``--auto-limits`` uses automatic plot axis limits and draws the curve and band
-  over the fitted height range. Overrides ``--xlim`` and ``--ylim``.
-* ``--xlim MIN MAX`` sets plot limits for detrended gravity in microgals. Defaults to
-  -10 to 10.
-* ``--ylim MIN MAX`` sets height limits for the plot axis, fitted curve, and
-  uncertainty band in metres. Defaults to 0 to 1.4.
 
-To use automatic limits and a different uncertainty reference height, run
-the command with these options.
+The CLI uses fixed axes for station comparisons. Detrended gravity spans
+-10 to 10 microgals, and height spans 0 to 1.4 metres. The fitted curve and
+uncertainty band are drawn over that height range.
+
+To use a different uncertainty reference height, use ``--h-ref``.
 
 .. code-block:: console
 
    vgfit output/makinen2010_ties.csv -n Makinen2010 -o output \
      --columns set_id=set h1=lower_height_m h2=upper_height_m delta_g=gravity_difference_ugal \
-     --height-unit m --auto-limits --h-ref 0.8
+     --height-unit m --h-ref 0.8
 
 After reviewing the initial report, rerun with the IDs you decide to exclude.
 Use a separate output directory to keep both reports for comparison.
@@ -509,9 +504,8 @@ The command leaves the input CSV intact. The new report lists the excluded
 sets and retains the original input ties in its data section.
 ``--leave-one-set-out`` uses only the retained sets when exclusions are supplied.
 
-Use ``vgfit -`` to read CSV from standard input. The plot defaults to subtracting
-the secant gradient between the lowest observed height and 1 m. Supply
-``--subtract-gradient`` to use a different gradient.
+Use ``vgfit -`` to read CSV from standard input. The plot subtracts the
+secant gradient between the lowest observed height and 1 m.
 If the lowest observation is exactly 1 m, automatic detrending uses the local
 polynomial derivative there instead of a secant with coincident endpoints.
 
@@ -533,8 +527,12 @@ and the command's report writer.
    )
 
 Callers own figures returned by ``plot``; the command closes its own figure.
-The fit summary includes the station name, generation timestamp in UTC,
-and the number of excluded sets. It lists each excluded set with its reason.
+Horizontal offsets from the fitted curve show the residuals of the
+floating-level observations.
+The fit summary includes the station, generation timestamp in UTC, and installed
+gMeterPy version. It reports the retained ties and sets, and gives the residual
+standard deviation with its residual degrees of freedom. It lists each excluded
+set with its reason.
 **Review note** and **Leave-one-set-out test** follow when supplied or run,
 respectively.
 From Python, pass ``review_note="..."`` and ``exclusion_reasons={set_id: "reason"}``
@@ -560,9 +558,11 @@ From Python, use ``PolynomialVerticalGravity.max_transfer_uncertainty()``
 with a height interval and an optional ``destination``. The model also
 exposes ``gradient_range()`` and ``max_secant_departure()`` for the same
 interval.
-Heights are treated as exact. Report summaries and diagnostic tables
-generally use up to four significant digits. The input data and transfer
-model coefficients and covariance retain their precision.
+Model behaviour and leave-one-set-out uncertainties treat heights as exact.
+Residual standard deviation and leave-one-set-out transfer values are
+displayed to 0.01 microgal. Model behaviour uses four significant digits.
+The input data and transfer model coefficients and covariance retain their
+precision.
 The transfer model ends with the full-precision coefficient vector and
 covariance matrix, with their shared coefficient order. It identifies the
 fixed constant coefficient ``a0 = 0``.
@@ -570,18 +570,23 @@ The full fit displays the statsmodels estimates and standard errors to
 three decimal places for the estimated polynomial coefficients and set
 offsets. It lists parameter units and includes each set's minimum
 measured height in its offset label.
-The separate regression covariance matrix follows the same parameter
-order, and its entries use products of parameter units.
+With ``--full-covariance``, the regression covariance appendix follows the
+same parameter order and preserves full precision. Its entries use products
+of parameter units. In Python, pass ``full_covariance=True`` to ``write_report()``.
 The data section shows the input column mapping and units and prints the
 original tie table with one-based source row numbers, including excluded
-ties. Pass the source table as ``data`` when writing a report from Python.
+ties. Columns with no supplied values are omitted from the printout. Pass
+the source table as ``data`` when writing a report from Python.
 
 The **Leave-one-set-out test** shows the transfer pair, primary correction
 and its standard uncertainty, and the transfer tolerance. The table
 shows the signed shift and refitted transfer uncertainty for each omission
 from the primary fit. An asterisk in **Flagged** marks a shift whose
-magnitude exceeds the tolerance. Changes in fitted height coverage appear
-in the omission details for the affected set. Use the flag to review
+magnitude exceeds the primary transfer's standard uncertainty. Every
+omission uses the same threshold for that transfer pair. If that uncertainty
+is zero or unavailable, the report still lists the available shifts. Changes
+in fitted height coverage appear in the omission details for the affected set.
+Use the flag to review
 the transfer's dependence on the set. Exclude a set only for a documented
 measurement problem. Gravity quantities are displayed to 0.01 microgal.
 The report identifies unavailable shifts and marks an incomplete test.

@@ -8,8 +8,8 @@ import numpy as np
 import pandas as pd
 
 import gmeterpy.units as u
+from gmeterpy import __version__
 from gmeterpy.models.vgg import FloatingGravityFitResults, PolynomialVerticalGravity
-from gmeterpy.models.vgg.floating import DEFAULT_TRANSFER_TOLERANCE
 
 from .input import resolve_columns
 
@@ -28,6 +28,7 @@ def write_report(
     held_out_transfers: pd.DataFrame | None = None,
     review_note: str | None = None,
     exclusion_reasons: Mapping[Hashable, str] | None = None,
+    full_covariance: bool = False,
 ) -> None:
     r"""Write a vertical gravity fit report.
 
@@ -59,6 +60,8 @@ def write_report(
         Reviewer comments shown in the Review note section.
     exclusion_reasons : mapping, optional
         Reasons keyed by excluded set ID, shown in the fit summary.
+    full_covariance : bool, optional
+        Include the full regression covariance as an appendix.
 
     Notes
     -----
@@ -68,8 +71,7 @@ def write_report(
     The transfer model section gives its full-precision coefficients, covariance, and base
     units, and summarizes transfer uncertainty, the fitted gradient range,
     and departure from the line joining the fitted endpoints. Heights are
-    treated as exact. The full fit lists all parameters and their regression
-    covariance. Each entry has the product of the corresponding parameter units.
+    treated as exact in the model diagnostics. The full fit lists all parameters.
     """
 
     observations = results.observations
@@ -78,8 +80,11 @@ def write_report(
         mapped = resolve_columns(data, columns)
         if all(column in data.columns for column in mapped.values()):
             source_columns = mapped
-    res = results.regression
     number_of_sets = observations.set_id.nunique()
+    number_of_ties = len(observations) - number_of_sets
+    set_label = "set" if number_of_sets == 1 else "sets"
+    degrees_of_freedom = results.degrees_of_freedom
+    degree_label = "degree" if degrees_of_freedom == 1 else "degrees"
     excluded_sets = results.excluded_set_ids
     reasons = exclusion_reasons or {}
     for set_id in reasons:
@@ -112,19 +117,15 @@ def write_report(
         f.write("Vertical gravity fit report\n\n")
         fit_summary = [
             ("Generated at", datetime.now(UTC).isoformat(timespec="seconds")),
+            ("gMeterPy version", __version__),
             ("Station", station or "Unspecified"),
             ("Method", results.method_name),
             ("Polynomial degree", model.degree),
+            ("Data used", f"{number_of_ties} ties in {number_of_sets} {set_label}"),
             (
-                "Ties used" if excluded_sets else "Input ties",
-                len(observations) - number_of_sets,
+                "Residual SD",
+                f"{results.s0:.2f} uGal ({degrees_of_freedom:.0f} residual {degree_label} of freedom)",
             ),
-            ("Sets used" if excluded_sets else "Measurement sets", number_of_sets),
-            ("Fitted level observations", f"{results.number_of_observations:.0f}"),
-            ("Fitted parameters", results.number_of_unknowns),
-            ("Residual degrees of freedom", f"{results.degrees_of_freedom:.0f}"),
-            ("Residual standard deviation", f"{results.s0:.4g} uGal"),
-            ("Sum of squared residuals", f"{res.ssr:.4g} uGal^2"),
             ("Excluded sets", len(excluded_sets)),
         ]
         f.write("Fit summary:\n" + 12 * "*" + "\n")
@@ -162,11 +163,11 @@ def write_report(
             f"  a = [{', '.join(coefficient_names)}]^T\n"
             f"  h = [{', '.join(height_powers)}]  (height vector)\n"
             f"  g(h) = {' + '.join(polynomial_terms)} = h @ a\n"
-            "  delta_g = g(h2) - g(h1) = (h2 - h1) @ a\n\n"
+            f"  d = [{', '.join(difference_terms)}]\n"
+            "  delta_g = g(h2) - g(h1) = d @ a\n\n"
             "Standard uncertainty (k = 1)\n"
-            f"  d = h2 - h1 = [{', '.join(difference_terms)}]\n"
             "  u(delta_g) = sqrt(d @ C @ d^T)\n"
-            "  Transfer heights are treated as exact.\n\n"
+            "  These uncertainties treat the transfer heights as exact.\n\n"
         )
         f.write(transfer_diagnostics)
         f.write(
@@ -192,27 +193,19 @@ def write_report(
             .rename_axis("Parameter")
             .reset_index()
         )
-        covariance_table = (
-            results.parameter_covariance.loc[parameter_order, parameter_order]
-            .rename(index=offset_names, columns=offset_names)
-            .rename_axis("Parameter")
-            .reset_index()
-        )
         f.write("Full fit:\n" + 9 * "*" + "\n")
         f.write(
             "Offset labels give the set ID and minimum measured height.\n"
             + parameter_table.to_string(index=False, float_format="{:z.3f}".format)
             + "\n\n"
         )
-        f.write(
-            "Full covariance matrix\n"
-            "Entries use products of parameter units.\n"
-            + covariance_table.to_string(index=False, float_format="{:.4g}".format)
-            + "\n\n"
-        )
-
         if data is not None:
             data_table = data
+            if len(data):
+                populated = data.notna().any(axis="index")
+                if source_columns is not None:
+                    populated |= data.columns.isin(source_columns.values())
+                data_table = data.loc[:, populated]
             f.write("Data:\n")
             f.write(5 * "*" + "\n")
             if excluded_sets:
@@ -231,10 +224,24 @@ def write_report(
                 )
                 rows = pd.Series(range(1, len(data) + 1), name="Row")
                 data_table = pd.concat(
-                    [rows, data.reset_index(drop=True)], axis="columns"
+                    [rows, data_table.reset_index(drop=True)], axis="columns"
                 )
             f.write(
                 data_table.to_string(index=False, na_rep="", float_format=str) + "\n\n"
+            )
+
+        if full_covariance:
+            covariance_table = (
+                results.parameter_covariance.loc[parameter_order, parameter_order]
+                .rename(index=offset_names, columns=offset_names)
+                .rename_axis("Parameter")
+                .reset_index()
+            )
+            f.write(
+                "Full covariance matrix\n"
+                "Entries use products of parameter units.\n"
+                + covariance_table.to_string(index=False, float_format=str)
+                + "\n\n"
             )
 
 
@@ -302,7 +309,9 @@ def _held_out_diagnostics(
     """Compare omission shifts and show the consequences of flagged omissions."""
     lines = [
         "Omit each set in turn, refit, and compare the transfer.",
-        "Exclude a set only for a documented measurement problem!",
+        "",
+        "  Exclude a set only for a documented measurement problem!",
+        "  Compare the transfer uncertainty with your measurement requirements.",
     ]
     set_ids = results.observations.set_id.unique()
     fitted_height_range = results.fitted_height_range
@@ -316,16 +325,19 @@ def _held_out_diagnostics(
 
     transfers = {row.omitted_set_id: row for row in held_out_transfers.itertuples()}
     baseline = next(iter(transfers.values()))
-    tolerance = getattr(baseline, "transfer_tolerance", DEFAULT_TRANSFER_TOLERANCE)
-    threshold = f"{tolerance:.2f}"
-    if float(threshold) != tolerance:
-        threshold = str(tolerance)
     extrapolation = " (extrapolated)" if baseline.full_fit_extrapolated else ""
     lines.extend(
         ["", f"Transfer from {baseline.h1:z.3f} to {baseline.h2:z.3f} m{extrapolation}"]
     )
     full_fit = getattr(baseline, "full_fit_delta_g", np.nan)
     full_fit_uncertainty = getattr(baseline, "full_fit_uncertainty", np.nan)
+    tolerance = getattr(baseline, "transfer_tolerance", full_fit_uncertainty)
+    automatic = getattr(
+        baseline,
+        "transfer_tolerance_automatic",
+        not hasattr(baseline, "transfer_tolerance"),
+    )
+    has_tolerance = pd.notna(tolerance) and np.isfinite(tolerance) and tolerance > 0
     if pd.notna(full_fit):
         fit_sets = "retained sets" if results.excluded_set_ids else "all sets"
         correction = f"Primary fit ({fit_sets}) gives {full_fit:+z.2f}"
@@ -337,9 +349,20 @@ def _held_out_diagnostics(
             "",
             "Shift is the refitted transfer minus the primary transfer.",
             "Std. unc. is the refitted transfer uncertainty.",
-            f"Flag if |shift| > {threshold} uGal",
         ]
     )
+    displayed_tolerance = np.nan
+    if has_tolerance:
+        threshold = f"{tolerance:.2f}"
+        if automatic and float(threshold) == 0:
+            threshold = f"{tolerance:.2g}"
+        elif not automatic and float(threshold) != tolerance:
+            threshold = str(tolerance)
+        displayed_tolerance = float(threshold)
+        basis = " (primary transfer std. unc.)" if automatic else ""
+        lines.append(f"Flag if |shift| > {threshold} uGal{basis}")
+    else:
+        lines.append("Automatic tolerance unavailable.")
 
     domains = {}
     bounds = ["refit_height_min", "refit_height_max"]
@@ -369,11 +392,15 @@ def _held_out_diagnostics(
                 unavailable_reasons.append(f"Set {set_id}: {reason}")
             continue
         available.append(transfer)
-        flagged = getattr(
-            transfer, "transfer_tolerance_exceeded", abs(shift) > tolerance
+        flag = getattr(transfer, "transfer_tolerance_exceeded", None)
+        flagged = has_tolerance and (
+            bool(flag) if pd.notna(flag) else abs(shift) > tolerance
         )
         displayed_shift = f"{shift:+z.2f}"
-        rounding_matters |= (abs(float(displayed_shift)) > tolerance) != flagged
+        if has_tolerance:
+            rounding_matters |= (
+                abs(float(displayed_shift)) > displayed_tolerance
+            ) != flagged
         if flagged:
             flagged_sets.add(set_id)
         changes = []
@@ -406,13 +433,6 @@ def _held_out_diagnostics(
         )
 
     missing_count = len(set_ids) - len(available)
-    if available and not flagged_sets:
-        outcome = (
-            "Available shifts meet the tolerance."
-            if missing_count
-            else "Tolerance met."
-        )
-        lines.extend(["", outcome])
     if rounding_matters:
         lines.append("Compared before rounding.")
 

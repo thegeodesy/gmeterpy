@@ -357,11 +357,13 @@ def test_report_starts_with_fit_summary(quadratic_fit, tmp_path):
     assert started <= generated <= datetime.now(UTC)
     summary = " ".join(summary.split())
     assert "Method Floating gravity OLS" in summary
-    assert "Input ties 6 Measurement sets 2 Fitted level observations 8" in summary
-    assert f"Residual standard deviation {quadratic_fit.s0:.4g} uGal" in summary
+    assert "Data used 6 ties in 2 sets" in summary
     assert (
-        f"Sum of squared residuals {quadratic_fit.regression.ssr:.4g} uGal^2" in summary
+        f"Residual SD {quadratic_fit.s0:.2f} uGal (4 residual degrees of freedom)"
+        in summary
     )
+    assert "Fitted level observations" not in summary
+    assert "Fitted parameters" not in summary
     assert "Attention" not in summary
     assert report.index("Fit summary:") < report.index("Transfer model:")
 
@@ -477,6 +479,7 @@ def test_set_report_uses_unrounded_transfer_shift(quadratic_fit, tmp_path):
             "omitted_set_id": [1, 2],
             "h1": [0.5, 0.5],
             "h2": [1.0, 1.0],
+            "full_fit_uncertainty": [1.0, 1.0],
             "full_fit_extrapolated": [False, False],
             "refit_extrapolated": [True, False],
             "transfer_shift": [1.0, -1.000001],
@@ -531,7 +534,9 @@ def test_report_keeps_review_note_after_a_clean_refit(tmp_path):
 
 def test_report_lists_full_fit_and_recreates_transfer_model(quadratic_fit, tmp_path):
     path = tmp_path / "report.txt"
-    write_report(quadratic_fit, path, input_source="private-source.csv")
+    write_report(
+        quadratic_fit, path, input_source="private-source.csv", full_covariance=True
+    )
 
     report = path.read_text(encoding="utf-8")
     assert "private-source.csv" not in report
@@ -547,9 +552,9 @@ def test_report_lists_full_fit_and_recreates_transfer_model(quadratic_fit, tmp_p
         "  a = [a0, a1, a2]^T\n"
         "  h = [1, h^1, h^2]  (height vector)\n"
         "  g(h) = a0 + a1*h^1 + a2*h^2 = h @ a\n"
-        "  delta_g = g(h2) - g(h1) = (h2 - h1) @ a\n"
+        "  d = [0, h2^1 - h1^1, h2^2 - h1^2]\n"
+        "  delta_g = g(h2) - g(h1) = d @ a\n"
     ) in transfer_section
-    assert "d = h2 - h1 = [0, h2^1 - h1^1, h2^2 - h1^2]" in transfer_section
     assert "u(delta_g) = sqrt(d @ C @ d^T)" in transfer_section
     assert "a0 is fixed at 0." in transfer_section
     assert (
@@ -592,12 +597,11 @@ def test_report_lists_full_fit_and_recreates_transfer_model(quadratic_fit, tmp_p
     assert header.split() == ["Parameter", *labels]
     assert [row.split()[0] for row in covariance_rows] == labels
     expected_order = ["a1", "a2", "offset[run=1]", "offset[run=2]"]
-    np.testing.assert_allclose(
+    np.testing.assert_array_equal(
         np.array([row.split()[1:] for row in covariance_rows], dtype=float),
         quadratic_fit.parameter_covariance.loc[
             expected_order, expected_order
         ].to_numpy(),
-        rtol=5e-4,
     )
 
 

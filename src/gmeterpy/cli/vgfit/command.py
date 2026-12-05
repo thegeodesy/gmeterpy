@@ -10,7 +10,7 @@ from tempfile import TemporaryDirectory
 import pandas as pd
 
 import gmeterpy.units as u
-from gmeterpy.models.vgg.floating import DEFAULT_TRANSFER_TOLERANCE, FloatingGravityFit
+from gmeterpy.models.vgg.floating import FloatingGravityFit
 
 from .input import LEGACY_COLUMNS, numeric_column, resolve_columns
 from .report import write_report
@@ -96,12 +96,6 @@ def main(argv=None):
 
     reporting = parser.add_argument_group("Diagnostics and reporting")
     reporting.add_argument(
-        "--transfer-tolerance",
-        type=float,
-        metavar="UGAL",
-        help=f"Run leave-one-set-out with this maximum transfer shift in microgals (default: {DEFAULT_TRANSFER_TOLERANCE:g})",
-    )
-    reporting.add_argument(
         "--leave-one-set-out",
         action="store_true",
         help="Check the largest transfer shift from --h-ref to 0 m after omitting one set at a time",
@@ -112,6 +106,11 @@ def main(argv=None):
         nargs=2,
         metavar=("H1", "H2"),
         help="Run leave-one-set-out and use H1 and H2 in metres for transfer comparisons",
+    )
+    reporting.add_argument(
+        "--full-covariance",
+        action="store_true",
+        help="Append the full regression covariance matrix to the report",
     )
     reporting.add_argument(
         "--exclude-reason",
@@ -145,47 +144,9 @@ def main(argv=None):
         metavar="METRES",
         help="Reference height for the plot and default omission transfer in metres (default: 0.710)",
     )
-    plotting.add_argument(
-        "--subtract-gradient",
-        type=float,
-        metavar="GRADIENT",
-        help="Gradient subtracted in the plot in microgals/m (default: automatic secant)",
-    )
-    plotting.add_argument(
-        "--auto-limits",
-        action="store_true",
-        help="Use automatic limits for both plot axes",
-    )
-    plotting.add_argument(
-        "--xlim",
-        type=float,
-        nargs=2,
-        default=(-10, 10),
-        metavar=("MIN", "MAX"),
-        help="Plot limits for detrended gravity in microgals (default: -10 10)",
-    )
-    plotting.add_argument(
-        "--ylim",
-        type=float,
-        nargs=2,
-        default=(0, 1.4),
-        metavar=("MIN", "MAX"),
-        help="Height limits for the plot axis and fitted curve in metres (default: 0 1.4)",
-    )
 
     args = parser.parse_args(argv)
-    leave_one_set_out = (
-        args.leave_one_set_out
-        or args.loso_transfer is not None
-        or args.transfer_tolerance is not None
-    )
-    transfer_tolerance = (
-        DEFAULT_TRANSFER_TOLERANCE
-        if args.transfer_tolerance is None
-        else args.transfer_tolerance
-    )
-    if not isfinite(transfer_tolerance) or transfer_tolerance <= 0:
-        parser.error("--transfer-tolerance must be finite and greater than zero")
+    leave_one_set_out = args.leave_one_set_out or args.loso_transfer is not None
     if args.file is not None and args.input is not None:
         parser.error("Supply the input as FILE or with --input, not both")
     input_file = args.file if args.file is not None else args.input
@@ -304,7 +265,6 @@ def main(argv=None):
                 exclude_sets=result.excluded_set_ids,
                 transfer_h1=start * u.m,
                 transfer_h2=end * u.m,
-                transfer_tolerance=transfer_tolerance,
             )
     except ValueError as error:
         parser.error(str(error))
@@ -314,13 +274,12 @@ def main(argv=None):
         if plot_path is not None:
             import matplotlib.pyplot as plt
 
-            height_limits = None if args.auto_limits else args.ylim
+            height_limits = (0, 1.4)
             try:
                 figure = result.plot(
                     station,
                     h_ref=args.h_ref,
-                    subtract_gradient=args.subtract_gradient,
-                    xlim=None if args.auto_limits else args.xlim,
+                    xlim=(-10, 10),
                     ylim=height_limits,
                     height_range=height_limits,
                     highlight_set=args.highlight_set,
@@ -346,6 +305,7 @@ def main(argv=None):
             held_out_transfers=held_out_transfers,
             review_note=args.review_note,
             exclusion_reasons=exclusion_reasons,
+            full_covariance=args.full_covariance,
         )
         try:
             _publish_outputs(outputs, overwrite=args.overwrite)

@@ -20,7 +20,6 @@ if TYPE_CHECKING:
     from statsmodels.regression.linear_model import RegressionResultsWrapper
 
 
-DEFAULT_TRANSFER_TOLERANCE = 1.0
 _UNIT_LEVERAGE = 1.0 - 1e-12
 
 
@@ -223,7 +222,7 @@ class FloatingGravityFit:
         exclude_sets: ArrayLike | Sequence[Hashable] = (),
         transfer_h1: u.Quantity | None = None,
         transfer_h2: u.Quantity | None = None,
-        transfer_tolerance: float = DEFAULT_TRANSFER_TOLERANCE,
+        transfer_tolerance: float | None = None,
         uncertainty_destination: u.Quantity | None = None,
     ) -> tuple[pd.DataFrame, pd.DataFrame]:
         """Refit without each set and predict its held-out ties.
@@ -243,9 +242,9 @@ class FloatingGravityFit:
             Initial and final heights for optional transfer comparisons.
             When supplied, arrays must broadcast and heights in each pair
             must differ.
-        transfer_tolerance : float, optional
-            Maximum acceptable magnitude of an omission shift in microgals.
-            Defaults to 1.0.
+        transfer_tolerance : float or None, optional
+            Maximum magnitude of an omission shift in microgals. With None,
+            use the full-fit standard uncertainty of each transfer pair.
         uncertainty_destination : ~astropy.units.Quantity, optional
             Scalar destination for a comparison of maximum transfer
             uncertainty over each refit's own height domain.
@@ -257,9 +256,12 @@ class FloatingGravityFit:
             gravity difference and its standard uncertainty, the refitted
             difference and standard uncertainty (``refit_delta_g`` and
             ``refit_uncertainty``), and ``transfer_shift`` (refit minus full fit).
-            ``transfer_tolerance`` gives the limit in microgals.
+            ``transfer_tolerance`` gives the limit in microgals and
+            ``transfer_tolerance_automatic`` identifies the uncertainty-based
+            limit. An automatic limit is unavailable for a zero or nonfinite
+            full-fit standard uncertainty.
             ``transfer_tolerance_exceeded`` is true when the shift magnitude
-            exceeds the limit and missing when the shift is unavailable.
+            exceeds the limit and missing when the shift or limit is unavailable.
             ``full_fit_extrapolated`` and
             ``refit_extrapolated`` flag either endpoint outside the
             respective fitted height range.
@@ -293,7 +295,9 @@ class FloatingGravityFit:
         """
         if (transfer_h1 is None) != (transfer_h2 is None):
             raise ValueError("Supply both transfer heights or omit both")
-        if not np.isfinite(transfer_tolerance) or transfer_tolerance <= 0:
+        if transfer_tolerance is not None and (
+            not np.isfinite(transfer_tolerance) or transfer_tolerance <= 0
+        ):
             raise ValueError("Transfer tolerance must be finite and greater than zero")
         if uncertainty_destination is not None and (
             not uncertainty_destination.isscalar
@@ -394,6 +398,7 @@ class FloatingGravityFit:
                         "refit_uncertainty",
                         "transfer_shift",
                         "transfer_tolerance",
+                        "transfer_tolerance_automatic",
                         "transfer_tolerance_exceeded",
                         "refit_extrapolated",
                         "fit_error",
@@ -446,12 +451,20 @@ class FloatingGravityFit:
 
         transfer_results = pd.concat(transfers, ignore_index=True)
         shifts = transfer_results.transfer_shift
-        transfer_results["transfer_tolerance"] = transfer_tolerance
+        if transfer_tolerance is None:
+            uncertainty = transfer_results.full_fit_uncertainty
+            transfer_results["transfer_tolerance"] = uncertainty.where(
+                np.isfinite(uncertainty) & uncertainty.gt(0)
+            )
+        else:
+            transfer_results["transfer_tolerance"] = transfer_tolerance
+        limits = transfer_results.transfer_tolerance
+        transfer_results["transfer_tolerance_automatic"] = transfer_tolerance is None
         transfer_results["transfer_tolerance_exceeded"] = (
             shifts.abs()
-            .gt(transfer_tolerance)
+            .gt(limits)
             .astype("boolean")
-            .where(np.isfinite(shifts))
+            .where(np.isfinite(shifts) & limits.notna())
         )
         return transfer_results, held_out_ties
 

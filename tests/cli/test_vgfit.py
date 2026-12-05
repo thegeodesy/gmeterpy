@@ -20,7 +20,7 @@ LOSO_SECTION = "Leave-one-set-out test:\n" + "*" * 23 + "\n"
 
 
 def _expected_tie_table(source):
-    data = pd.read_csv(source)
+    data = pd.read_csv(source).dropna(axis="columns", how="all")
     data.insert(0, "Row", range(1, len(data) + 1))
     return data.to_string(index=False, na_rep="", float_format=str)
 
@@ -75,20 +75,24 @@ def test_main_writes_station_outputs(
     assert f"Station {station or 'Unspecified'}" in " ".join(summary.split())
     assert "Excluded sets 0" in " ".join(summary.split())
     assert "0.258 to 1.293 m" not in summary
-    assert "Leave-one-set-out" not in summary
     assert "Inspection threshold" not in summary
+    assert "gMeterPy version" in summary
+    assert "Sum of squared residuals" not in summary
+    assert "Full covariance matrix" not in report
+    assert "Leave-one-set-out" not in summary
     if include_sensitivity:
         review = report.split(LOSO_SECTION, 1)[1].split("\n\nTransfer model:\n", 1)[0]
         assert "Review status" not in review
         assert f"Review note:\n************\n{review_note}\n\n" in report
         assert review.split("\n\n") == [
-            "Omit each set in turn, refit, and compare the transfer.\n"
-            "Exclude a set only for a documented measurement problem!",
+            "Omit each set in turn, refit, and compare the transfer.",
+            "  Exclude a set only for a documented measurement problem!\n"
+            "  Compare the transfer uncertainty with your measurement requirements.",
             "Transfer from 0.270 to 1.200 m\n"
             "Primary fit (all sets) gives -311.54 +/- 1.06 uGal",
             "Shift is the refitted transfer minus the primary transfer.\n"
             "Std. unc. is the refitted transfer uncertainty.\n"
-            "Flag if |shift| > 1.00 uGal",
+            "Flag if |shift| > 1.06 uGal (primary transfer std. unc.)",
             "If omitted (uGal)\n"
             "Set  Shift  Std. unc.  Flagged\n"
             "1    -1.20       0.80     *\n"
@@ -106,7 +110,7 @@ def test_main_writes_station_outputs(
         ]
     else:
         assert "Review note:\n" not in report
-        assert "Leave-one-set-out" not in report
+        assert LOSO_SECTION not in report
 
 
 def test_leave_one_set_out_details_use_retained_sets(tmp_path):
@@ -129,40 +133,26 @@ def test_leave_one_set_out_details_use_retained_sets(tmp_path):
     diagnostics = report.split(LOSO_SECTION, 1)[1]
     assert "Transfer from 0.710 to 0.000 m (extrapolated)" in diagnostics
     assert "Primary fit (retained sets) gives +245.74 +/- 1.67 uGal" in diagnostics
-    assert "5 +1.22 1.07 *" in " ".join(diagnostics.split())
-    assert "If omitted: Set 5" in diagnostics
+    assert "Flag if |shift| > 1.67 uGal (primary transfer std. unc.)" in diagnostics
+    assert "5 +1.22 1.07" in " ".join(diagnostics.split())
+    assert "If omitted: Set 5 (largest shift)" in diagnostics
     assert "\n1    " not in diagnostics
     assert "Transfer correction    +245.74 -> +246.96 uGal" in diagnostics
     assert "Transfer uncertainty   1.67 -> 1.07 uGal" in diagnostics
 
 
-@pytest.mark.parametrize(
-    ("options", "tolerance", "flagged_sets"),
-    [
-        (["--leave-one-set-out"], "1.00", {"1", "5", "6"}),
-        (["--transfer-tolerance", "2"], "2.00", set()),
-    ],
-)
-def test_leave_one_set_out_shows_all_shifts(tmp_path, options, tolerance, flagged_sets):
-    main([str(SOCHI_TIES), "-o", str(tmp_path), "--no-plot", *options])
+def test_leave_one_set_out_shows_all_shifts(tmp_path):
+    main([str(SOCHI_TIES), "-o", str(tmp_path), "--no-plot", "--leave-one-set-out"])
     report = (tmp_path / "sochi_vgg_fit.txt").read_text()
-    assert f"Flag if |shift| > {tolerance} uGal" in report
+    assert "Flag if |shift| > 2.24 uGal (primary transfer std. unc.)\n" in report
     table = report.split("If omitted (uGal)\n", 1)[1]
     rows = [line.split() for line in table.split("\n\n", 1)[0].splitlines()[1:]]
     assert [row[0] for row in rows] == list("12345678")
     assert rows[0][1] == "+1.83"
-    assert {row[0] for row in rows if row[-1] == "*"} == flagged_sets
+    assert all(row[-1] != "*" for row in rows)
     details = [line for line in report.splitlines() if line.startswith("If omitted:")]
-    if flagged_sets:
-        assert "Tolerance exceeded by" not in report
-        assert details == [
-            "If omitted: Set 1",
-            "If omitted: Set 5",
-            "If omitted: Set 6",
-        ]
-    else:
-        assert "Tolerance met." in report
-        assert details == ["If omitted: Set 1 (largest shift)"]
+    assert "Tolerance met." not in report
+    assert details == ["If omitted: Set 1 (largest shift)"]
     assert "held-out residual" not in report.lower()
     set_1_details = report.split(details[0] + "\n", 1)[1]
     assert set_1_details.startswith(
@@ -183,6 +173,28 @@ def test_leave_one_set_out_reports_unavailable_predictions(tmp_path):
     assert "Test incomplete. Shifts available for 0 of 1 sets." in check
     assert "Set A: No measurement sets remain" in check
     assert "Tolerance met." not in check
+
+
+def test_automatic_transfer_tolerance_requires_positive_uncertainty(tmp_path):
+    source = tmp_path / "ties.csv"
+    source.write_text(
+        "set_id,h1,h2,delta_g\nA,0,500,0\nA,0,1000,0\nB,0,500,0\nB,0,1000,0\n"
+    )
+    main(
+        [
+            str(source),
+            "-o",
+            str(tmp_path),
+            "-d",
+            "1",
+            "--leave-one-set-out",
+            "--no-plot",
+        ]
+    )
+    report = (tmp_path / "ties_vgg_fit.txt").read_text()
+    assert "Automatic tolerance unavailable." in report
+    assert "A +0.00 0.00 B +0.00 0.00" in " ".join(report.split())
+    assert "Tolerance met." not in report
 
 
 def test_leave_one_set_out_shows_transfer_details_for_flagged_set(tmp_path):
@@ -238,7 +250,6 @@ def test_set_diagnostics_include_requested_transfer_shift(tmp_path):
     assert "Inspection threshold" not in summary
     assert "Transfer from 0.270 to 1.200 m" in diagnostics
     assert "5 +0.38" in " ".join(diagnostics.split())
-    assert "Tolerance met." in diagnostics
     assert "If omitted: Set 5 (largest shift)" in diagnostics
     assert "Fitted height domain 0.261 to 1.293 m" in " ".join(report.split())
     assert "Optimization failed" not in report
@@ -254,6 +265,7 @@ def test_fit_with_mapped_columns_and_source_units(tmp_path, capsys):
         }
     )
     data[["lower", "upper", "diff"]] /= 1000
+    data.loc[0, "std"] = 0.001
     source = tmp_path / "ties.csv"
     data.to_csv(source, index=False)
 
@@ -297,6 +309,21 @@ def test_fit_with_mapped_columns_and_source_units(tmp_path, capsys):
     assert _expected_tie_table(source) in report
 
 
+def test_optional_covariance_appendix(tmp_path):
+    main(
+        [
+            str(SOCHI_TIES),
+            "-o",
+            str(tmp_path),
+            "--no-plot",
+            "--full-covariance",
+        ]
+    )
+    report = (tmp_path / "sochi_vgg_fit.txt").read_text()
+    assert LOSO_SECTION not in report
+    assert report.index("Full covariance matrix") > report.index("Data:\n")
+
+
 def test_exclude_sets_from_cli_preserves_input(tmp_path):
     source = tmp_path / "ties.csv"
     original = SOCHI_TIES.read_bytes()
@@ -330,7 +357,7 @@ def test_exclude_sets_from_cli_preserves_input(tmp_path):
         "  Set 1: Reference height could not be verified.",
         "  Set 5: Instrument malfunction.",
     ]
-    assert "Ties used 6" in " ".join(summary.split())
+    assert "Data used 6 ties in 6 sets" in " ".join(summary.split())
     data = diagnostics.split("\nData:\n", 1)[1]
     assert "2 +1.17 0.60 *" in " ".join(diagnostics.split())
     assert "If omitted: Set 2" in diagnostics
@@ -378,8 +405,19 @@ def test_excluding_from_primary_fit_requires_reason(tmp_path, capsys):
     )
 
 
-@pytest.mark.parametrize("options", [("--auto-exclude",), ("--try-exclude-set", "1")])
-def test_cli_rejects_removed_exclusion_options(tmp_path, capsys, options):
+@pytest.mark.parametrize(
+    "options",
+    [
+        ("--auto-exclude",),
+        ("--try-exclude-set", "1"),
+        ("--subtract-gradient", "-300"),
+        ("--auto-limits",),
+        ("--xlim", "-20", "50"),
+        ("--ylim", "0", "2"),
+        ("--transfer-tolerance", "1"),
+    ],
+)
+def test_cli_rejects_removed_options(tmp_path, capsys, options):
     with pytest.raises(SystemExit) as error:
         main([str(SOCHI_TIES), "-o", str(tmp_path), *options])
 
@@ -421,32 +459,25 @@ def test_plot_options(tmp_path, monkeypatch):
             "--h-ref",
             "0.8",
             "--leave-one-set-out",
-            "--xlim",
-            "-20",
-            "50",
-            "--ylim",
-            "0",
-            "2",
-            "--subtract-gradient",
-            "-300",
             "--highlight-set",
             "2",
         ]
     )
 
     ax = figures[0].axes[0]
-    assert ax.get_xlim() == (-20, 50)
-    assert ax.get_ylim() == (0, 2)
+    assert ax.get_xlim() == (-10, 10)
+    assert ax.get_ylim() == (0, 1.4)
     extrapolated = next(
         line for line in ax.lines if line.get_label() == "Extrapolated fit"
     )
     assert extrapolated.get_ydata()[0] == pytest.approx(0)
-    assert extrapolated.get_ydata()[-1] == pytest.approx(2)
-    assert "-300.0" in ax.get_title()
+    assert extrapolated.get_ydata()[-1] == pytest.approx(1.4)
+    assert "-337.4" in ax.get_title()
     set_one, set_two = ax.lines[:2]
     assert set_two.get_alpha() > set_one.get_alpha()
     assert set_two.get_zorder() > set_one.get_zorder()
     assert figures[0].texts[0].get_text() == "Sochi · Set 2"
+    assert len(figures[0].axes) == 1
     assert (tmp_path / "sochi_vgg_fit.png").is_file()
     assert (
         "Transfer from 0.800 to 0.000 m" in (tmp_path / "sochi_vgg_fit.txt").read_text()
@@ -457,15 +488,7 @@ def test_plot_options(tmp_path, monkeypatch):
 def test_stdin_input(tmp_path, monkeypatch):
     stream = StringIO(SOCHI_TIES.read_text())
     monkeypatch.setattr("sys.stdin", stream)
-    plot = FloatingGravityFitResults.plot
-
-    def check_automatic_limits(result, *args, **kwargs):
-        assert kwargs["ylim"] is None
-        assert kwargs["height_range"] is None
-        return plot(result, *args, **kwargs)
-
-    monkeypatch.setattr(FloatingGravityFitResults, "plot", check_automatic_limits)
-    main(["-", "-o", str(tmp_path), "--auto-limits"])
+    main(["-", "-o", str(tmp_path)])
     assert not stream.closed
     assert (tmp_path / "vgg_fit.png").is_file()
     report = (tmp_path / "vgg_fit.txt").read_text()

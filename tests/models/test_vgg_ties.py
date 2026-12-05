@@ -82,7 +82,8 @@ def test_fit_requires_residual_degrees_of_freedom():
         )
 
 
-def test_leave_one_set_out_compares_transfers_and_predicts_original_ties():
+@pytest.mark.parametrize("tolerance", [None, 6])
+def test_leave_one_set_out_compares_transfers_and_predicts_original_ties(tolerance):
     transfers, held_out = FloatingGravityFit(degree=1).leave_one_set_out(
         [0, 0, 0, 0] * u.mm,
         [500, 500, 1000, 1000] * u.mm,
@@ -90,15 +91,29 @@ def test_leave_one_set_out_compares_transfers_and_predicts_original_ties():
         set_id=["A", "B", "A", "B"],
         transfer_h1=0.5 * u.m,
         transfer_h2=[1, 1.5] * u.m,
-        transfer_tolerance=6,
+        transfer_tolerance=tolerance,
     )
 
     assert transfers.omitted_set_id.tolist() == ["A", "A", "B", "B"]
     assert transfers.full_fit_delta_g.tolist() == pytest.approx([-155, -310] * 2)
     assert transfers.refit_delta_g.tolist() == pytest.approx([-160, -320, -150, -300])
     assert transfers.transfer_shift.tolist() == pytest.approx([-5, -10, 5, 10])
-    assert transfers.transfer_tolerance.tolist() == [6] * 4
-    assert transfers.transfer_tolerance_exceeded.tolist() == [False, True, False, True]
+    assert transfers.transfer_tolerance_automatic.tolist() == [tolerance is None] * 4
+    if tolerance is None:
+        pd.testing.assert_series_equal(
+            transfers.transfer_tolerance,
+            transfers.full_fit_uncertainty,
+            check_names=False,
+        )
+        assert transfers.transfer_tolerance_exceeded.tolist() == [True] * 4
+    else:
+        assert transfers.transfer_tolerance.tolist() == [tolerance] * 4
+        assert transfers.transfer_tolerance_exceeded.tolist() == [
+            False,
+            True,
+            False,
+            True,
+        ]
     assert transfers.full_fit_extrapolated.tolist() == [False, True, False, True]
     assert transfers.refit_extrapolated.tolist() == [False, True, False, True]
     assert transfers.fit_error.isna().all()
