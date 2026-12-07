@@ -46,6 +46,10 @@ def main():
             work / "tests",
             ignore=shutil.ignore_patterns("__pycache__", "*.pyc"),
         )
+        if args.project == "gmeterpy":
+            example = Path("examples/vgfit/makinen2010_table1.csv")
+            (work / example).parent.mkdir(parents=True)
+            shutil.copy2(repository / example, work / example)
         probe = (
             "from pathlib import Path; import sysconfig; "
             f"import {args.project} as package; "
