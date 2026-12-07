@@ -6,6 +6,7 @@ from typing import TYPE_CHECKING, Any, ClassVar, cast
 
 import numpy as np
 import pandas as pd
+from numpy.polynomial import Polynomial
 from numpy.typing import ArrayLike, NDArray
 from statsmodels.iolib.summary2 import summary_params
 
@@ -41,6 +42,99 @@ def _included_ties(
     if not included.any():
         raise _InsufficientFitData("No measurement sets remain after exclusions")
     return included
+
+
+def _peak_transfer_ratio(
+    primary: PolynomialVerticalGravity,
+    refit: PolynomialVerticalGravity,
+    height_range: tuple[float, float],
+) -> tuple[float, float, float]:
+    """Return the source height, signed shift and peak ratio for transfers to zero."""
+    # Shift = h * p(h), and primary variance = h**2 * q(h).
+    shift_per_metre = Polynomial(primary.coefficients[1:] - refit.coefficients[1:])
+    covariance = primary.covariance
+    if covariance is not None and np.isfinite(covariance).all():
+        covariance = covariance[1:, 1:]
+        powers = np.arange(shift_per_metre.coef.size)
+        variance_per_metre_squared = Polynomial(
+            np.bincount(
+                np.add.outer(powers, powers).ravel(), weights=covariance.ravel()
+            )
+        )
+        # Differentiate p**2 / q. Zeros of p cannot give a positive maximum.
+        p, q = shift_per_metre, variance_per_metre_squared
+        stationary = 2 * p.deriv() * q - p * q.deriv()
+        heights = polynomial.extremum_candidates(stationary.coef, *height_range)
+        values, uncertainties = polynomial.polyval(
+            heights, p.coef, covariance=covariance
+        )
+        valid = np.isfinite(uncertainties) & (uncertainties > 0)
+        if valid.any():
+            heights, values, uncertainties = (
+                heights[valid],
+                values[valid],
+                uncertainties[valid],
+            )
+            shifts = heights * values
+            ratios = np.abs(values) / uncertainties
+            # When the ratio is constant, show the most consequential transfer.
+            peak = np.lexsort((np.abs(shifts), ratios))[-1]
+            return float(heights[peak]), float(shifts[peak]), float(ratios[peak])
+
+    shift = shift_per_metre * Polynomial([0, 1])
+    heights = polynomial.extremum_candidates(shift.deriv().coef, *height_range)
+    shifts = shift(heights)
+    peak = np.abs(shifts).argmax()
+    return float(heights[peak]), float(shifts[peak]), np.nan
+
+
+def _domain_transfer(
+    primary: "FloatingGravityFitResults",
+    refit: "FloatingGravityFitResults | None",
+) -> dict[str, float | bool | None]:
+    """Describe the transfer to zero at the peak omission ratio."""
+    if refit is not None:
+        start, shift, ratio = _peak_transfer_ratio(
+            primary.fitted_model, refit.fitted_model, primary.fitted_height_range
+        )
+    else:
+        start = shift = ratio = np.nan
+    row: dict[str, float | bool | None] = {
+        "h1": start,
+        "h2": 0.0,
+        "transfer_ratio": ratio,
+        "transfer_shift": shift,
+    }
+    for name, fit in (("full_fit", primary), ("refit", refit)):
+        correction = uncertainty = np.nan
+        extrapolated = None
+        if fit is not None and np.isfinite(start):
+            value, sigma = fit.fitted_model.gravity_difference(start * u.m, 0 * u.m)
+            correction = float(value.to_value(u.uGal))
+            if sigma is not None:
+                uncertainty = float(sigma.to_value(u.uGal))
+            lower, upper = fit.fitted_height_range
+            extrapolated = not (lower <= start <= upper and lower <= 0 <= upper)
+        row[f"{name}_delta_g"] = correction
+        row[f"{name}_uncertainty"] = uncertainty
+        row[f"{name}_extrapolated"] = extrapolated
+    return row
+
+
+def _maximum_transfer_uncertainties(
+    fit: "FloatingGravityFitResults | None", height_range: tuple[float, float]
+) -> tuple[float, float]:
+    """Return maximum uncertainties in microgals within the range and to zero."""
+    if fit is None:
+        return np.nan, np.nan
+    lower, upper = (height * u.m for height in height_range)
+    model = fit.fitted_model
+    within_range = model.max_transfer_uncertainty(lower, upper)
+    to_zero = model.max_transfer_uncertainty(lower, upper, destination=0 * u.m)
+    return (
+        float(within_range[0].to_value(u.uGal)) if within_range is not None else np.nan,
+        float(to_zero[0].to_value(u.uGal)) if to_zero is not None else np.nan,
+    )
 
 
 class FloatingGravityFit:
@@ -202,6 +296,7 @@ class FloatingGravityFit:
             fitted_model,
             method_name=self.method_name,
             excluded_set_ids=excluded_set_ids,
+            reference_heights=references.set_index("set_id").h,
         )
 
     @u.quantity_input(
@@ -223,6 +318,7 @@ class FloatingGravityFit:
         transfer_h1: u.Quantity | None = None,
         transfer_h2: u.Quantity | None = None,
         transfer_tolerance: float | None = None,
+        transfer_over_domain: bool = False,
         uncertainty_destination: u.Quantity | None = None,
     ) -> tuple[pd.DataFrame, pd.DataFrame]:
         """Refit without each set and predict its held-out ties.
@@ -245,6 +341,11 @@ class FloatingGravityFit:
         transfer_tolerance : float or None, optional
             Maximum magnitude of an omission shift in microgals. With None,
             use the full-fit standard uncertainty of each transfer pair.
+        transfer_over_domain : bool, optional
+            Compare transfers from the full fit's measured height range to
+            zero metres. Report one row per set at the maximum ratio of
+            absolute shift to full-fit standard uncertainty. This mode uses
+            the uncertainty-based limit and selects the transfer heights.
         uncertainty_destination : ~astropy.units.Quantity, optional
             Scalar destination for a comparison of maximum transfer
             uncertainty over each refit's own height domain.
@@ -268,7 +369,16 @@ class FloatingGravityFit:
             ``fit_error`` gives the reason when an omission leaves too little
             data to fit. The refitted difference, shift, and extrapolation
             flag are missing in that case. The table is empty when no
-            transfer heights are supplied.
+            transfer heights are supplied and the domain check is disabled.
+            For the domain check, ``transfer_ratio`` gives the peak ratio
+            (its limiting value if the source is zero), and a ratio greater
+            than one flags the omission. If the uncertainty is unavailable,
+            the largest absolute shift is reported without a flag.
+            The ``full_fit_max_uncertainty`` and ``refit_max_uncertainty``
+            columns give the maximum transfer standard uncertainties between
+            any two heights in the primary fit's measured range. The
+            corresponding ``_to_zero`` columns fix the destination at zero.
+            Both fits are evaluated over the same range.
         held_out_ties : pandas.DataFrame
             One row per retained tie, in input order. ``source_row`` gives its
             1-based position before exclusions. Includes its observed
@@ -295,6 +405,12 @@ class FloatingGravityFit:
         """
         if (transfer_h1 is None) != (transfer_h2 is None):
             raise ValueError("Supply both transfer heights or omit both")
+        if transfer_over_domain and (
+            transfer_h1 is not None or transfer_tolerance is not None
+        ):
+            raise ValueError(
+                "The domain check selects the transfer heights and tolerance"
+            )
         if transfer_tolerance is not None and (
             not np.isfinite(transfer_tolerance) or transfer_tolerance <= 0
         ):
@@ -355,11 +471,11 @@ class FloatingGravityFit:
                 )
             except _InsufficientFitData as error:
                 held_out_ties.loc[omitted, "fit_error"] = str(error)
-                if transfer_h1 is not None:
+                if transfer_over_domain or transfer_h1 is not None:
                     fit_errors[omitted_set_id] = str(error)
                 continue
 
-            if transfer_h1 is not None:
+            if transfer_over_domain or transfer_h1 is not None:
                 refits[omitted_set_id] = refit
             predicted, _ = refit.fitted_model.gravity_difference(
                 cast(u.Quantity, h1[omitted]), cast(u.Quantity, h2[omitted])
@@ -384,6 +500,37 @@ class FloatingGravityFit:
         held_out_ties["prediction_error"] = (
             held_out_ties.predicted_delta_g - held_out_ties.observed_delta_g
         )
+        if transfer_over_domain:
+            height_range = full_fit.fitted_height_range
+            full_max, full_max_to_zero = _maximum_transfer_uncertainties(
+                full_fit, height_range
+            )
+            domain_transfers = []
+            for omitted_set_id in pd.unique(set_id):
+                refit = refits.get(omitted_set_id)
+                refit_max, refit_max_to_zero = _maximum_transfer_uncertainties(
+                    refit, height_range
+                )
+                domain_transfers.append(
+                    {
+                        "omitted_set_id": omitted_set_id,
+                        **_domain_transfer(full_fit, refit),
+                        "full_fit_max_uncertainty": full_max,
+                        "full_fit_max_uncertainty_to_zero": full_max_to_zero,
+                        "refit_max_uncertainty": refit_max,
+                        "refit_max_uncertainty_to_zero": refit_max_to_zero,
+                        "fit_error": fit_errors.get(omitted_set_id),
+                    }
+                )
+            transfers = pd.DataFrame(domain_transfers)
+            ratios = transfers.transfer_ratio
+            uncertainty = transfers.full_fit_uncertainty
+            transfers["transfer_tolerance"] = uncertainty.where(uncertainty.gt(0))
+            transfers["transfer_tolerance_automatic"] = True
+            transfers["transfer_tolerance_exceeded"] = (
+                ratios.gt(1).astype("boolean").where(ratios.notna())
+            )
+            return transfers, held_out_ties
         if transfer_h1 is None or transfer_h2 is None:
             return pd.DataFrame(
                 columns=pd.Index(
@@ -485,6 +632,8 @@ class FloatingGravityFitResults(PolynomialVerticalGravityFitResults):
         Display name of the fitting method.
     excluded_set_ids : tuple, optional
         Set identifiers excluded before fitting.
+    reference_heights : pandas.Series, optional
+        Reference height in metres indexed by retained set ID.
 
     Notes
     -----
@@ -515,12 +664,18 @@ class FloatingGravityFitResults(PolynomialVerticalGravityFitResults):
         *,
         method_name: str = FloatingGravityFit.method_name,
         excluded_set_ids: tuple[Hashable, ...] = (),
+        reference_heights: pd.Series | None = None,
     ) -> None:
         """Retain the fitted model and snapshot the prepared observations."""
         super().__init__(regression, fitted_model)
         self._observations = observations.drop(columns="resid", errors="ignore").copy()
         self._method_name = method_name
         self._excluded_set_ids = excluded_set_ids
+        self._reference_heights = (
+            pd.Series(dtype=float)
+            if reference_heights is None
+            else reference_heights.copy()
+        )
 
     @property
     def method_name(self) -> str:
@@ -531,6 +686,11 @@ class FloatingGravityFitResults(PolynomialVerticalGravityFitResults):
     def excluded_set_ids(self) -> tuple[Hashable, ...]:
         """Explicitly excluded set IDs, in input order."""
         return self._excluded_set_ids
+
+    @property
+    def reference_heights(self) -> pd.Series:
+        """Reference heights in metres by set ID, as an independent copy."""
+        return self._reference_heights.copy()
 
     @property
     def observations(self) -> pd.DataFrame:
@@ -674,6 +834,7 @@ class FloatingGravityFitResults(PolynomialVerticalGravityFitResults):
         ylim: tuple[float, float] | list[float] | None = None,
         height_range: tuple[float, float] | list[float] | None = None,
         highlight_set: str | int | None = None,
+        label_sets: bool = False,
     ) -> "Figure":
         r"""Plot the detrended gravity fit and its transfer uncertainty.
 
@@ -697,6 +858,8 @@ class FloatingGravityFitResults(PolynomialVerticalGravityFitResults):
         highlight_set : str or int, optional
             Set identifier to highlight. Other sets are muted. Identifiers
             can be supplied as displayed in the report.
+        label_sets : bool, optional
+            Show a legend with the IDs of the measurement sets.
 
         Returns
         -------
@@ -773,13 +936,14 @@ class FloatingGravityFitResults(PolynomialVerticalGravityFitResults):
 
         markers = itertools.cycle(("*", "s", "^", "p", "o", "D"))
         colors = itertools.cycle(("g", "r", "m", "c", "y"))
+        set_lines = []
 
         for set_id, group in sets:
             group = group.sort_values("h", kind="stable")
             color = next(colors)
             highlighted = str(set_id) == highlighted_id
             muted = highlighted_id is not None and not highlighted
-            ax.plot(
+            (line,) = ax.plot(
                 display_gravity(group.h) - group.resid,
                 group.h,
                 "--",
@@ -790,6 +954,8 @@ class FloatingGravityFitResults(PolynomialVerticalGravityFitResults):
                 linewidth=1.8 if highlighted else 1.0,
                 zorder=4 if highlighted else 2,
             )
+            if label_sets:
+                set_lines.append((str(set_id), line))
 
         observed = (observed_min <= heights) & (heights <= observed_max)
         if observed.any():
@@ -833,5 +999,20 @@ class FloatingGravityFitResults(PolynomialVerticalGravityFitResults):
         if title:
             fig.suptitle(title, fontsize=14, y=0.95)
         ax.set_title(subtitle, fontsize=11)
+        if set_lines:
+            labels, handles = zip(*set_lines, strict=True)
+            legend = ax.legend(
+                handles,
+                labels,
+                title="Set ID",
+                loc="best",
+                ncols=(len(labels) + 19) // 20,
+                fontsize=9,
+                markerscale=0.7,
+            )
+            for text in legend.get_texts():
+                text.set_parse_math(False)
+                if text.get_text() == highlighted_id:
+                    text.set_fontweight("bold")
 
         return fig

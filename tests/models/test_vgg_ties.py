@@ -5,7 +5,28 @@ import pytest
 
 import gmeterpy.units as u
 from gmeterpy.cli.vgfit.report import write_report
-from gmeterpy.models.vgg.floating import FloatingGravityFit
+from gmeterpy.models.vgg.floating import FloatingGravityFit, _peak_transfer_ratio
+from gmeterpy.models.vgg.polynomial import PolynomialVerticalGravity
+
+
+@pytest.mark.parametrize(
+    ("height_range", "expected"),
+    [
+        ((0.25, 1.25), (0.75, 0.75, 2)),
+        ((0, 0.25), (0.25, 0.25, 2**0.5)),
+        ((-0.5, 0), (0, 0, 1 / 0.8125**0.5)),
+    ],
+)
+def test_peak_transfer_ratio_finds_interior_and_boundary_maxima(height_range, expected):
+    # After cancelling the transfer height, the ratio is
+    # 1 / sqrt((h - 0.75)**2 + 0.25).
+    primary = PolynomialVerticalGravity(
+        [0, -300, 12],
+        [[0, 0, 0], [0, 0.8125, -0.75], [0, -0.75, 1]],
+    )
+    refit = PolynomialVerticalGravity([0, -301, 12])
+
+    assert _peak_transfer_ratio(primary, refit, height_range) == pytest.approx(expected)
 
 
 def test_prepare_observations():

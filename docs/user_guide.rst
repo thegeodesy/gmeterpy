@@ -268,8 +268,9 @@ flags extrapolation when either endpoint falls outside that range.
 identifiers in ``set_id``, and geodetic residuals (fitted minus observed).
 ``results.parameter_covariance`` contains covariance of all fitted parameters,
 including offsets named ``offset[run=1]``. Each offset is the fitted intercept
-for that set at height zero. The parameter table includes the set's minimum
-measured height in the label, for example ``offset[1, 0.258 m]``.
+for that set at height zero. The parameter table labels each offset with the
+set's reference height, for example ``offset[1, 0.258 m]``.
+Use ``results.reference_heights`` to read those heights in metres by set ID.
 The covariance matrix uses the corresponding short label ``offset[1]``.
 Polynomial parameters are labeled ``a1``, ``a2``, and so on.
 ``model.covariance`` returns the polynomial coefficient block as a NumPy
@@ -423,14 +424,7 @@ transcription remains available as the source.
 
 .. rubric:: Input and output
 
-* ``FILE`` gives the tie CSV. Existing scripts can supply it via ``-i FILE``
-  or ``--input FILE``. Use one form and pass ``-`` for standard input.
-* ``--columns FIELD=COLUMN ...`` maps ``set_id``, ``h1``, ``h2``, and
-  ``delta_g`` to source headers. Unspecified fields use the default lookup.
-* ``--height-unit UNIT`` sets the input unit for both heights. Defaults to
-  ``mm``.
-* ``--gravity-unit UNIT`` sets the input unit for gravity differences.
-  Defaults to ``uGal``. For example, use ``mGal`` for milligals.
+* ``FILE`` gives the tie CSV. Use ``-`` for standard input.
 * ``-n STATION`` or ``--name STATION`` labels the station in the plot and
   report. For standard input it also prefixes the output filenames.
 * ``-o DIR`` or ``--output-dir DIR`` writes to an existing directory.
@@ -448,31 +442,36 @@ values are identified by source column and data row, counting from 1
 after the CSV header. If a set has multiple reference heights, the error
 identifies the set and lists those heights in metres.
 
+.. rubric:: CSV format
+
+* ``--columns FIELD=COLUMN ...`` maps ``set_id``, ``h1``, ``h2``, and
+  ``delta_g`` to source headers. Unspecified fields use the default lookup.
+* ``--height-unit UNIT`` sets the input unit for both heights. Defaults to
+  ``mm``.
+* ``--gravity-unit UNIT`` sets the input unit for gravity differences.
+  Defaults to ``uGal``. For example, use ``mGal`` for milligals.
+
 .. rubric:: Fitting
 
 * ``-d DEGREE`` or ``--degree DEGREE`` sets the polynomial degree. Defaults to 2.
-* ``--exclude-set ID`` omits a set from the primary fit. Supply
-  ``--exclude-reason ID TEXT`` to document the measurement problem.
-  Repeat for multiple sets.
+* ``--exclude-set ID`` omits a set from the primary fit. Repeat for multiple sets.
 
 .. rubric:: Diagnostics and reporting
 
-* ``--leave-one-set-out`` checks the largest absolute transfer shift after
-  omitting each retained set in turn. It compares transfers from the
-  plot reference height (``--h-ref``, default 0.710 m) to 0 m, including
-  when ``--no-plot`` is used. Use ``--loso-transfer`` to select a pair
-  if the plot reference height is 0 m.
-* ``--loso-transfer H1 H2`` runs the same refits and uses the specified
-  pair of heights in metres for the comparison.
-* ``--full-covariance`` includes the full regression covariance matrix as a
-  report appendix.
-* ``--exclude-reason ID TEXT`` records a reason alongside a manual exclusion.
-  Supply ``--exclude-set ID`` for the same set. Repeat for multiple sets.
-* ``--review-note TEXT`` adds a **Review note** section.
+* ``--leave-one-set-out`` checks transfer shifts to 0.000 m after omitting each
+  retained set in turn. For each refit, it finds the starting height in the
+  primary fit's measured range where the absolute shift divided by the primary
+  transfer standard uncertainty is largest. The report flags a set when this
+  ratio exceeds one. It uses the primary range for every comparison, including
+  when an omission shortens that range. Omission details show the change in
+  maximum transfer standard uncertainty both between heights within that
+  range and for transfers from that range to 0.000 m.
+* ``--no-full-fit`` omits the Full fit section, including the parameter table
+  and full regression covariance matrix.
 
 .. rubric:: Plotting
 
-* ``--no-plot`` writes only the report and leaves any existing plot intact.
+* ``--label-sets`` adds an in-plot legend matching markers to the report's set IDs.
 * ``--highlight-set ID`` highlights one measurement set in the plot and mutes
   the others.
 * ``--h-ref METRES`` sets the reference height for the plot's uncertainty
@@ -498,7 +497,7 @@ Use a separate output directory to keep both reports for comparison.
    mkdir -p reviewed
    vgfit output/makinen2010_ties.csv -n Makinen2010 -o reviewed \
      --columns set_id=set h1=lower_height_m h2=upper_height_m delta_g=gravity_difference_ugal \
-     --height-unit m --exclude-set 4 --exclude-reason 4 "Reference height could not be verified"
+     --height-unit m --exclude-set 4
 
 The command leaves the input CSV intact. The new report lists the excluded
 sets and retains the original input ties in its data section.
@@ -532,18 +531,16 @@ floating-level observations.
 The fit summary includes the station, generation timestamp in UTC, and installed
 gMeterPy version. It reports the retained ties and sets, and gives the residual
 standard deviation with its residual degrees of freedom. It lists each excluded
-set with its reason.
-**Review note** and **Leave-one-set-out test** follow when supplied or run,
-respectively.
-From Python, pass ``review_note="..."`` and ``exclusion_reasons={set_id: "reason"}``
-to ``write_report()``.
+set. **Leave-one-set-out test** follows when enabled. To document the reasons
+for exclusions or include a review note from Python, pass ``exclusion_reasons``
+or ``review_note`` to ``write_report()``.
 The **Transfer model** section starts with the units and formulas for the gravity
 difference and its standard uncertainty. **Model behaviour** lists the
 fitted height domain, from the lowest to the highest retained observation
 height. Over that interval it reports the maximum transfer standard
-uncertainty (k = 1), the minimum and maximum fitted gradient, the secant
-gradient, and the largest departure from the straight line joining the
-fitted height endpoints.
+uncertainty (k = 1), the minimum and maximum fitted gradient, the
+**Reference gradient** (the secant gradient), and the largest departure
+from the secant joining the fitted height endpoints.
 For the fitted gradient range and secant departure, the report checks
 polynomial stationary points and the fitted endpoints.
 For **Max transfer uncertainty**, the report uses SciPy's SHGO
@@ -551,7 +548,7 @@ optimizer to vary both heights continuously within the fitted range at
 every polynomial degree. It reports zero if transfer
 variance is identically zero, or marks the metric as unavailable if the
 optimization fails or returns a lower variance than its initial probes.
-**Max transfer uncertainty to 0 m** fixes the destination at 0 m and
+**Max transfer uncertainty to 0.000 m** fixes the destination at 0 m and
 checks stationary points of the transfer variance and both fitted
 endpoints as source heights.
 From Python, use ``PolynomialVerticalGravity.max_transfer_uncertainty()``
@@ -560,7 +557,8 @@ exposes ``gradient_range()`` and ``max_secant_departure()`` for the same
 interval.
 Model behaviour and leave-one-set-out uncertainties treat heights as exact.
 Residual standard deviation and leave-one-set-out transfer values are
-displayed to 0.01 microgal. Model behaviour uses four significant digits.
+displayed to 0.01 microgal. Calculated heights are displayed to 0.001 m. Other model behaviour values
+use four significant digits.
 The input data and transfer model coefficients and covariance retain their
 precision.
 The transfer model ends with the full-precision coefficient vector and
@@ -568,11 +566,12 @@ covariance matrix, with their shared coefficient order. It identifies the
 fixed constant coefficient ``a0 = 0``.
 The full fit displays the statsmodels estimates and standard errors to
 three decimal places for the estimated polynomial coefficients and set
-offsets. It lists parameter units and includes each set's minimum
-measured height in its offset label.
-With ``--full-covariance``, the regression covariance appendix follows the
-same parameter order and preserves full precision. Its entries use products
-of parameter units. In Python, pass ``full_covariance=True`` to ``write_report()``.
+offsets. It lists parameter units and includes each set's reference height in
+its offset label.
+The full regression covariance follows the parameter table in the same
+order and preserves full precision. Its entries use products of parameter
+units. Use ``--no-full-fit`` to omit both tables, or pass
+``include_full_fit=False`` to ``write_report()`` in Python.
 The data section shows the input column mapping and units and prints the
 original tie table with one-based source row numbers, including excluded
 ties. Columns with no supplied values are omitted from the printout. Pass
@@ -603,8 +602,8 @@ floating-observation diagnostics are available through
 ``results.influence_table()`` in Python.
 From Python, pass the second table from ``fitter.leave_one_set_out()`` as
 ``held_out_ties`` and the first as ``held_out_transfers`` if it contains one
-transfer pair. Set ``transfer_tolerance`` in ``leave_one_set_out()`` to
-change the limit in microgals.
+transfer pair. Use ``transfer_h1`` and ``transfer_h2`` for a custom pair or
+``transfer_tolerance`` for a fixed limit in microgals.
 
 Library plots use the same detrending rule and automatic axis limits.
 You can set the gradient, limits, and other presentation options by keyword.

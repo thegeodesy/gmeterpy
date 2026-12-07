@@ -273,7 +273,14 @@ def test_fit_preserves_input_and_converts_heights(quadratic_fit):
 
 @pytest.mark.parametrize(
     "attribute",
-    ["observations", "params", "sigma", "residuals", "parameter_covariance"],
+    [
+        "observations",
+        "params",
+        "sigma",
+        "residuals",
+        "parameter_covariance",
+        "reference_heights",
+    ],
 )
 def test_results_return_independent_copies(quadratic_fit, attribute):
     original = getattr(quadratic_fit, attribute)
@@ -396,9 +403,9 @@ def test_model_diagnostics_find_quadratic_transfer_maximum(quadratic_fit, tmp_pa
     write_report(results, path)
 
     report = " ".join(path.read_text().split())
-    assert "Max transfer uncertainty 0.6162 uGal from 0 to 0.785 m" in report
+    assert "Max transfer uncertainty 0.6162 uGal from 0.000 to 0.785 m" in report
     assert (
-        "Max transfer uncertainty to 0 m 0.6162 uGal from 0.785 m Fitted gradient"
+        "Max transfer uncertainty to 0.000 m 0.6162 uGal from 0.785 m Fitted gradient"
         in report
     )
 
@@ -427,10 +434,13 @@ def test_report_writes_transfer_status(
     write_report(results, path)
     report = " ".join(path.read_text().split())
     assert (
-        f"Max transfer uncertainty {expected} Max transfer uncertainty to 0 m" in report
+        f"Max transfer uncertainty {expected} Max transfer uncertainty to 0.000 m"
+        in report
     )
     if zero_variance:
-        assert "Max transfer uncertainty to 0 m 0 uGal Fitted gradient range" in report
+        assert (
+            "Max transfer uncertainty to 0.000 m 0 uGal Fitted gradient range" in report
+        )
     assert "Transfer model:" in report
 
 
@@ -446,7 +456,7 @@ def test_model_diagnostics_find_maximum_secant_departure(tmp_path):
     write_report(fit, path)
 
     report = " ".join(path.read_text().split())
-    assert "Largest departure from secant -0.3849 uGal at 0.5774 m" in report
+    assert "Largest departure from secant -0.3849 uGal at 0.577 m" in report
 
 
 def test_model_diagnostics_optimize_both_transfer_endpoints(tmp_path):
@@ -498,7 +508,7 @@ def test_set_report_uses_unrounded_transfer_shift(quadratic_fit, tmp_path):
     assert "Compared before rounding." in report
     assert (
         "If omitted: Set 1\n"
-        "  Fitted height range    [0, 1.5] -> [0.75, 1.5] m\n"
+        "  Fitted height range    [0.000, 1.500] -> [0.750, 1.500] m\n"
         "  Transfer coverage      Extrapolated after omission\n"
     ) in report
 
@@ -522,8 +532,7 @@ def test_report_keeps_review_note_after_a_clean_refit(tmp_path):
     assert "Fitted gradient range -300 uGal/m (constant)" in " ".join(report.split())
     assert "Largest departure from secant 0 uGal" in " ".join(report.split())
     summary = report.split("Fit summary:", 1)[1].split("\n\n", 1)[0]
-    assert "Excluded sets 1" in " ".join(summary.split())
-    assert summary.endswith("\n  Set 5: Unspecified reason")
+    assert " ".join(summary.splitlines()[-1].split()) == "Excluded sets 1 (5)"
     assert (
         "\n\n"
         "Review note:\n************\nExcluded set 5 after checking field records."
@@ -534,9 +543,7 @@ def test_report_keeps_review_note_after_a_clean_refit(tmp_path):
 
 def test_report_lists_full_fit_and_recreates_transfer_model(quadratic_fit, tmp_path):
     path = tmp_path / "report.txt"
-    write_report(
-        quadratic_fit, path, input_source="private-source.csv", full_covariance=True
-    )
+    write_report(quadratic_fit, path, input_source="private-source.csv")
 
     report = path.read_text(encoding="utf-8")
     assert "private-source.csv" not in report
@@ -574,7 +581,7 @@ def test_report_lists_full_fit_and_recreates_transfer_model(quadratic_fit, tmp_p
 
     table, covariance_section, _ = full_fit.split("\n\n", 2)
     _, note, header, *parameter_rows = table.splitlines()
-    assert note == "Offset labels give the set ID and minimum measured height."
+    assert note == "Offset labels give the set ID and reference height where available."
     assert " ".join(header.split()) == "Parameter Estimate Std. err. Unit"
     rows = [line.strip().rsplit(maxsplit=3) for line in parameter_rows]
     assert len(rows) == 4
@@ -585,7 +592,7 @@ def test_report_lists_full_fit_and_recreates_transfer_model(quadratic_fit, tmp_p
     for run, row in enumerate(rows[2:], start=1):
         name = f"offset[run={run}]"
         assert row == [
-            f"offset[{run}, 0 m]",
+            f"offset[{run}, 0.000 m]",
             f"{quadratic_fit.params[name]:z.3f}",
             f"{quadratic_fit.sigma[name]:.3f}",
             "uGal",
@@ -603,6 +610,18 @@ def test_report_lists_full_fit_and_recreates_transfer_model(quadratic_fit, tmp_p
             expected_order, expected_order
         ].to_numpy(),
     )
+
+
+def test_report_labels_offset_with_reference_above_target(tmp_path):
+    fit = FloatingGravityFit(degree=1).fit(
+        [710, 710] * u.mm, [300, 900] * u.mm, [0, -57] * u.uGal, set_id=[1, 1]
+    )
+    path = tmp_path / "report.txt"
+    write_report(fit, path)
+
+    assert fit.fitted_height_range[0] == pytest.approx(0.300)
+    assert fit.reference_heights[1] == pytest.approx(0.710)
+    assert "offset[1, 0.710 m]" in path.read_text()
 
 
 def test_plot_leaves_figure_with_caller(quadratic_fit, tmp_path):
