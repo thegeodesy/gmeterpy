@@ -3,6 +3,7 @@
 import argparse
 import sys
 from contextlib import nullcontext
+from functools import partial
 from math import isfinite
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -19,7 +20,8 @@ from .report import write_report
 def main(argv=None):
     """Fit vertical gravity ties and write the station outputs."""
     parser = argparse.ArgumentParser(
-        description="Polynomial fit of the vertical gravity gradients data"
+        description="Polynomial fit of the vertical gravity gradients data",
+        formatter_class=partial(argparse.HelpFormatter, max_help_position=31),
     )
     files = parser.add_argument_group("Input and output")
     files.add_argument(
@@ -32,7 +34,7 @@ def main(argv=None):
     )
     files.add_argument(
         "-n",
-        "--name",
+        "--station",
         help="Station label for the plot and report. Also prefixes filenames for stdin.",
         metavar="STATION",
     )
@@ -105,7 +107,7 @@ def main(argv=None):
 
     plotting = parser.add_argument_group("Plotting")
     plotting.add_argument(
-        "--label-sets",
+        "--show-legend",
         action="store_true",
         help="Show a legend matching measurement set IDs to their plot markers",
     )
@@ -115,7 +117,7 @@ def main(argv=None):
         help="Highlight one measurement set in the plot and mute the others",
     )
     plotting.add_argument(
-        "--h-ref",
+        "--reference-height",
         type=float,
         default=0.710,
         metavar="METRES",
@@ -123,10 +125,10 @@ def main(argv=None):
     )
 
     args = parser.parse_args(argv)
-    if not isfinite(args.h_ref):
-        parser.error("--h-ref must be finite")
+    if not isfinite(args.reference_height):
+        parser.error("--reference-height must be finite")
     input_file = args.file
-    station = args.name or ""
+    station = args.station or ""
     input_path = None if input_file == "-" else Path(input_file)
     source_stem = station if input_path is None else input_path.stem
     output_stem = f"{source_stem}_vgg_fit" if source_stem else "vgg_fit"
@@ -218,12 +220,12 @@ def main(argv=None):
         try:
             figure = result.plot(
                 station,
-                h_ref=args.h_ref,
+                h_ref=args.reference_height,
                 xlim=(-10, 10),
                 ylim=height_limits,
                 height_range=height_limits,
                 highlight_set=args.highlight_set,
-                label_sets=args.label_sets,
+                label_sets=args.show_legend,
             )
         except ValueError as error:
             parser.error(str(error))

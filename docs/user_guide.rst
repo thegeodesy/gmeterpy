@@ -425,7 +425,7 @@ transcription remains available as the source.
 .. rubric:: Input and output
 
 * ``FILE`` gives the tie CSV. Use ``-`` for standard input.
-* ``-n STATION`` or ``--name STATION`` labels the station in the plot and
+* ``-n STATION`` or ``--station STATION`` labels the station in the plot and
   report. For standard input it also prefixes the output filenames.
 * ``-o DIR`` or ``--output-dir DIR`` writes to an existing directory.
   Defaults to the current directory.
@@ -474,23 +474,23 @@ identifies the set and lists those heights in metres.
 
 .. rubric:: Plotting
 
-* ``--label-sets`` adds an in-plot legend matching markers to the report's set IDs.
+* ``--show-legend`` adds an in-plot legend matching markers to the report's set IDs.
 * ``--highlight-set ID`` highlights one measurement set in the plot and mutes
   the others.
-* ``--h-ref METRES`` sets the reference height for the plot's uncertainty
+* ``--reference-height METRES`` sets the reference height for the plot's uncertainty
   band. Defaults to 0.710 m.
 
 The CLI uses fixed axes for station comparisons. Detrended gravity spans
 -10 to 10 microgals, and height spans 0 to 1.4 metres. The fitted curve and
 uncertainty band are drawn over that height range.
 
-To use a different uncertainty reference height, use ``--h-ref``.
+To use a different uncertainty reference height, use ``--reference-height``.
 
 .. code-block:: console
 
    vgfit output/makinen2010_ties.csv -n Makinen2010 -o output \
      -c 1 4 5 6 \
-     --height-unit m --h-ref 0.8
+     --height-unit m --reference-height 0.8
 
 After reviewing the initial report, rerun with the IDs you decide to exclude.
 Use a separate output directory to keep both reports for comparison.

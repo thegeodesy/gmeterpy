@@ -34,7 +34,7 @@ def test_main_writes_station_outputs(
 ):
     monkeypatch.chdir(tmp_path)
     figures = plt.get_fignums()
-    args = [str(SOCHI_TIES), "-n", station]
+    args = [str(SOCHI_TIES), "--station", station]
     if include_sensitivity:
         args.append("--leave-one-set-out")
     main(args)
@@ -233,7 +233,7 @@ def test_set_diagnostics_are_independent_of_plot_reference(tmp_path):
             "--exclude-set",
             "1",
             "--leave-one-set-out",
-            "--h-ref",
+            "--reference-height",
             "0.270",
         ]
     )
@@ -436,12 +436,12 @@ def test_plot_options(tmp_path, monkeypatch):
             "Sochi",
             "-o",
             str(tmp_path),
-            "--h-ref",
+            "--reference-height",
             "0.8",
             "--leave-one-set-out",
             "--highlight-set",
             "2",
-            "--label-sets",
+            "--show-legend",
         ]
     )
 
