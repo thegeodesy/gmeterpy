@@ -110,10 +110,12 @@ difference, and standard uncertainty use the following notation.
 Here :math:`C_a` denotes coefficient covariance. The fixed constant has zero
 variance and covariance, so its row and column are zero in the model.
 
-The tie input uses one reference level per set. Supply the difference
-from that reference to each target level. When all differences come from
-the same adjusted level values, the two reference ties in a three-level
-set already determine the third difference.
+Within a set, ties can connect the heights in any direction. For the
+incidence matrix :math:`B` (−1 at the start and +1 at the end of each tie),
+equal independent level errors with variance :math:`\sigma^2` give tie
+covariance :math:`\sigma^2 B B^T`. This matrix is singular for redundant
+loops. Reconstructing the levels and fitting a separate offset per set
+accounts for these correlations without inverting the tie covariance.
 
 This is the polynomial-fitting step only. Pier attraction modelling and the
 remove–restore procedure discussed elsewhere in the paper are not implemented.
@@ -135,6 +137,40 @@ reference and target heights, and ``delta_g`` is gravity at ``h2`` minus
 gravity at ``h1``. Legacy CSV headers ``runn``, ``level_1``, and ``level_2``
 are accepted for fields where the Python name is absent. Use ``--columns``
 to select columns by number instead.
+
+The CLI recognizes the optional ``campaign_id`` header even with
+``--columns``. Both ``fit()`` and ``leave_one_set_out()`` accept
+``campaign_id`` as a keyword array. Supply one nonblank value per row
+when using it.
+
+* ``campaign_id`` identifies a survey. Each campaign can restart set
+  numbering. There is no additional campaign offset.
+* ``set_id`` identifies jointly adjusted levels within a campaign.
+  Without campaigns, set IDs apply across the entire input. Both Python
+  and the CLI use ``runn`` when ``set_id`` is absent.
+
+The optional CSV column ``tie_id`` is metadata. Values may repeat or be
+blank. The report preserves populated metadata columns in the source table.
+Use ``source_row`` to match diagnostics to the original CSV rows.
+
+For example, three independently reduced ties in one campaign can have
+a nonzero loop misclosure. Here each tie gets its own offset.
+
+.. code-block:: text
+
+   campaign_id,set_id,tie_id,h1,h2,delta_g
+   A,1,AB,49,788,-312.9
+   A,2,AC,49,1311,-527.0
+   A,3,BC,788,1311,-213.5
+
+The fitted set key is ``campaign/set`` when campaigns are present.
+Use this key for exclusions, plot highlights and diagnostics, for example
+``--exclude-set A/2`` or ``exclude_sets=["A/2"]``. Each part is URL-escaped
+so a slash inside an identifier becomes ``%2F``. The fitted observations
+and held-out ties use this key in ``set_id``. Read ``results.tie_identifiers``
+for the retained source row numbers, original IDs and corresponding
+``set_key`` values. For campaigns, held-out ties preserve ``campaign_id`` and
+the original set number in ``source_set_id``.
 
 Choose ``set_id`` according to how the ties were reduced. Ties derived from
 one set of adjusted gravity levels share an ID. For example, if levels
@@ -172,38 +208,18 @@ but do not supply weights.
 .. rubric:: Preparing the Aboa ties
 
 The :download:`full Table 1 transcription <../examples/vgfit/makinen2010_table1.csv>`
-preserves all nine rows and all ten columns, including the reported mean
-gradients and standard errors. The source table gives heights in metres
+preserves all nine rows and the original set numbers 1–5 in ``set_id``.
+The added ``campaign_id`` column groups measurements by year (1994, 2000,
+2004). These campaign labels are inferred from the dates. The source table gives heights in metres
 above the top of the station marker and one-sigma errors from statistical
 scatter.
 
-Mäkinen fitted the adjusted gravity values at each level after estimating
-instrument drift. The transcription supplies differences between those
-levels. To reproduce the polynomial fit from the published differences:
-
-1. Keep all five measurement sets. Use the ``set`` column as the set ID
-   and select the ties starting at the lowest height in each set.
-2. For sets 4 and 5, use the two ties from 0.049 m to 0.788 m and 1.311 m.
-   All three levels in each of these sets were adjusted together. The
-   0.788 to 1.311 m difference follows from the two ties sharing the
-   reference height:
-
-   .. math::
-
-      \Delta g(0.788, 1.311)
-      = \Delta g(0.049, 1.311) - \Delta g(0.049, 0.788).
-
-   This gives −214.1 µGal for set 4 and −212.5 µGal for set 5. Those
-   two rows remain in the source table.
-3. Supply the resulting seven ties to the fitter. It sets the floating
-   gravity at each reference level to zero and adds the tie differences
-   to reconstruct the target values. The fit uses 12 floating level values
-   and estimates one offset per set. The choice of zero does not affect the
-   polynomial coefficients or predicted gravity differences.
-
-This selection relies on how the Aboa ties were obtained. A separately
-measured and reduced tie can carry additional information, even when it
-shares the same endpoints as a difference derived from other ties.
+Supply all nine differences using the published set numbers. In sets 4
+and 5, the differences from 0.049 m to 0.788 m and 1.311 m imply the
+0.788 m to 1.311 m differences of −214.1 and −212.5 µGal, respectively.
+The fitter checks both loops and counts each of their three levels once.
+The five sets give 12 level observations, five offsets and two polynomial
+coefficients, leaving five residual degrees of freedom.
 
 .. code-block:: python
 
@@ -212,15 +228,14 @@ shares the same endpoints as a difference derived from other ties.
    from gmeterpy import units as u
    from gmeterpy.models.vgg.floating import FloatingGravityFit
 
-   table = pd.read_csv("makinen2010_table1.csv")
-   lowest = table.groupby("set")["lower_height_m"].transform("min")
-   ties = table.loc[table.lower_height_m == lowest]
+   ties = pd.read_csv("makinen2010_table1.csv")
+
    h1 = ties.lower_height_m.to_numpy() * u.m
    h2 = ties.upper_height_m.to_numpy() * u.m
    delta_g = ties.gravity_difference_ugal.to_numpy() * u.uGal
 
    fitter = FloatingGravityFit(degree=2)
-   results = fitter.fit(h1, h2, delta_g, set_id=ties["set"])
+   results = fitter.fit(h1, h2, delta_g, set_id=ties.set_id, campaign_id=ties.campaign_id)
    model = results.fitted_model
    gravity_changes, gravity_uncertainty = model.gravity([0.5, 1.0] * u.m)
    difference, uncertainty = model.gravity_difference(1.200 * u.m, 0.050 * u.m)
@@ -234,13 +249,17 @@ entries are quantities in the same units when coefficient covariance is
 available. Models constructed without covariance return ``None`` for
 uncertainty.
 
-Arrays are paired by position. In each set, all ties must start at the same
-reference height. Each difference is target gravity minus reference gravity.
-The fit reconstructs one zero-valued reference observation per set and one
-target observation per supplied tie. Equal target values remain separate
-observations. Remove duplicated records before fitting. The requested degree
-and run offsets must be identifiable, and the adjustment needs residual
-degrees of freedom to estimate uncertainty.
+Arrays are paired by position. Each difference is target gravity minus
+starting gravity. In each set the lowest height is
+assigned zero gravity. Each height must be reachable from it and loops
+must close within 1e-8 µGal. If published rounding breaks closure, supply
+a connected subset without loops from the same adjustment.
+
+Each distinct height contributes one gravity value per set. Repeated or
+reversed ties check closure without increasing the weight of a level or
+the residual degrees of freedom.
+Use separate IDs for independently reduced ties. The polynomial and offsets
+must be identifiable with residual degrees of freedom to estimate uncertainty.
 
 The CLI reads the tie CSV and passes its heights and differences to
 ``FloatingGravityFit.fit()``. Reuse the fitter to apply the same degree to
@@ -253,7 +272,10 @@ in ``results.excluded_set_ids``. Pass the same IDs to
 
 .. code-block:: python
 
-   reviewed = fitter.fit(h1, h2, delta_g, set_id=ties["set"], exclude_sets=[4])
+   reviewed = fitter.fit(
+       h1, h2, delta_g, set_id=ties.set_id, campaign_id=ties.campaign_id,
+       exclude_sets=["2004/4"],
+   )
 
 The fitted polynomial, regression diagnostics, and ``prediction_table(h1, h2)``
 are available on ``PolynomialVerticalGravityFitResults``. The Mäkinen fit
@@ -324,7 +346,7 @@ and compare the correction at the same transfer heights.
 .. code-block:: python
 
    transfers, held_out = fitter.leave_one_set_out(
-       h1, h2, delta_g, set_id=ties["set"],
+       h1, h2, delta_g, set_id=ties.set_id, campaign_id=ties.campaign_id,
        transfer_h1=0.710 * u.m, transfer_h2=0 * u.m,
    )
 
@@ -400,27 +422,16 @@ the potential difference by :math:`-c(h_2-h_1)`.
 To evaluate gravity relative to a chosen height, use
 ``gravity_difference(h0, heights)``.
 
-To run the command, write the selected ties with the source headers and
-values. Pass a column mapping and the source height unit to ``vgfit``.
-
-.. code-block:: python
-
-   from pathlib import Path
-
-   output = Path("output")
-   output.mkdir(exist_ok=True)
-   ties.to_csv(output / "makinen2010_ties.csv", index=False)
+Run the command directly on the original transcription from the repository
+root with an existing output directory.
 
 .. code-block:: console
 
-   vgfit output/makinen2010_ties.csv -n Makinen2010 -d 2 -o output \
-     -c 1 4 5 6 \
-     --height-unit m --gravity-unit uGal
+   vgfit examples/vgfit/makinen2010_table1.csv -n Makinen2010 -d 2 -o output \
+     -c 1 4 5 6 --height-unit m --gravity-unit uGal
 
-This writes ``output/makinen2010_ties_vgg_fit.png`` and
-``output/makinen2010_ties_vgg_fit.txt``. The report's data section prints the
-seven rows supplied in ``makinen2010_ties.csv``. The nine-row Table 1
-transcription remains available as the source.
+This writes ``output/makinen2010_table1_vgg_fit.png`` and
+``output/makinen2010_table1_vgg_fit.txt``. The report preserves all nine rows.
 
 .. rubric:: Input and output
 
@@ -439,8 +450,7 @@ are ``vgg_fit.png`` and ``vgg_fit.txt``.
 
 The command prints the paths to the files it saves. Invalid input
 values are identified by source column and data row, counting from 1
-after the CSV header. If a set has multiple reference heights, the error
-identifies the set and lists those heights in metres.
+after the CSV header. Connectivity and loop closure errors identify the set.
 
 .. rubric:: CSV format
 
@@ -488,7 +498,7 @@ To use a different uncertainty reference height, use ``--reference-height``.
 
 .. code-block:: console
 
-   vgfit output/makinen2010_ties.csv -n Makinen2010 -o output \
+   vgfit examples/vgfit/makinen2010_table1.csv -n Makinen2010 -o output \
      -c 1 4 5 6 \
      --height-unit m --reference-height 0.8
 
@@ -498,9 +508,9 @@ Use a separate output directory to keep both reports for comparison.
 .. code-block:: console
 
    mkdir -p reviewed
-   vgfit output/makinen2010_ties.csv -n Makinen2010 -o reviewed \
+   vgfit examples/vgfit/makinen2010_table1.csv -n Makinen2010 -o reviewed \
      -c 1 4 5 6 \
-     --height-unit m --exclude-set 4
+     --height-unit m --exclude-set 2004/4
 
 The command leaves the input CSV intact. The new report lists the excluded
 sets and retains the original input ties in its data section.
@@ -522,7 +532,7 @@ and the command's report writer.
    write_report(
        results, "report.txt", station="Makinen2010", data=ties,
        columns={
-           "set_id": "set", "h1": "lower_height_m", "h2": "upper_height_m",
+           "h1": "lower_height_m", "h2": "upper_height_m",
            "delta_g": "gravity_difference_ugal",
        },
        height_unit=u.m,

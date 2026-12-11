@@ -3,6 +3,7 @@
 import itertools
 from collections.abc import Hashable, Sequence
 from typing import TYPE_CHECKING, Any, ClassVar, cast
+from urllib.parse import quote
 
 import numpy as np
 import pandas as pd
@@ -26,6 +27,85 @@ _UNIT_LEVERAGE = 1.0 - 1e-12
 
 class _InsufficientFitData(ValueError):
     """The observations cannot support the requested fit."""
+
+
+def _tie_identifiers(
+    count: int,
+    set_id: ArrayLike | None,
+    runn: ArrayLike | None,
+    campaign_id: ArrayLike | None,
+) -> pd.DataFrame:
+    """Keep source IDs separate from the labels used for offsets and exclusions."""
+    if set_id is None:
+        set_id = runn
+    if set_id is None:
+        raise ValueError("Every tie must have a set identifier (set_id or runn)")
+    ids = pd.DataFrame({"source_row": np.arange(1, count + 1)})
+    for name, values in (
+        ("campaign_id", campaign_id),
+        ("set_id", set_id),
+    ):
+        if values is None:
+            continue
+        array = np.asarray(values)
+        if array.shape != (count,):
+            raise ValueError(f"Supply one {name} per tie")
+        ids[name] = array
+        missing = ids[name].isna() | ids[name].astype(str).str.strip().eq("")
+        if missing.any():
+            if name == "set_id":
+                raise ValueError("Every tie must have a set identifier")
+            raise ValueError(f"Missing {name} in data row {missing.idxmax() + 1}")
+    if campaign_id is None:
+        ids["set_key"] = ids.set_id
+    else:
+        ids["set_key"] = [
+            f"{quote(str(c), safe='')}/{quote(str(s), safe='')}"
+            for c, s in zip(ids.campaign_id, ids.set_id, strict=True)
+        ]
+    return ids
+
+
+def _floating_levels(ties: pd.DataFrame) -> tuple[pd.DataFrame, pd.Series]:
+    """Recover adjusted levels, checking redundant paths against each other."""
+    rows = []
+    references = {}
+    for identifier, group in ties.groupby("set_id", sort=False):
+        neighbors: dict[float, list[tuple[float, float]]] = {}
+        for start, end, dg in group[["h1", "h2", "dg"]].itertuples(
+            index=False, name=None
+        ):
+            neighbors.setdefault(start, []).append((end, dg))
+            neighbors.setdefault(end, []).append((start, -dg))
+
+        reference = min(neighbors)
+        levels = {reference: 0.0}
+        pending = [reference]
+        while pending:
+            start = pending.pop()
+            for end, dg in neighbors[start]:
+                value = levels[start] + dg
+                if end not in levels:
+                    levels[end] = value
+                    pending.append(end)
+                elif not np.isclose(levels[end], value, rtol=0, atol=1e-8):
+                    raise ValueError(
+                        f"Set {identifier} has inconsistent ties between "
+                        f"{start} m and {end} m (closure error "
+                        f"{abs(value - levels[end]):g} uGal)"
+                    )
+        if len(levels) != len(neighbors):
+            raise ValueError(
+                f"Set {identifier} has disconnected ties. Connect all heights "
+                "or use separate IDs for independently adjusted sets."
+            )
+        rows.extend((h, g, identifier) for h, g in levels.items())
+        references[identifier] = reference
+
+    observations = pd.DataFrame(rows, columns=["h", "g", "set_id"]).sort_values(
+        ["set_id", "g"], ascending=[True, False], ignore_index=True
+    )
+    return observations, pd.Series(references, name="h").rename_axis("set_id")
 
 
 def _included_ties(
@@ -170,7 +250,9 @@ class FloatingGravityFit:
         h2: u.Quantity,
         delta_g: u.Quantity,
         *,
-        set_id: ArrayLike,
+        set_id: ArrayLike | None = None,
+        campaign_id: ArrayLike | None = None,
+        runn: ArrayLike | None = None,
         exclude_sets: ArrayLike | Sequence[Hashable] = (),
         **kwargs: Any,
     ):
@@ -180,7 +262,7 @@ class FloatingGravityFit:
         ----------
         h1, h2 : ~astropy.units.Quantity
             Reference and target heights for each tie, in compatible length
-            units. Supply ties from one reference height per set.
+            units. Connect all heights in each set, in either direction.
         delta_g : ~astropy.units.Quantity
             Measured differences :math:`\Delta g_{ij}=g(h_j)-g(h_i)`, where
             :math:`h_i` is the reference and :math:`h_j` is the target.
@@ -189,9 +271,12 @@ class FloatingGravityFit:
             derived from the same set of adjusted gravity levels. Each
             identifier gets its own fitted offset. Arrays are paired by
             position.
+        campaign_id : array_like, optional
+            Field campaign per tie. Set labels become campaign/set.
+        runn : array_like, optional
+            Legacy alias used when set_id is absent.
         exclude_sets : scalar or array_like, optional
-            Set identifiers to omit. Each identifier must occur in
-            ``set_id``. All ties in those sets are excluded from the fit.
+            Set keys to omit. Use campaign/set when campaigns are supplied. All ties in those sets are excluded from the fit.
         **kwargs
             Arguments passed to statsmodels OLS.
 
@@ -203,62 +288,50 @@ class FloatingGravityFit:
         Raises
         ------
         ValueError
-            If a set has multiple reference heights, the coefficients cannot
+            If ties are disconnected or inconsistent, the coefficients cannot
             be estimated uniquely, or the fit has no
             residual degrees of freedom to estimate uncertainty. Also raised
             if an exclusion is unknown or leaves no measurement sets.
 
         Notes
         -----
-        Each set's reference is assigned zero relative gravity. Differences
-        give the target level values. The fit uses these floating levels with
-        one offset per set, following Jaakko Mäkinen (2010) [Makinen2010]_.
-        Supply ties from the common reference to each target level. Each set
-        contributes one reference row and one row per supplied target tie.
-        Equal target values are retained as separate observations.
+        Fit levels with one offset per set following Mäkinen (2010) [Makinen2010]_.
+        For a tie incidence matrix B and equally precise independent levels,
+        tie covariance is proportional to B B.T. Reconstructing levels and
+        fitting a free offset is equivalent to GLS with this covariance,
+        including singular cycles. Each distinct height contributes once per
+        set, with zero at the lowest height. Repeated and reversed ties
+        must agree and loops must close within 1e-8 microgals.
         """
         from statsmodels.api import OLS
 
+        if "tie_id" in kwargs:
+            raise TypeError("tie_id is CSV metadata only. Omit it from fit().")
         if "auto_exclude" in kwargs:
             raise TypeError(
                 "auto_exclude has been removed. Use exclude_sets to omit sets."
             )
-        set_id = np.asarray(set_id)
+        identifiers = _tie_identifiers(len(h1), set_id, runn, campaign_id)
+        set_id = identifiers.set_key.to_numpy()
         included = _included_ties(set_id, exclude_sets)
         degree = self.degree
         excluded_set_ids = tuple(pd.unique(set_id[~included]).tolist())
-        if excluded_set_ids:
-            h1 = cast(u.Quantity, h1[included])
-            h2 = cast(u.Quantity, h2[included])
-            delta_g = cast(u.Quantity, delta_g[included])
-            set_id = set_id[included]
-        references = pd.DataFrame(
-            {"set_id": set_id, "h": np.asarray(h1.to_value(u.m), dtype=float)}
-        )
-        reference_heights = references.h.groupby(references.set_id, sort=False)
-        counts = reference_heights.nunique()
-        inconsistent = counts.index[counts > 1]
-        if len(inconsistent):
-            identifier = inconsistent[0]
-            heights = reference_heights.get_group(identifier).dropna().unique()
-            listed = ", ".join(f"{float(height)} m" for height in heights)
-            raise ValueError(
-                f"Set {identifier} has multiple reference heights: {listed}"
-            )
-
-        references = references.drop_duplicates(subset="set_id").assign(g=0.0)
-        targets = pd.DataFrame(
+        ties = pd.DataFrame(
             {
                 "set_id": set_id,
-                "h": np.asarray(h2.to_value(u.m), dtype=float),
-                "g": np.asarray(delta_g.to_value(u.uGal), dtype=float),
+                "h1": np.asarray(h1.to_value(u.m), dtype=float),
+                "h2": np.asarray(h2.to_value(u.m), dtype=float),
+                "dg": np.asarray(delta_g.to_value(u.uGal), dtype=float),
             }
         )
-        observations = (
-            pd.concat([references, targets])
-            .sort_values(["set_id", "g"], ascending=[True, False], ignore_index=True)
-            .reindex(columns=["h", "g", "set_id"])
-        )
+        ties = ties.loc[included]
+        if kwargs.get("missing") == "drop":
+            ties = ties.dropna()
+        if ties.empty:
+            raise ValueError("No measurement ties remain")
+        if not np.isfinite(ties[["h1", "h2", "dg"]].to_numpy()).all():
+            raise ValueError("Tie heights and gravity differences must be finite")
+        observations, references = _floating_levels(ties)
 
         # design matrix
         height_powers = polynomial.polyvander(observations.h.to_numpy(), degree)[:, 1:]
@@ -296,7 +369,8 @@ class FloatingGravityFit:
             fitted_model,
             method_name=self.method_name,
             excluded_set_ids=excluded_set_ids,
-            reference_heights=references.set_index("set_id").h,
+            reference_heights=references,
+            tie_identifiers=identifiers.loc[ties.index].reset_index(drop=True),
         )
 
     @u.quantity_input(
@@ -313,7 +387,9 @@ class FloatingGravityFit:
         h2: u.Quantity,
         delta_g: u.Quantity,
         *,
-        set_id: ArrayLike,
+        set_id: ArrayLike | None = None,
+        campaign_id: ArrayLike | None = None,
+        runn: ArrayLike | None = None,
         exclude_sets: ArrayLike | Sequence[Hashable] = (),
         transfer_h1: u.Quantity | None = None,
         transfer_h2: u.Quantity | None = None,
@@ -331,9 +407,13 @@ class FloatingGravityFit:
         set_id : array_like
             Adjusted-level set identifiers as in ``fit()``. Supply one per
             tie with no missing identifiers.
+        campaign_id : array_like, optional
+            Field campaign per tie. Set labels become campaign/set.
+        runn : array_like, optional
+            Legacy alias used when set_id is absent.
         exclude_sets : scalar or array_like, optional
             Set identifiers to omit from the baseline, refits, and held-out
-            ties. Each identifier must occur in ``set_id``.
+            ties. Use campaign/set when campaigns are supplied.
         transfer_h1, transfer_h2 : ~astropy.units.Quantity, optional
             Initial and final heights for optional transfer comparisons.
             When supplied, arrays must broadcast and heights in each pair
@@ -422,25 +502,24 @@ class FloatingGravityFit:
             raise ValueError(
                 "The uncertainty destination must be a finite scalar height"
             )
-        set_id = np.asarray(set_id)
-        included = _included_ties(set_id, exclude_sets)
-        if pd.isna(set_id[included]).any():
-            raise ValueError("Every tie must have a set identifier")
         full_fit = self.fit(
             h1,
             h2,
             delta_g,
             set_id=set_id,
+            runn=runn,
+            campaign_id=campaign_id,
             exclude_sets=exclude_sets,
         )
-        if not included.all():
-            h1 = cast(u.Quantity, h1[included])
-            h2 = cast(u.Quantity, h2[included])
-            delta_g = cast(u.Quantity, delta_g[included])
-            set_id = set_id[included]
+        identifiers = full_fit.tie_identifiers
+        set_id = identifiers.set_key.to_numpy()
+        positions = identifiers.source_row.to_numpy() - 1
+        h1 = cast(u.Quantity, h1[positions])
+        h2 = cast(u.Quantity, h2[positions])
+        delta_g = cast(u.Quantity, delta_g[positions])
         held_out_ties = pd.DataFrame(
             {
-                "source_row": np.flatnonzero(included) + 1,
+                "source_row": identifiers.source_row,
                 "set_id": set_id,
                 "h1": h1.to_value(u.m),
                 "h2": h2.to_value(u.m),
@@ -451,6 +530,9 @@ class FloatingGravityFit:
                 "fit_error": None,
             }
         )
+        if campaign_id is not None:
+            held_out_ties["campaign_id"] = identifiers.campaign_id
+            held_out_ties["source_set_id"] = identifiers.set_id
         if uncertainty_destination is not None:
             held_out_ties["uncertainty_destination"] = uncertainty_destination.to_value(
                 u.m
@@ -634,6 +716,8 @@ class FloatingGravityFitResults(PolynomialVerticalGravityFitResults):
         Set identifiers excluded before fitting.
     reference_heights : pandas.Series, optional
         Reference height in metres indexed by retained set ID.
+    tie_identifiers : pandas.DataFrame, optional
+        Retained source identifiers and corresponding fitted set keys.
 
     Notes
     -----
@@ -665,10 +749,14 @@ class FloatingGravityFitResults(PolynomialVerticalGravityFitResults):
         method_name: str = FloatingGravityFit.method_name,
         excluded_set_ids: tuple[Hashable, ...] = (),
         reference_heights: pd.Series | None = None,
+        tie_identifiers: pd.DataFrame | None = None,
     ) -> None:
         """Retain the fitted model and snapshot the prepared observations."""
         super().__init__(regression, fitted_model)
         self._observations = observations.drop(columns="resid", errors="ignore").copy()
+        self._tie_identifiers = (
+            pd.DataFrame() if tie_identifiers is None else tie_identifiers.copy()
+        )
         self._method_name = method_name
         self._excluded_set_ids = excluded_set_ids
         self._reference_heights = (
@@ -676,6 +764,18 @@ class FloatingGravityFitResults(PolynomialVerticalGravityFitResults):
             if reference_heights is None
             else reference_heights.copy()
         )
+
+    @property
+    def number_of_ties(self) -> int:
+        """Retained source ties, including redundant loops."""
+        if self._tie_identifiers.empty:
+            return len(self._observations) - self._observations.set_id.nunique()
+        return len(self._tie_identifiers)
+
+    @property
+    def tie_identifiers(self) -> pd.DataFrame:
+        """Retained source rows, original IDs and fitted set keys in input order."""
+        return self._tie_identifiers.copy()
 
     @property
     def method_name(self) -> str:

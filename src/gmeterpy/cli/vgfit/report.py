@@ -82,8 +82,15 @@ def write_report(
         if all(column in data.columns for column in mapped.values()):
             source_columns = mapped
     number_of_sets = observations.set_id.nunique()
-    number_of_ties = len(observations) - number_of_sets
+    independent = len(observations) - number_of_sets
     set_label = "set" if number_of_sets == 1 else "sets"
+    usage = f"{results.number_of_ties} ties in {number_of_sets} {set_label}"
+    identifiers = results.tie_identifiers
+    if "campaign_id" in identifiers:
+        count = identifiers.campaign_id.nunique()
+        usage += f" across {count} campaign" + ("s" if count != 1 else "")
+    if results.number_of_ties > independent:
+        usage += f" ({independent} independent differences)"
     degrees_of_freedom = results.degrees_of_freedom
     degree_label = "degree" if degrees_of_freedom == 1 else "degrees"
     excluded_sets = results.excluded_set_ids
@@ -121,7 +128,7 @@ def write_report(
             ("Station", station or "Unspecified"),
             ("Method", results.method_name),
             ("Polynomial degree", model.degree),
-            ("Data used", f"{number_of_ties} ties in {number_of_sets} {set_label}"),
+            ("Data used", usage),
             (
                 "Residual SD",
                 f"{results.s0:.2f} uGal ({degrees_of_freedom:.0f} residual {degree_label} of freedom)",

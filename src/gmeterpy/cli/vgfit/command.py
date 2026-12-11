@@ -28,7 +28,7 @@ def main(argv=None):
         "file",
         help=(
             "Tie CSV with set_id (shared adjusted levels), h1, h2, and delta_g. "
-            "Use '-' for stdin."
+            "Optional campaign_id scopes sets. Legacy runn aliases set_id. Use '-' for stdin."
         ),
         metavar="FILE",
     )
@@ -90,7 +90,7 @@ def main(argv=None):
         action="append",
         default=[],
         metavar="ID",
-        help="Exclude a measurement set from the fit; repeat for multiple sets",
+        help="Exclude a set by ID or campaign/set. Repeat for multiple sets",
     )
 
     reporting = parser.add_argument_group("Diagnostics and reporting")
@@ -151,7 +151,7 @@ def main(argv=None):
     try:
         source = nullcontext(sys.stdin) if input_path is None else input_path.open()
         with source as stream:
-            data = pd.read_csv(stream)
+            data = pd.read_csv(stream, dtype={"campaign_id": str, "tie_id": str})
     except (OSError, ValueError) as error:
         parser.error(str(error))
 
@@ -191,6 +191,7 @@ def main(argv=None):
             raise ValueError(
                 f"Column {columns['set_id']!r} is missing a set ID in data row {missing[0] + 1}."
             )
+        campaign_id = data.get("campaign_id")
         ids_by_label = {str(identifier): identifier for identifier in set_id.unique()}
         exclusions = [ids_by_label.get(label, label) for label in args.exclude_set]
         result = fitter.fit(
@@ -198,6 +199,7 @@ def main(argv=None):
             h2,
             delta_g,
             set_id=set_id,
+            campaign_id=campaign_id,
             exclude_sets=exclusions,
         )
         if args.leave_one_set_out:
@@ -206,6 +208,7 @@ def main(argv=None):
                 h2,
                 delta_g,
                 set_id=set_id,
+                campaign_id=campaign_id,
                 exclude_sets=result.excluded_set_ids,
                 transfer_over_domain=True,
             )

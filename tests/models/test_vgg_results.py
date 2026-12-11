@@ -151,7 +151,7 @@ def test_influence_table_handles_unit_leverage(tmp_path):
         [0, 0, 0, 0] * u.m,
         [0.5, 0.5, 0.5, 1.0] * u.m,
         [-147, -146, -148, -288] * u.uGal,
-        set_id=[1, 1, 1, 1],
+        set_id=[1, 2, 3, 1],
     )
 
     table = result.influence_table()
@@ -226,20 +226,17 @@ def test_fit_is_invariant_to_input_order_and_run_names(rename_runs):
         )
 
 
-def test_jaakko_makinen_2010_polynomial_fit_ties():
-    # Table 1, using one reference per set. The other two differences in
-    # sets 4 and 5 are implied by these level values, not extra observations.
+def test_jaakko_makinen_2010_polynomial_fit_ties(tmp_path):
     source = (
         Path(__file__).resolve().parents[2] / "examples/vgfit/makinen2010_table1.csv"
     )
-    table = pd.read_csv(source)
-    lowest = table.groupby("set")["lower_height_m"].transform("min")
-    ties = table.loc[table.lower_height_m == lowest]
+    ties = pd.read_csv(source)  # All nine differences, including both loops.
     result = FloatingGravityFit(degree=2).fit(
         ties.lower_height_m.to_numpy() * u.m,
         ties.upper_height_m.to_numpy() * u.m,
         ties.gravity_difference_ugal.to_numpy() * u.uGal,
-        set_id=ties["set"],
+        set_id=ties.set_id,
+        campaign_id=ties.campaign_id,
     )
 
     # Section 5 / Fig. 2a: published coefficients and one-sigma errors.
@@ -253,6 +250,17 @@ def test_jaakko_makinen_2010_polynomial_fit_ties():
     assert result.fitted_model.gravity_difference(
         np.asarray(1.2) * u.m, np.asarray(0.05) * u.m
     )[1].to_value(u.uGal) == pytest.approx(1.8, abs=0.05)
+    report = tmp_path / "table1.txt"
+    write_report(result, report)
+    assert result.tie_identifiers.set_key.unique().tolist() == [
+        "1994/1",
+        "1994/2",
+        "2000/3",
+        "2004/4",
+        "2004/5",
+    ]
+    assert "9 ties in 5 sets across 3 campaigns" in report.read_text()
+    assert "7 independent differences" in report.read_text()
     assert result.number_of_observations == 12
     assert result.number_of_unknowns == 7
     assert result.degrees_of_freedom == 5
@@ -612,7 +620,7 @@ def test_report_lists_full_fit_and_recreates_transfer_model(quadratic_fit, tmp_p
     )
 
 
-def test_report_labels_offset_with_reference_above_target(tmp_path):
+def test_report_uses_lowest_level_when_ties_start_above_target(tmp_path):
     fit = FloatingGravityFit(degree=1).fit(
         [710, 710] * u.mm, [300, 900] * u.mm, [0, -57] * u.uGal, set_id=[1, 1]
     )
@@ -620,8 +628,8 @@ def test_report_labels_offset_with_reference_above_target(tmp_path):
     write_report(fit, path)
 
     assert fit.fitted_height_range[0] == pytest.approx(0.300)
-    assert fit.reference_heights[1] == pytest.approx(0.710)
-    assert "offset[1, 0.710 m]" in path.read_text()
+    assert fit.reference_heights[1] == pytest.approx(0.300)
+    assert "offset[1, 0.300 m]" in path.read_text()
 
 
 def test_plot_leaves_figure_with_caller(quadratic_fit, tmp_path):
@@ -790,4 +798,5 @@ def test_prediction_table_flags_heights_outside_the_fit():
     table = results.prediction_table([1, 2, 1, 1] * u.m, [0, 0, 2, -0.1] * u.m)
 
     assert results.fitted_height_range == (0, 1)
+    assert results.tie_identifiers.source_row.tolist() == [1, 2]
     assert table.extrapolated.tolist() == [False, True, True, True]

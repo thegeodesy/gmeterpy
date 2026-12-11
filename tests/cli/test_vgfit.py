@@ -583,3 +583,31 @@ def test_automatic_detrending(tmp_path, monkeypatch, base_mm, expected_gradient)
     with np.errstate(divide="raise", invalid="raise"):
         main([str(source), "-o", str(tmp_path)])
     assert f"{expected_gradient:.1f}" in titles[0]
+
+
+def test_campaign_and_tie_columns_with_runn(tmp_path):
+    source = tmp_path / "field.csv"
+    source.write_text(
+        "campaign_id,runn,tie_id,h1,h2,delta_g\n"
+        "01,1,007,0,500,-149\n01,1,007,0,1000,-290\n"
+        "02,1,,0,500,-148\n02,1,02,0,1000,-291\n"
+        "02,2,01,0,500,-150\n02,2,02,0,1000,-292\n"
+    )
+    main(
+        [
+            str(source),
+            "-o",
+            str(tmp_path),
+            "--exclude-set",
+            "02/2",
+            "--leave-one-set-out",
+            "-d",
+            "1",
+        ]
+    )
+    report = (tmp_path / "field_vgg_fit.txt").read_text()
+    assert "4 ties in 2 sets across 2 campaigns" in report
+    assert "1 (02/2)" in report
+    assert "campaign_id" in report and "tie_id" in report
+    assert report.split("Data:\n", 1)[1].count("007") == 2
+    assert "01/1" in report and "02/1" in report

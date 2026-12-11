@@ -1,4 +1,4 @@
-"""Preparation of common-reference vertical gravity ties."""
+"""Preparation of vertical gravity ties."""
 
 import pandas as pd
 import pytest
@@ -60,27 +60,72 @@ def test_prepare_observations():
     pd.testing.assert_frame_equal(data, original)
 
 
-def test_fit_requires_common_reference_within_each_set():
-    with pytest.raises(ValueError) as error:
-        FloatingGravityFit().fit(
-            [0, 0.5] * u.m,
-            [0.5, 1] * u.m,
-            [-147, -141] * u.uGal,
-            set_id=[1, 1],
-        )
-    assert str(error.value) == "Set 1 has multiple reference heights: 0.0 m, 0.5 m"
-
-
-def test_equal_target_ties_remain_separate():
-    result = FloatingGravityFit(degree=1).fit(
-        [0, 0, 0] * u.m,
-        [0.5, 0.5, 1] * u.m,
-        [-150, -150, -300] * u.uGal,
-        set_id=[1, 1, 1],
+@pytest.mark.parametrize("cycle", [False, True])
+def test_mixed_directions_preserve_level_fit_and_covariance(cycle):
+    fitter = FloatingGravityFit(degree=1)
+    expected = fitter.fit(
+        [0, 0] * u.m, [0.5, 1] * u.m, [-147, -288] * u.uGal, set_id=[1, 1]
     )
+    ties = [(1, 0.5, 141), (0, 0.5, -147)]
+    if cycle:
+        ties.append((1, 0, 288))
+    h1, h2, dg = zip(*ties, strict=True)
+    result = fitter.fit(
+        list(h1) * u.m, list(h2) * u.m, list(dg) * u.uGal, set_id=[1] * len(ties)
+    )
+    pd.testing.assert_frame_equal(result.observations, expected.observations)
+    pd.testing.assert_frame_equal(
+        result.parameter_covariance, expected.parameter_covariance
+    )
+    assert result.degrees_of_freedom == 1
 
-    assert result.observations.g.tolist() == [0, -150, -150, -300]
-    assert result.degrees_of_freedom == 2
+
+@pytest.mark.parametrize(
+    ("targets", "error"),
+    [
+        ([0.5, 1, 1], "inconsistent ties"),
+        ([0.25, 1, 0.25], "disconnected ties"),
+    ],
+)
+def test_invalid_tie_network(targets, error):
+    with pytest.raises(ValueError, match=f"Set 1 has {error}"):
+        FloatingGravityFit(degree=1).fit(
+            [0, 0.5, 0] * u.m,
+            targets * u.m,
+            [-147, -141, -147] * u.uGal,
+            set_id=[1, 1, 1],
+        )
+
+
+@pytest.mark.parametrize("start,end,dg", [(1, 0.5, 145), (0.5, 1, -145)])
+def test_redundant_ties_preserve_level_weights(start, end, dg):
+    fitter = FloatingGravityFit(degree=1)
+    expected = fitter.fit(
+        [0, 0] * u.m, [0.5, 1] * u.m, [-150, -295] * u.uGal, set_id=[1, 1]
+    )
+    result = fitter.fit(
+        [1, 1, start] * u.m,
+        [0, 0.5, end] * u.m,
+        [295, 145, dg] * u.uGal,
+        runn=[1, 1, 1],
+    )
+    pd.testing.assert_frame_equal(result.observations, expected.observations)
+    pd.testing.assert_frame_equal(
+        result.parameter_covariance, expected.parameter_covariance
+    )
+    assert result.reference_heights.loc[1] == 0
+    assert result.number_of_ties == 3
+    assert result.degrees_of_freedom == 1
+
+
+def test_conflicting_common_reference_ties_fail_closure():
+    with pytest.raises(ValueError, match=r"Set 1.*closure error"):
+        FloatingGravityFit(degree=1).fit(
+            [0, 0, 0] * u.m,
+            [0.5, 0.5, 1] * u.m,
+            [-150, -151, -295] * u.uGal,
+            runn=[1, 1, 1],
+        )
 
 
 def test_fit_requires_identifiable_coefficients():
@@ -89,7 +134,7 @@ def test_fit_requires_identifiable_coefficients():
             [0, 0, 0] * u.m,
             [0.5, 0.5, 0.5] * u.m,
             [-149, -150, -151] * u.uGal,
-            set_id=[1, 1, 1],
+            set_id=[1, 2, 3],
         )
 
 
@@ -218,3 +263,38 @@ def test_leave_one_set_out_flags_refit_without_residual_degrees_of_freedom():
     assert held_out.loc[held_out.set_id == 2, "prediction_error"].tolist() == (
         pytest.approx([1, 1])
     )
+
+
+def test_campaign_scoped_sets_and_legacy_alias():
+    fitter = FloatingGravityFit(degree=1)
+    ties = ([0, 0, 0, 0] * u.m, [1, 2, 1, 2] * u.m, [-301, -600, -299, -601] * u.uGal)
+    ids = dict(campaign_id=["A", "A", "B", "B"], runn=[1] * 4)
+    fit = fitter.fit(*ties, **ids)
+    equivalent = fitter.fit(*ties, set_id=["A/1", "A/1", "B/1", "B/1"])
+    pd.testing.assert_series_equal(fit.params, equivalent.params)
+    assert fit.tie_identifiers.set_id.tolist() == [1] * 4
+    assert fit.tie_identifiers.set_key.tolist() == ["A/1", "A/1", "B/1", "B/1"]
+    _, held = fitter.leave_one_set_out(*ties, **ids)
+    assert held.source_row.tolist() == [1, 2, 3, 4]
+    assert held.campaign_id.tolist() == ["A", "A", "B", "B"]
+    assert held.predicted_delta_g.notna().all()
+    reviewed = fitter.fit(*ties, **ids, exclude_sets=["A/1"])
+    assert reviewed.tie_identifiers.source_row.tolist() == [3, 4]
+    assert reviewed.excluded_set_ids == ("A/1",)
+
+
+def test_independent_ties_and_identifier_validation():
+    fitter = FloatingGravityFit(degree=2)
+    ties = ([0, 0, 1] * u.m, [1, 2, 2] * u.m, [-300, -590, -289] * u.uGal)
+    result = fitter.fit(
+        *ties,
+        campaign_id=["A"] * 3,
+        set_id=[1, 2, 3],
+        runn=[1] * 3,
+    )
+    assert result.degrees_of_freedom == 1
+    assert result.number_of_observations == 6
+    with pytest.raises(TypeError, match="CSV metadata"):
+        fitter.fit(*ties, runn=[1] * 3, tie_id=[1, 1, 2])
+    with pytest.raises(ValueError, match="Missing campaign_id"):
+        fitter.fit(*ties, set_id=[1, 2, 3], campaign_id=["A", None, "A"])
