@@ -16,13 +16,6 @@ def gradient_line(row: dict) -> str:
     )
 
 
-def quality_lines(review: Review) -> list[str]:
-    return [
-        f"  {row['status'].replace('_', ' ').upper():<11} {row['message']}"
-        for row in review.quality
-    ]
-
-
 def review_lines(review: Review, *, width: int = 120) -> list[str]:
     lines = []
     for title, rows in [

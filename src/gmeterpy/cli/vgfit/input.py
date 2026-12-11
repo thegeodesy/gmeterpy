@@ -152,28 +152,12 @@ def _headers(stream, args):
 
 
 def read_input(path, args):
-    """Read just the header for configuration, or hash and parse the same bytes."""
+    """Hash and parse the same input bytes."""
     delimiter = args.delimiter
     if delimiter == args.decimal:
         raise ValueError("--delimiter and --decimal must differ")
     if args.comment == delimiter:
         raise ValueError("--comment and --delimiter must differ")
-    if args.show_config or args.save_config:
-        if path is not None:
-            with path.open(encoding=args.encoding, newline="") as stream:
-                names = _headers(stream, args)
-        else:
-            import codecs
-
-            binary = getattr(sys.stdin, "buffer", None)
-            reader = (
-                codecs.getreader(args.encoding)(binary)
-                if binary is not None
-                else sys.stdin
-            )
-            names = _headers(reader, args)
-        return pd.DataFrame(columns=names), None
-
     raw = (
         path.read_bytes()
         if path is not None

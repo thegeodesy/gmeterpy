@@ -13,7 +13,6 @@ from gmeterpy.models.vgg.floating import FloatingGravityFit
 
 from .analysis import build_review, compare_degrees
 from .arguments import build_parser, parse_options, replay_command
-from .config import save_config, show_config
 from .console import print_summary
 from .input import column_mapping, numeric_column, read_input, source_units
 from .inspection import check_cells, inspect_ties
@@ -27,7 +26,7 @@ def main(argv=None):
     """Fit vertical gravity ties and write the station outputs."""
     argv = list(sys.argv[1:] if argv is None else argv)
     parser = build_parser(extended="--help-all" in argv)
-    args, origins = parse_options(parser, argv)
+    args = parse_options(parser, argv)
 
     def fail(message: str) -> Never:
         parser.exit(2, f"{parser.prog}: error: {message}\n")
@@ -69,7 +68,7 @@ def main(argv=None):
     )
     if args.residuals:
         selected.add("residuals")
-    if args.check or args.summary_only or args.show_config or args.save_config:
+    if args.check or args.summary_only:
         selected = {"terminal"}
     input_file = args.file
     station = args.station or ""
@@ -83,6 +82,15 @@ def main(argv=None):
         "residuals": f"{output_stem}_residuals.{args.format}",
         "json": f"{output_stem}.json",
     }
+    if args.input is not None:
+        # v0.0.3 used the station for both filenames, including an empty label.
+        if "/" in station or "\\" in station:
+            fail("Station names used in filenames cannot contain path separators")
+        names.update(
+            plot=f"{station}_all.{args.format}", report=f"vg_{station}_fit_all.txt"
+        )
+        if args.output is None and not args.residuals and args.format == "png":
+            args.overwrite = True
     paths = {
         kind: args.output_dir / name for kind, name in names.items() if kind in selected
     }
@@ -95,10 +103,6 @@ def main(argv=None):
         source_path = input_path.resolve()
         if any(path.resolve() == source_path for path in output_paths):
             fail(f"An output path points to the input file {input_file}")
-    if args.config and any(
-        path.resolve() == args.config.resolve() for path in output_paths
-    ):
-        fail("An output path points to the configuration file")
     existing = [path for path in output_paths if path.exists() or path.is_symlink()]
     if existing and not args.overwrite:
         fail(
@@ -112,7 +116,7 @@ def main(argv=None):
     try:
         data, digest = read_input(input_path, args)
         fitter = FloatingGravityFit(degree=args.degree)
-        if data.empty and not (args.show_config or args.save_config):
+        if data.empty:
             raise ValueError("Input CSV contains no ties")
         columns = column_mapping(data, args.columns)
         height, gravity = source_units(columns, args.height_unit, args.gravity_unit)
@@ -124,12 +128,6 @@ def main(argv=None):
             raise ValueError("--gravity-unit must be an acceleration unit")
         if args.weights and any(name not in data.columns for name in args.weights):
             raise ValueError("Both --weights columns must be present in the CSV")
-        if args.save_config:
-            save_config(args, columns, str(height_unit), str(gravity_unit))
-            return
-        if args.show_config:
-            show_config(args, origins, columns, str(height_unit), str(gravity_unit))
-            return
         if args.check:
             check_cells(data, columns)
         h1 = numeric_column(data, columns["h1"]) * height_unit
@@ -219,7 +217,6 @@ def main(argv=None):
             held_out_transfers=review.omissions,
             include_full_fit=args.report == "full",
             brief=args.report == "brief",
-            readable=args.report_layout == "readable",
             review=review,
         )
         write_outputs(args, result, paths, report, document, fail)

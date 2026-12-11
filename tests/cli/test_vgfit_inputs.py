@@ -3,7 +3,6 @@
 import hashlib
 import json
 import shlex
-import tomllib
 from pathlib import Path
 
 import numpy as np
@@ -62,7 +61,7 @@ def test_comparison_metrics_and_single_preparation(monkeypatch, capsys):
 
 
 @pytest.mark.parametrize("encoding", ["utf-8-sig", "cp1251"])
-def test_localized_csv_export_and_reuse(tmp_path, capsys, encoding):
+def test_localized_csv(tmp_path, capsys, encoding):
     source = tmp_path / "field.csv"
     text = (
         "# survey\n set ; low ; high ; change ; campaign_id ;note\n"
@@ -89,53 +88,13 @@ def test_localized_csv_export_and_reuse(tmp_path, capsys, encoding):
         "--hu",
         "m",
         "--sets",
-        "--style",
-        "publication",
-        "--quality",
     ]
     main([*args, "-s", "--json"])
     original = json.loads(capsys.readouterr().out)
     assert original["provenance"]["sha256"] == hashlib.sha256(raw).hexdigest()
     assert [row["set_id"] for row in original["set_summary"]] == ["01/1", "02/1"]
     np.testing.assert_allclose(original["coefficients"], [0, -305, 10], atol=1e-8)
-    config = tmp_path / "defaults" / "survey.toml"
-    main(
-        [
-            *args,
-            "--save-config",
-            str(config),
-            "-x",
-            "01/1",
-            "--overwrite",
-            "-o",
-            str(tmp_path),
-            "--highlight",
-            "02/1",
-        ]
-    )
-    assert "Wrote configuration" in capsys.readouterr().out
-    settings = tomllib.loads(config.read_text())
-    assert settings["columns"] == ["set", "low", "high", "change"]
-    assert settings["gravity_unit"] == "uGal"
-    assert not set(settings).intersection(
-        {
-            "file",
-            "output_dir",
-            "overwrite",
-            "highlight_set",
-            "exclude_set",
-            "name",
-            "save_config",
-        }
-    )
-    assert not list(tmp_path.glob("*.png"))
-    main([str(source), "--config", str(config), "-s", "--json"])
-    replay = json.loads(capsys.readouterr().out)
-    assert replay["coefficients"] == original["coefficients"]
-    assert replay["quality"] == original["quality"]
-    assert replay["covariance"] == original["covariance"]
-    assert "--config" not in replay["provenance"]["command"]
-    assert "--delimiter=;" in shlex.split(replay["provenance"]["command"])
+    assert "--delimiter=;" in shlex.split(original["provenance"]["command"])
 
 
 @pytest.mark.parametrize("delimiter", ["tab", r"\t"])
@@ -150,24 +109,6 @@ def test_tab_bom_and_aliases(tmp_path, capsys, delimiter):
     assert fit["provenance"]["height_unit"] == "m"
     assert fit["provenance"]["gravity_unit"] == "mGal"
     assert fit["coefficients"][1] == pytest.approx(-296)
-
-
-def test_config_export_protects_inputs(tmp_path, capsys):
-    source = tmp_path / "input.csv"
-    source.write_bytes(EXAMPLE.read_bytes())
-    output = tmp_path / "settings.toml"
-    output.write_text("degree=1\n")
-    for options in (
-        ["--save-config", str(output)],
-        ["--save-config", str(source), "--overwrite"],
-        ["--config", str(output), "--save-config", str(output), "--overwrite"],
-    ):
-        with pytest.raises(SystemExit) as exc:
-            main([str(source), *options])
-        assert exc.value.code == 2
-        assert capsys.readouterr().err
-    assert source.read_bytes() == EXAMPLE.read_bytes()
-    assert output.read_text() == "degree=1\n"
 
 
 @pytest.mark.parametrize(

@@ -6,16 +6,8 @@ from functools import partial
 from pathlib import Path
 from typing import ClassVar
 
-from .config import (
-    CONFIG_KEYS,
-    FORMATS,
-    LAYOUTS,
-    REPORTS,
-    STYLES,
-    load_config,
-    normalize_columns,
-    normalize_setting,
-)
+FORMATS = ("png", "pdf", "svg")
+REPORTS = ("brief", "standard", "full")
 
 
 class CompactHelp(argparse.RawDescriptionHelpFormatter):
@@ -38,13 +30,8 @@ class CompactHelp(argparse.RawDescriptionHelpFormatter):
         "transfer",
         "compare",
         "sets",
-        "quality",
-        "style",
         "leave_one_set_out",
         "check",
-        "config",
-        "show_config",
-        "save_config",
         "json",
     }
 
@@ -66,7 +53,7 @@ def build_parser(*, extended: bool = False) -> argparse.ArgumentParser:
         if not extended
         else """Examples:
   %(prog)s ties.csv --compare --loso -s
-  %(prog)s ties.csv --config vgfit.toml --report brief
+  %(prog)s ties.csv --report brief
   %(prog)s ties.csv --gradient 0 0.71 1 --sets --summary-only
   %(prog)s ties.csv --check
   %(prog)s ties.csv --summary-only --transfer 0.710 0
@@ -86,10 +73,14 @@ def build_parser(*, extended: bool = False) -> argparse.ArgumentParser:
     )
     files = parser.add_argument_group("Input and output")
     files.add_argument(
-        "--config", type=Path, metavar="FILE", help="Read defaults from a TOML file"
+        "-i",
+        "--input",
+        metavar="FILE",
+        help="Legacy input. --name sets the station. Replaces STATION_all.png and vg_STATION_fit_all.txt",
     )
     files.add_argument(
         "file",
+        nargs="?",
         help="Tie CSV (set_id, h1, h2, delta_g). Use '-' for stdin.",
         metavar="FILE",
     )
@@ -126,17 +117,6 @@ def build_parser(*, extended: bool = False) -> argparse.ArgumentParser:
         "--name", metavar="NAME", help="Output basename without file extension"
     )
     modes = files.add_mutually_exclusive_group()
-    modes.add_argument(
-        "--save-config",
-        type=Path,
-        metavar="FILE",
-        help="Export reusable TOML settings without fitting",
-    )
-    modes.add_argument(
-        "--show-config",
-        action="store_true",
-        help="Show effective settings and their sources",
-    )
     modes.add_argument(
         "--check",
         action="store_true",
@@ -198,11 +178,6 @@ def build_parser(*, extended: bool = False) -> argparse.ArgumentParser:
         help="Columns of known level standard uncertainties in input gravity units",
     )
     weighting.add_argument(
-        "--unweighted",
-        action="store_true",
-        help="Ignore configured level uncertainty columns",
-    )
-    weighting.add_argument(
         "--level-covariance",
         type=Path,
         metavar="FILE",
@@ -241,15 +216,6 @@ def build_parser(*, extended: bool = False) -> argparse.ArgumentParser:
         "--loso",
         action="store_true",
         help="Check transfer shifts to 0 m per omitted set",
-    )
-    reporting.add_argument(
-        "--quality", action="store_true", help="Assess fit and requested diagnostics"
-    )
-    reporting.add_argument(
-        "--report-layout",
-        choices=LAYOUTS,
-        default="classic",
-        help="Text layout (default: classic)",
     )
     detail = reporting.add_mutually_exclusive_group()
     detail.add_argument(
@@ -298,12 +264,6 @@ def build_parser(*, extended: bool = False) -> argparse.ArgumentParser:
         "--sets", action="store_true", help="Summarize retained measurement sets"
     )
     plotting = parser.add_argument_group("Plotting")
-    plotting.add_argument(
-        "--style",
-        choices=STYLES,
-        default="standard",
-        help="Plot appearance (default: standard)",
-    )
     plotting.add_argument(
         "--symmetric-x",
         action="store_true",
@@ -355,68 +315,21 @@ def build_parser(*, extended: bool = False) -> argparse.ArgumentParser:
         help="Uncertainty band reference (default: 0.710 m)",
     )
 
-    overrides = parser.add_argument_group("Configuration overrides")
-    for flag, dest, help_text in [
-        ("--no-quality", "quality", "Hide the quality assessment"),
-        ("--no-symmetric-x", "symmetric_x", "Disable symmetric gravity limits"),
-        ("--no-legend", "show_legend", "Hide the plot legend"),
-        ("--fixed-limits", "auto_limits", "Disable automatic plot limits"),
-        ("--no-loso", "leave_one_set_out", "Skip leave-one-set-out diagnostics"),
-        ("--no-sets", "sets", "Hide the measurement-set table"),
-    ]:
-        overrides.add_argument(
-            flag,
-            dest=dest,
-            action="store_false",
-            default=argparse.SUPPRESS,
-            help=help_text,
-        )
-    overrides.add_argument(
-        "--no-compare",
-        dest="compare",
-        action="store_const",
-        const=None,
-        default=argparse.SUPPRESS,
-        help="Skip model comparison",
-    )
     return parser
 
 
 def parse_options(
     parser: argparse.ArgumentParser, argv: list[str]
-) -> tuple[argparse.Namespace, dict[str, str]]:
-    # Seed configurable fields with a distinct sentinel. argparse then sets
-    # only supplied options, including negative flags and explicit defaults.
-    missing = object()
-    keys = (*CONFIG_KEYS, "output_dir", "name", "overwrite", "file")
-    namespace = argparse.Namespace(**dict.fromkeys(keys, missing))
-    args = parser.parse_args(argv, namespace=namespace)
-    defaults = {}
-    if args.config is not None:
-        try:
-            defaults = load_config(args.config)
-        except (OSError, ValueError, OverflowError) as error:
-            parser.error(f"{args.config}: {error}")
-    origins = {key: "command line" for key in vars(args)}
-    for key in keys:
-        if getattr(args, key) is not missing:
-            continue
-        if key in defaults:
-            setattr(args, key, defaults[key])
-            origins[key] = args.config.name
-        else:
-            default = parser.get_default(key)
-            setattr(args, key, None if default is argparse.SUPPRESS else default)
-            origins[key] = "default"
-    for key in (
-        "exclude_set",
-        "transfer",
-        "highlight_set",
-        "gradient",
-        "mean_gradient",
-    ):
-        if not getattr(args, key):
-            origins[key] = "default"
+) -> argparse.Namespace:
+    args = parser.parse_args(argv)
+    if args.input is not None:
+        if args.file is not None:
+            parser.error("Use either FILE or --input, not both")
+        args.file = args.input
+        if args.name is not None:
+            args.station, args.name = args.name, None
+    if args.file is None:
+        parser.error("the following arguments are required: FILE")
     if args.compare == []:
         args.compare = [1, 2, 3]
     if args.output is not None:
@@ -424,26 +337,31 @@ def parse_options(
         if set(choices) - {"plot", "report", "json", "residuals", "terminal"}:
             parser.error("--output accepts plot, report, json, residuals or terminal")
         args.output = ",".join(dict.fromkeys(choices))
-    if args.level_covariance or args.unweighted:
-        args.weights = None
-        origins["weights"] = "command line"
-    if (args.output or args.residuals) and (
-        args.check or args.show_config or args.save_config or args.summary_only
-    ):
+    if (args.output or args.residuals) and (args.check or args.summary_only):
         parser.error(
             "--output and --residuals require a normal fit. Use --output terminal for a file-free fit"
         )
-    if args.save_config and args.json:
-        parser.error("--save-config and --json cannot be combined")
-    try:
-        if args.columns:
-            args.columns = normalize_columns(args.columns)
-        for key in ("delimiter", "comment", "encoding"):
-            if getattr(args, key) is not None:
-                setattr(args, key, normalize_setting(key, getattr(args, key)))
-    except ValueError as error:
-        parser.error(str(error))
-    return args, origins
+    if args.columns:
+        values = [value.strip() for value in args.columns]
+        if not all(values):
+            parser.error("Invalid column name or number")
+        try:
+            args.columns = list(map(int, values))
+        except ValueError:
+            if any(value.lstrip("+-").isdigit() for value in values):
+                parser.error(
+                    "invalid int value in column mapping. Use four names or four numbers"
+                )
+            args.columns = values
+    if args.delimiter in ("tab", r"\t"):
+        args.delimiter = "\t"
+    for key in ("delimiter", "comment"):
+        value = getattr(args, key)
+        if value is not None and (
+            len(value) != 1 or not value.isascii() or value in '\r\n\0"'
+        ):
+            parser.error(f"Invalid value for {key!r}: {value!r}")
+    return args
 
 
 def replay_command(args: argparse.Namespace) -> str:
@@ -451,26 +369,23 @@ def replay_command(args: argparse.Namespace) -> str:
     filename = Path(args.file).name
     if filename.startswith("-") and filename != "-":
         filename = "./" + filename
+    # Replay with positional syntax so legacy runs cannot silently replace files.
     tokens = ["vgfit", filename]
     for key, value in sorted(vars(args).items()):
         if (
             key
             in {
                 "file",
-                "config",
-                "save_config",
+                "input",
                 "output_dir",
                 "overwrite",
                 "quiet",
-                "unweighted",
                 "verbose",
             }
             or value is None
         ):
             continue
         if (key, value) in (
-            ("style", "standard"),
-            ("report_layout", "classic"),
             ("delimiter", ","),
             ("decimal", "."),
             ("encoding", "utf-8"),

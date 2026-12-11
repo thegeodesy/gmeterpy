@@ -36,11 +36,11 @@ def _save_figure(args, result, kind, staged_plot):
     if kind == "residuals":
         from gmeterpy.plotting.vgg import residual_plot
 
-        figure = residual_plot(result, args.station, args.style)
+        figure = residual_plot(result, args.station)
         try:
             figure.savefig(
                 staged_plot,
-                dpi=160 if args.style == "standard" else 300,
+                dpi=300,
                 bbox_inches="tight",
             )
         finally:
@@ -55,7 +55,6 @@ def _save_figure(args, result, kind, staged_plot):
         height_range=height_limits,
         highlight_set=args.highlight_set,
         label_sets=args.show_legend,
-        style=args.style,
     )
     try:
         axes = figure.axes[0]
@@ -76,10 +75,7 @@ def _save_figure(args, result, kind, staged_plot):
                 "Use --auto-limits or widen the limits.",
                 file=sys.stderr,
             )
-        if args.style == "standard":
-            figure.savefig(staged_plot)
-        else:
-            figure.savefig(staged_plot, dpi=300, bbox_inches="tight", pad_inches=0.18)
+        figure.savefig(staged_plot, dpi=300)
     finally:
         plt.close(figure)
 

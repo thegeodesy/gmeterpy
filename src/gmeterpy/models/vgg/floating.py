@@ -1128,7 +1128,6 @@ class FloatingGravityFitResults(PolynomialVerticalGravityFitResults):
         height_range: tuple[float, float] | list[float] | None = None,
         highlight_set: str | int | list[str] | None = None,
         label_sets: bool = False,
-        style: str = "standard",
     ) -> "Figure":
         r"""Plot the detrended gravity fit and its transfer uncertainty.
 
@@ -1154,8 +1153,6 @@ class FloatingGravityFitResults(PolynomialVerticalGravityFitResults):
             can be supplied as displayed in the report.
         label_sets : bool, optional
             Show a legend with the IDs of the measurement sets.
-        style : str, optional
-            Plot layout: standard, publication or monochrome.
 
         Returns
         -------
@@ -1180,8 +1177,6 @@ class FloatingGravityFitResults(PolynomialVerticalGravityFitResults):
         """
         import matplotlib.pyplot as plt
 
-        if style not in {"standard", "publication", "monochrome"}:
-            raise ValueError(f"Unknown plot style {style!r}")
         observations = self.observations
         sets = observations.groupby("set_id")
         selected = highlight_set if isinstance(highlight_set, list) else [highlight_set]
@@ -1230,8 +1225,8 @@ class FloatingGravityFitResults(PolynomialVerticalGravityFitResults):
         fitted_gravity = display_gravity(heights)
 
         fig, ax = plt.subplots(figsize=(6, 7))
-        ax.set_ylabel("Height ($m$)", fontsize=12)
-        ax.set_xlabel(r"Detrended gravity ($\mu$Gal)", fontsize=12)
+        ax.set_ylabel("Height (m)", fontsize=12)
+        ax.set_xlabel("Detrended gravity (µGal)", fontsize=12)
         if xlim is not None:
             ax.set_xlim(*xlim)
         if ylim is not None:
@@ -1257,21 +1252,18 @@ class FloatingGravityFitResults(PolynomialVerticalGravityFitResults):
                 linewidth=1.8 if highlighted else 1.0,
                 zorder=4 if highlighted else 2,
             )
-            if label_sets or style != "standard":
+            if label_sets:
                 set_lines.append((str(set_id), line))
 
         observed = (observed_min <= heights) & (heights <= observed_max)
-        curve = extrapolation = reference = None
         if observed.any():
-            (curve,) = ax.plot(
-                fitted_gravity[observed], heights[observed], "b-", linewidth=2.0
-            )
+            ax.plot(fitted_gravity[observed], heights[observed], "b-", linewidth=2.0)
         if not observed.all():
             # Include the observed boundary in each extrapolated segment.
             extrapolated = ((height_min < observed_min) & (heights <= observed_min)) | (
                 (height_max > observed_max) & (heights >= observed_max)
             )
-            (extrapolation,) = ax.plot(
+            ax.plot(
                 np.where(extrapolated, fitted_gravity, np.nan),
                 heights,
                 "--",
@@ -1280,7 +1272,7 @@ class FloatingGravityFitResults(PolynomialVerticalGravityFitResults):
                 label="Extrapolated fit",
             )
         uncertainty_label = f"Standard uncertainty relative to {h_ref:.3f} m"
-        band = ax.fill_betweenx(
+        ax.fill_betweenx(
             heights,
             fitted_gravity - sigma,
             fitted_gravity + sigma,
@@ -1289,41 +1281,32 @@ class FloatingGravityFitResults(PolynomialVerticalGravityFitResults):
             label=uncertainty_label,
         )
         if reference_visible:
-            reference = ax.axhline(
-                h_ref, color="0.5", linestyle=":", linewidth=1, zorder=1
-            )
+            ax.axhline(h_ref, color="0.5", linestyle=":", linewidth=1, zorder=1)
 
         subtitle = (
-            rf"Degree {model.degree} · ${gradient:.1f}\,\mu$Gal/m subtracted"
-            rf" · Ref. height {h_ref:.3f} m"
+            f"Degree {model.degree} · {gradient:.1f} µGal/m subtracted"
+            f" · Ref. height {h_ref:.3f} m"
         )
         title = station
         if highlighted_ids:
             label = "Set" if len(highlighted_ids) == 1 else "Sets"
             selection = f"{label} {', '.join(highlighted_ids)}"
             title = f"{station} · {selection}" if station else selection
-        if style != "standard":
-            from gmeterpy.plotting.vgg import style_fit
-
-            style_fit(
-                ax,
-                style=style,
-                set_lines=set_lines,
-                highlighted_ids=highlighted_ids,
-                label_sets=label_sets,
-                band=band,
-                curve=curve,
-                extrapolation=extrapolation,
-                reference=reference,
-                h_ref=h_ref,
-                observed_range=(observed_min, observed_max),
-                title=title,
-                degree=model.degree,
-                gradient=gradient,
-            )
-            return fig
         if title:
-            fig.suptitle(title, fontsize=14, y=0.95)
+            from textwrap import fill
+
+            wrapped = fill(title, width=32)
+            # Add space above the axes without shrinking the historical plot.
+            original_height = fig.get_figheight()
+            height = original_height + 0.30 * wrapped.count("\n")
+            scale = original_height / height
+            if scale < 1:
+                fig.set_figheight(height)
+                fig.subplots_adjust(
+                    bottom=fig.subplotpars.bottom * scale,
+                    top=fig.subplotpars.top * scale,
+                )
+            fig.suptitle(wrapped, fontsize=14, y=1 - 0.05 * scale, parse_math=False)
         ax.set_title(subtitle, fontsize=11)
         if set_lines:
             labels, handles = zip(*set_lines, strict=True)

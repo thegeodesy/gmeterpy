@@ -404,8 +404,13 @@ def test_leave_one_set_out_uses_primary_fit_after_quality_control(tmp_path):
         ("--loso-transfer", "0.270", "1.200"),
         ("--exclude-reason", "1", "Reason"),
         ("--review-note", "Review note"),
-        ("-i", "old-input.csv"),
-        ("--input", "old-input.csv"),
+        ("--config", "settings.toml"),
+        ("--show-config",),
+        ("--save-config", "settings.toml"),
+        ("--quality",),
+        ("--report-layout", "readable"),
+        ("--style", "publication"),
+        ("--style", "monochrome"),
         ("--no-plot",),
     ],
 )
@@ -1055,88 +1060,6 @@ def test_report_detail(tmp_path, level):
         assert "Reference gradient:" in report and "a1: -441.191" in report
 
 
-def test_config_precedence_and_portable_replay(tmp_path, monkeypatch, capsys):
-    config = tmp_path / "settings.toml"
-    config.write_text("""degree = 1
-height_unit = "m"
-gravity_unit = "uGal"
-reference_height = 0.5
-format = "pdf"
-report = "brief"
-show_legend = true
-auto_limits = true
-leave_one_set_out = true
-compare = [1, 2]
-sets = true
-columns = [1, 4, 5, 6]
-""")
-    monkeypatch.chdir(MAKINEN.parent)
-    main([MAKINEN.name, "--json", "-s", "--config", str(config)])
-    payload = json.loads(capsys.readouterr().out)
-    assert payload["degree"] == 1 and payload["set_summary"]
-    assert len(payload["comparison"]) == 2
-    assert payload["leave_one_set_out"]
-    assert payload["reference_gradient"]["height_m"] == 0.5
-    replay = payload["provenance"]["command"]
-    assert "--config" not in replay and "--format=pdf" in replay
-    assert "--show-legend" in replay and "--report=brief" in replay
-    main(shlex.split(replay)[1:])
-    assert json.loads(capsys.readouterr().out) == payload
-    main(
-        [
-            MAKINEN.name,
-            "-d",
-            "2",
-            "--ref",
-            "0.71",
-            "--no-sets",
-            "--no-legend",
-            "--no-loso",
-            "--no-compare",
-            "--fixed-limits",
-            "--no-full-fit",
-            "--format",
-            "png",
-            "--json",
-            "-o",
-            str(tmp_path),
-            "--config",
-            str(config),
-        ]
-    )
-    payload = json.loads(capsys.readouterr().out)
-    assert payload["degree"] == 2 and not payload["set_summary"]
-    assert not payload["comparison"] and not payload["leave_one_set_out"]
-    assert payload["reference_gradient"]["height_m"] == 0.71
-    assert (tmp_path / "makinen2010_table1_vgg_fit.png").exists()
-    report = (tmp_path / "makinen2010_table1_vgg_fit.txt").read_text()
-    assert "Data:\n" in report and "Full fit:" not in report
-
-
-@pytest.mark.parametrize(
-    "content",
-    [
-        "degree = true",
-        "degree = 0",
-        "overwrite = true",
-        'format = "jpg"',
-        "unknown = 2",
-        "xlim = [3,1]",
-        'report = "bad"',
-        "columns = [1,2]",
-        "broken = [",
-    ],
-)
-def test_invalid_config(tmp_path, capsys, content):
-    config = tmp_path / "bad.toml"
-    config.write_text(content)
-    with pytest.raises(SystemExit) as error:
-        main([str(MAKINEN), "-o", str(tmp_path), "--config", str(config)])
-    assert error.value.code == 2
-    assert "bad.toml" in capsys.readouterr().err
-    assert list(tmp_path.iterdir()) == [config]
-
-
 def test_two_help_levels(capsys):
     pages = []
     for flag in ("--help", "--help-all"):
@@ -1146,54 +1069,16 @@ def test_two_help_levels(capsys):
         pages.append(capsys.readouterr().out)
     compact, extended = pages
     assert len(compact) < len(extended)
-    for flag in ("--help-all", "--show-config", "--check", "--transfer", "--loso"):
+    for flag in ("--help-all", "--check", "--transfer", "--loso"):
         assert flag in compact and flag in extended
     for flag in (
         "--no-full-fit",
         "--reference-height",
         "--gravity-unit",
         "--highlight-set",
-        "--fixed-limits",
     ):
         assert flag in extended
     assert "--no-full-fit" not in compact
-
-
-def test_show_config_origins_without_fit(tmp_path, capsys):
-    source = tmp_path / "header.csv"
-    source.write_text(MAKINEN.read_text().splitlines()[0] + "\n")
-    config = tmp_path / "station.toml"
-    config.write_text(
-        "degree=1\nreference_height=0.5\nshow_legend=true\ncompare=[1,2]\n"
-    )
-    out = tmp_path / "unused"
-    main(
-        [
-            str(source),
-            "--show-config",
-            "--json",
-            "-o",
-            str(out),
-            "-d",
-            "2",
-            "--no-legend",
-            "--no-compare",
-            "--config",
-            str(config),
-        ]
-    )
-    settings = json.loads(capsys.readouterr().out)
-    assert not out.exists()
-    assert settings["degree"] == {"value": 2, "source": "command line"}
-    assert settings["reference_height"] == {"value": 0.5, "source": "station.toml"}
-    assert settings["height_unit"] == {"value": "m", "source": "CSV header"}
-    assert settings["show_legend"] == {"value": False, "source": "command line"}
-    assert settings["compare"] == {"value": None, "source": "command line"}
-    assert settings["format"] == {"value": "png", "source": "default"}
-    main([str(SOCHI_TIES), "--show-config", "--ref", "0.71"])
-    table = capsys.readouterr().out
-    assert re.search(r"height_unit\s+default\s+mm", table)
-    assert re.search(r"reference_height\s+command line\s+0.71", table)
 
 
 def test_inspection_counts_redundancy_by_campaign(tmp_path, capsys):
@@ -1295,90 +1180,7 @@ def test_terminal_width_and_fallback(monkeypatch, encoding, color):
     text.encode(encoding)
 
 
-def test_quality_reuses_diagnostics_and_preserves_fit(capsys):
-    base = [
-        str(MAKINEN),
-        "-s",
-        "--json",
-        "--ref",
-        "2",
-        "--gradient",
-        "0.71",
-        "--transfer",
-        "0.71",
-        "0",
-    ]
-    main(base)
-    original = json.loads(capsys.readouterr().out)
-    assert "quality" not in original
-    main([*base, "--quality"])
-    payload = json.loads(capsys.readouterr().out)
-    assert payload["coefficients"] == original["coefficients"]
-    assert payload["covariance"] == original["covariance"]
-    assert payload["excluded_sets"] == []
-    statuses = {row["check"]: row["status"] for row in payload["quality"]}
-    assert statuses == {
-        "identifiability": "pass",
-        "residual_df": "pass",
-        "reference_height": "review",
-        "predictions": "review",
-        "leave_one_set_out": "not_run",
-    }
-    main([str(MAKINEN), "-s", "--quality", "--loso"])
-    terminal = capsys.readouterr().err
-    assert "Quality assessment" in terminal
-    assert terminal.count("No transfer ratios exceed 1.") == 1
-
-
-def test_quality_incomplete_and_minimum_df(tmp_path, capsys):
-    source = tmp_path / "one.csv"
-    source.write_text("set_id,h1,h2,delta_g\nA,0,500,-150\nA,0,1000,-296\n")
-    main([str(source), "-s", "--quality", "--loso", "-d", "1", "--json"])
-    checks = json.loads(capsys.readouterr().out)["quality"]
-    assert any(
-        row["status"] == "incomplete" and "A" in row["message"] for row in checks
-    )
-    assert any(
-        row["check"] == "residual_df" and row["status"] == "review" for row in checks
-    )
-    assert not any("No transfer ratios" in row["message"] for row in checks)
-
-
-@pytest.mark.parametrize("detail", ["brief", "standard", "full"])
-def test_readable_report_preserves_detail_and_quality(tmp_path, capsys, detail):
-    main(
-        [
-            str(MAKINEN),
-            "-o",
-            str(tmp_path),
-            "--quality",
-            "--loso",
-            "--report",
-            detail,
-            "--report-layout",
-            "readable",
-            "--json",
-            "--transfer",
-            "0.71",
-            "0",
-        ]
-    )
-    payload = json.loads(capsys.readouterr().out)
-    report = (tmp_path / "makinen2010_table1_vgg_fit.txt").read_text()
-    assert "1. FIT SUMMARY" in report and "2. GRAVITY MODEL" in report
-    assert "g(h) = a1 h + a2 h^2" in report
-    assert "REQUESTED RESULTS" in report and "QUALITY ASSESSMENT" in report
-    assert "SHA-256:" in report and "--report-layout=readable" in report
-    for row in payload["quality"]:
-        assert row["message"] in report
-    assert ("FULL FIT" in report) == (detail == "full")
-    assert ("INPUT OBSERVATIONS" in report) == (detail != "brief")
-    if detail != "brief":
-        assert f"a = {payload['coefficients']}" in report
-
-
-@pytest.mark.parametrize("style", ["publication", "monochrome"])
-def test_print_styles(tmp_path, monkeypatch, style):
+def test_historical_plot_export(tmp_path, monkeypatch):
     figures = []
     original = FloatingGravityFitResults.plot
 
@@ -1393,8 +1195,8 @@ def test_print_styles(tmp_path, monkeypatch, style):
             str(MAKINEN),
             "-o",
             str(tmp_path),
-            "--style",
-            style,
+            "--station",
+            "Aboa $A$ long station name with several additional identifiers",
             "--symmetric-x",
             "--legend",
             "--highlight",
@@ -1405,45 +1207,61 @@ def test_print_styles(tmp_path, monkeypatch, style):
     ax = fig.axes[0]
     assert ax.get_xlim()[0] == -ax.get_xlim()[1]
     assert ax.get_ylim() == (0, 1.4)
-    assert len(ax.patches) == 2
-    assert any("Ref. 0.710 m" in t.get_text() for t in ax.texts)
     assert len(ax.get_legend().get_texts()) == 5
-    assert len({line.get_marker() for line in ax.get_legend().get_lines()}) == 5
-    assert any("uncertainty" in t.get_text() for t in fig.legends[0].get_texts())
+    assert [line.get_marker() for line in ax.lines[:5]] == ["*", "s", "^", "p", "o"]
+    assert ax.lines[5].get_color() == "b"
+    assert ax.lines[6].get_linestyle() == "--"
+    assert ax.get_ylabel() == "Height (m)"
+    assert "µGal/m" in ax.get_title()
+    from matplotlib.backends.backend_agg import FigureCanvasAgg
+
+    canvas = FigureCanvasAgg(fig)
+    title = fig.texts[0]
+    assert not title.get_parse_math()
+    for dpi in (100, 300):
+        fig.set_dpi(dpi)
+        canvas.draw()
+        renderer = canvas.get_renderer()
+        bounds = title.get_window_extent(renderer)
+        assert all(fig.bbox.contains(*point) for point in bounds.get_points())
+        assert bounds.y0 > ax.title.get_window_extent(renderer).y1
     assert not plt.fignum_exists(fig.number)
-    pixels = plt.imread(tmp_path / "makinen2010_table1_vgg_fit.png")
-    if style == "monochrome":
-        np.testing.assert_array_equal(pixels[:, :, 0], pixels[:, :, 1])
-        np.testing.assert_array_equal(pixels[:, :, 1], pixels[:, :, 2])
-    else:
-        assert np.any(pixels[:, :, 0] != pixels[:, :, 2])
+    from PIL import Image
+
+    with Image.open(tmp_path / "makinen2010_table1_vgg_fit.png") as image:
+        assert image.width == 1800
+        assert image.height > 2100  # Extra rows for the wrapped station title.
+        assert image.info["dpi"] == pytest.approx((300, 300), abs=0.01)
 
 
-def test_print_config_and_overrides(tmp_path, capsys):
-    config = tmp_path / "print.toml"
-    config.write_text(
-        'style="publication"\nreport_layout="readable"\nquality=true\nsymmetric_x=true\n'
+@pytest.mark.parametrize(
+    ("source_flag", "label"),
+    [
+        ("-i", ["-n", "Sochi"]),
+        ("--input", ["--name", "Sochi"]),
+        ("-i", []),
+    ],
+)
+def test_released_v003_cli(tmp_path, monkeypatch, source_flag, label):
+    monkeypatch.chdir(tmp_path)
+    station = label[-1] if label else ""
+    plot = tmp_path / f"{station}_all.png"
+    report = tmp_path / f"vg_{station}_fit_all.txt"
+    report.write_text("previous run")
+    main([source_flag, str(SOCHI_TIES), *label, "-d", "2"])
+    assert plot.read_bytes().startswith(b"\x89PNG")
+    text = report.read_text()
+    assert (station or "Unspecified") in text
+    # Rounded coefficients in the released vg_Sochi_fit_all.txt.
+    coefficients = json.loads(
+        next(line[4:] for line in text.splitlines() if line.startswith("a = "))
     )
-    args = [str(MAKINEN), "--config", str(config), "--show-config", "--json"]
-    main(args)
-    settings = json.loads(capsys.readouterr().out)
-    assert settings["style"]["value"] == "publication"
-    assert settings["report_layout"]["value"] == "readable"
-    assert settings["xlim"]["value"] == "symmetric automatic"
-    main(
-        [
-            *args,
-            "--style",
-            "standard",
-            "--no-quality",
-            "--xlim",
-            "-1",
-            "3",
-            "--report-layout",
-            "classic",
-        ]
-    )
-    settings = json.loads(capsys.readouterr().out)
-    assert not settings["quality"]["value"]
-    assert settings["xlim"]["value"] == [-1, 3]
-    assert settings["report_layout"]["value"] == "classic"
+    np.testing.assert_allclose(coefficients, [0, -351.53, 11.25], atol=0.005)
+    assert "Quality assessment" not in text
+
+
+def test_reject_mixed_input_syntax(capsys):
+    with pytest.raises(SystemExit) as exc:
+        main([str(SOCHI_TIES), "--input", "another.csv"])
+    assert exc.value.code == 2
+    assert "either FILE or --input" in capsys.readouterr().err

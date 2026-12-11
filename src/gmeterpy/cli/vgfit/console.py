@@ -8,7 +8,7 @@ import textwrap
 import pandas as pd
 
 from .analysis import Review
-from .tables import gradient_line, quality_lines, review_lines
+from .tables import gradient_line, review_lines
 
 
 def print_summary(
@@ -137,18 +137,15 @@ def print_summary(
                     f"  {row.omitted_set_id!s:<{width}}  {shift:>12}  {ratio:>13}"
                 )
         lines.append("  u = primary transfer standard uncertainty.")
-        if not review.quality:
-            ratios = ranked.transfer_ratio.dropna()
-            if len(ratios) < len(ranked):
-                lines.append("  Incomplete check. Some ratios are unavailable.")
-            if (ratios > 1).any():
-                lines.append(
-                    f"  Ratios above 1: {(ratios > 1).sum()} of {len(ratios)} available."
-                )
-            elif len(ratios) == len(ranked):
-                lines.append("  No transfer ratios exceed 1.")
-    if review.quality:
-        lines.extend(["", "Quality assessment", *quality_lines(review)])
+        ratios = ranked.transfer_ratio.dropna()
+        if len(ratios) < len(ranked):
+            lines.append("  Incomplete check. Some ratios are unavailable.")
+        if (ratios > 1).any():
+            lines.append(
+                f"  Ratios above 1: {(ratios > 1).sum()} of {len(ratios)} available."
+            )
+        elif len(ratios) == len(ranked):
+            lines.append("  No transfer ratios exceed 1.")
     if terminal:
         rendered = []
         for index, line in enumerate(lines):

@@ -24,7 +24,6 @@ class Review:
     mean_gradients: list[dict]
     set_summary: list[dict]
     coefficient_uncertainties: list[float]
-    quality: list[dict[str, str]]
 
 
 def evaluate_gradient(
@@ -90,7 +89,6 @@ def build_review(
     inspection,
 ):
     review = Review(
-        quality=[],
         result=result,
         predictions=predictions,
         omissions=omissions,
@@ -107,90 +105,7 @@ def build_review(
         ).tolist(),
     )
 
-    if args.quality:
-        review.quality = assess_quality(review)
     return review
-
-
-def assess_quality(review: Review) -> list[dict[str, str]]:
-    """Report fit invariants and diagnostic coverage without selecting a model."""
-    rows = []
-
-    def add(check, status, message):
-        rows.append({"check": check, "status": status, "message": message})
-
-    # The fitter rejects rank deficiency and non-positive residual df.
-    result = review.result
-    df = int(result.degrees_of_freedom)
-    add(
-        "identifiability",
-        "pass",
-        f"Degree {result.fitted_model.degree} and all retained set offsets are identifiable.",
-    )
-    if df == 1 and not result.weighted:
-        add(
-            "residual_df",
-            "review",
-            "Only one residual degree of freedom estimates the variance.",
-        )
-    else:
-        add("residual_df", "pass", f"Residual degrees of freedom: {df}.")
-    if result.scaled_condition > 1 / np.sqrt(np.finfo(float).eps):
-        add(
-            "conditioning",
-            "review",
-            f"Scaled design condition number {result.scaled_condition:.3g} exceeds the inverse square root of machine precision.",
-        )
-    lower, upper = result.fitted_height_range
-    outside = review.reference_gradient["extrapolated"]
-    location = "outside" if outside else "within"
-    add(
-        "reference_height",
-        "review" if outside else "pass",
-        f"Reference height {review.reference_gradient['height_m']:g} m is {location} the fitted range [{lower:g}, {upper:g}] m.",
-    )
-    gradients = review.gradients + review.mean_gradients
-    count = sum(row["extrapolated"] for row in gradients)
-    total = len(gradients)
-    if review.predictions is not None:
-        count += int(review.predictions.extrapolated.sum())
-        total += len(review.predictions)
-    if total:
-        add(
-            "predictions",
-            "review" if count else "pass",
-            f"Requested predictions requiring extrapolation: {count} of {total}.",
-        )
-    if review.omissions is None:
-        add(
-            "leave_one_set_out",
-            "not_run",
-            "Set influence not checked. Use --loso to evaluate it.",
-        )
-    else:
-        table = review.omissions
-        available = table.transfer_tolerance_exceeded.notna()
-        flagged = table.loc[
-            table.transfer_tolerance_exceeded.fillna(False), "omitted_set_id"
-        ]
-        if not flagged.empty:
-            add(
-                "leave_one_set_out",
-                "review",
-                "Transfer ratio above 1 for sets " + ", ".join(map(str, flagged)) + ".",
-            )
-        elif available.all():
-            add("leave_one_set_out", "pass", "No transfer ratios exceed 1.")
-        if not available.all():
-            missing = table.loc[~available, "omitted_set_id"]
-            add(
-                "influence_coverage",
-                "incomplete",
-                "Transfer ratio unavailable for sets "
-                + ", ".join(map(str, missing))
-                + ".",
-            )
-    return rows
 
 
 def compare_degrees(primary, degrees, fit):

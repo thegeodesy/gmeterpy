@@ -62,8 +62,6 @@ def render_json(review, source, station, outputs):
         payload["reduced_chi_square"] = (
             result.regression.ssr / result.degrees_of_freedom
         )
-    if review.quality:
-        payload["quality"] = review.quality
     if review.inspection is not None:
         payload["inspection"] = review.inspection
     return json.dumps(_clean(payload), allow_nan=False, indent=2)
