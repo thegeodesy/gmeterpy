@@ -491,37 +491,7 @@ def test_model_diagnostics_optimize_both_transfer_endpoints(tmp_path):
     assert "Fitted gradient range 0 to 6.75 uGal/m" in report
 
 
-def test_set_report_uses_unrounded_transfer_shift(quadratic_fit, tmp_path):
-    transfers = pd.DataFrame(
-        {
-            "omitted_set_id": [1, 2],
-            "h1": [0.5, 0.5],
-            "h2": [1.0, 1.0],
-            "full_fit_uncertainty": [1.0, 1.0],
-            "full_fit_extrapolated": [False, False],
-            "refit_extrapolated": [True, False],
-            "transfer_shift": [1.0, -1.000001],
-        }
-    )
-    held_out = pd.DataFrame(
-        {"set_id": [1], "refit_height_min": [0.75], "refit_height_max": [1.5]}
-    )
-    path = tmp_path / "report.txt"
-    write_report(
-        quadratic_fit, path, held_out_ties=held_out, held_out_transfers=transfers
-    )
-
-    report = path.read_text()
-    assert "1 +1.00 -- 2 -1.00 -- *" in " ".join(report.split())
-    assert "Compared before rounding." in report
-    assert (
-        "If omitted: Set 1\n"
-        "  Fitted height range    [0.000, 1.500] -> [0.750, 1.500] m\n"
-        "  Transfer coverage      Extrapolated after omission\n"
-    ) in report
-
-
-def test_report_keeps_review_note_after_a_clean_refit(tmp_path):
+def test_report_after_a_clean_refit(tmp_path):
     results = FloatingGravityFit(degree=1).fit(
         [0] * 5 * u.m,
         [1] * 5 * u.m,
@@ -531,21 +501,13 @@ def test_report_keeps_review_note_after_a_clean_refit(tmp_path):
     )
     path = tmp_path / "report.txt"
 
-    write_report(
-        results, path, review_note="Excluded set 5 after checking field records."
-    )
-
+    write_report(results, path)
     report = path.read_text()
     assert "Final-fit inspection" not in report
     assert "Fitted gradient range -300 uGal/m (constant)" in " ".join(report.split())
     assert "Largest departure from secant 0 uGal" in " ".join(report.split())
     summary = report.split("Fit summary:", 1)[1].split("\n\n", 1)[0]
     assert " ".join(summary.splitlines()[-1].split()) == "Excluded sets 1 (5)"
-    assert (
-        "\n\n"
-        "Review note:\n************\nExcluded set 5 after checking field records."
-        in report
-    )
     assert "Review note" not in summary
 
 

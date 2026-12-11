@@ -4,7 +4,6 @@ import pandas as pd
 import pytest
 
 import gmeterpy.units as u
-from gmeterpy.cli.vgfit.report import write_report
 from gmeterpy.models.vgg.floating import FloatingGravityFit, _peak_transfer_ratio
 from gmeterpy.models.vgg.polynomial import PolynomialVerticalGravity
 
@@ -208,7 +207,7 @@ def test_fit_and_refits_exclude_the_same_sets():
     assert held_out.prediction_error.tolist() == pytest.approx([-10, -20, 10, 20])
 
 
-def test_pairless_leave_one_set_out_reports_transfer_test_unavailable(tmp_path):
+def test_pairless_leave_one_set_out_keeps_predictions():
     fitter = FloatingGravityFit(degree=1)
     ties = (
         [0, 0, 2, 2] * u.m,
@@ -221,12 +220,6 @@ def test_pairless_leave_one_set_out_reports_transfer_test_unavailable(tmp_path):
 
     assert transfers.empty
     assert held_out.prediction_error.tolist() == pytest.approx([-10, -20, 10, 20])
-    path = tmp_path / "report.txt"
-    result = fitter.fit(*ties, set_id=set_id)
-    write_report(result, path, held_out_ties=held_out)
-    report = path.read_text(encoding="utf-8")
-    assert "Transfer test unavailable. Supply two distinct transfer heights." in report
-    assert "Largest omission shift" not in report
 
 
 def test_leave_one_set_out_flags_refit_without_residual_degrees_of_freedom():

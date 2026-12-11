@@ -5,10 +5,8 @@ import shutil
 import sys
 import textwrap
 
-import pandas as pd
-
 from .analysis import Review
-from .tables import gradient_line, review_lines
+from .report import gradient_line, review_lines
 
 
 def print_summary(
@@ -19,7 +17,6 @@ def print_summary(
     check: bool = False,
 ) -> None:
     result = review.result
-    transfers = review.omissions
     observations = result.observations
     sets = observations.set_id.nunique()
     degree = result.fitted_model.degree
@@ -111,41 +108,6 @@ def print_summary(
                 "Connectivity, loop closure and model fit checked.",
             ]
         )
-    if transfers is not None:
-        ranked = transfers.sort_values("transfer_ratio", ascending=False, kind="stable")
-        if not review.set_summary:
-            width = max(11, ranked.omitted_set_id.astype(str).str.len().max())
-            lines.extend(
-                [
-                    "",
-                    "Leave-one-set-out transfers to 0 m",
-                    f"  {'Omitted set':<{width}}  Shift (uGal)  Max |shift|/u",
-                ]
-            )
-            for row in ranked.itertuples():
-                shift = (
-                    f"{row.transfer_shift:+z.2f}"
-                    if pd.notna(row.transfer_shift)
-                    else "--"
-                )
-                ratio = (
-                    f"{row.transfer_ratio:.2f}"
-                    if pd.notna(row.transfer_ratio)
-                    else "--"
-                )
-                lines.append(
-                    f"  {row.omitted_set_id!s:<{width}}  {shift:>12}  {ratio:>13}"
-                )
-        lines.append("  u = primary transfer standard uncertainty.")
-        ratios = ranked.transfer_ratio.dropna()
-        if len(ratios) < len(ranked):
-            lines.append("  Incomplete check. Some ratios are unavailable.")
-        if (ratios > 1).any():
-            lines.append(
-                f"  Ratios above 1: {(ratios > 1).sum()} of {len(ratios)} available."
-            )
-        elif len(ratios) == len(ranked):
-            lines.append("  No transfer ratios exceed 1.")
     if terminal:
         rendered = []
         for index, line in enumerate(lines):

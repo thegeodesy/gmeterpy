@@ -7,7 +7,7 @@ from pathlib import Path
 from typing import ClassVar
 
 FORMATS = ("png", "pdf", "svg")
-REPORTS = ("brief", "standard", "full")
+REPORTS = ("standard", "full")
 
 
 class CompactHelp(argparse.RawDescriptionHelpFormatter):
@@ -19,33 +19,28 @@ class CompactHelp(argparse.RawDescriptionHelpFormatter):
         "file",
         "station",
         "degree",
-        "exclude_set",
+        "exclude",
         "reference_height",
         "output_dir",
-        "output",
         "residuals",
-        "weights",
+        "overwrite",
         "summary_only",
-        "gradient",
         "transfer",
         "compare",
-        "sets",
         "leave_one_set_out",
         "check",
-        "json",
     }
 
     def add_argument(self, action):
-        if action.dest in self.common and not any(
-            flag.startswith("--no-") for flag in action.option_strings
-        ):
+        if action.dest in self.common:
             super().add_argument(action)
 
 
 def build_parser(*, extended: bool = False) -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
+        allow_abbrev=False,
         usage="%(prog)s FILE [OPTIONS]",
-        description="Fit a vertical gravity model from gravity differences.",
+        description="Fit a vertical gravity model from CSV ties (set_id, h1, h2, delta_g).",
         epilog="""Examples:
   %(prog)s ties.csv
   %(prog)s ties.csv --compare --loso -s
@@ -53,7 +48,8 @@ def build_parser(*, extended: bool = False) -> argparse.ArgumentParser:
         if not extended
         else """Examples:
   %(prog)s ties.csv --compare --loso -s
-  %(prog)s ties.csv --report brief
+  %(prog)s -i ties.csv -n Aboa
+  %(prog)s ties.csv --report standard
   %(prog)s ties.csv --gradient 0 0.71 1 --sets --summary-only
   %(prog)s ties.csv --check
   %(prog)s ties.csv --summary-only --transfer 0.710 0
@@ -62,7 +58,7 @@ def build_parser(*, extended: bool = False) -> argparse.ArgumentParser:
   %(prog)s ties.csv -c 1 4 5 6 --height-unit m""",
         formatter_class=partial(
             argparse.RawDescriptionHelpFormatter if extended else CompactHelp,
-            max_help_position=31,
+            max_help_position=34,
         ),
     )
     parser.add_argument(
@@ -81,12 +77,13 @@ def build_parser(*, extended: bool = False) -> argparse.ArgumentParser:
     files.add_argument(
         "file",
         nargs="?",
-        help="Tie CSV (set_id, h1, h2, delta_g). Use '-' for stdin.",
+        help="Tie CSV or '-' for stdin",
         metavar="FILE",
     )
     files.add_argument(
         "-n",
         "--station",
+        "--name",
         help="Station label and stdin filename prefix",
         metavar="STATION",
     )
@@ -95,17 +92,12 @@ def build_parser(*, extended: bool = False) -> argparse.ArgumentParser:
         "--output-dir",
         type=Path,
         default=Path("."),
-        help="Output directory, created if needed (default: .)",
-    )
-    files.add_argument(
-        "--output",
-        metavar="LIST",
-        help="Comma-separated plot, report, json, residuals, terminal",
+        help="Output directory (default: current directory)",
     )
     files.add_argument(
         "--residuals",
         action="store_true",
-        help="Also save a four-panel level residual plot",
+        help="Also save a four-panel residual plot",
     )
     files.add_argument(
         "--overwrite",
@@ -113,9 +105,6 @@ def build_parser(*, extended: bool = False) -> argparse.ArgumentParser:
         help="Replace existing output files",
     )
 
-    files.add_argument(
-        "--name", metavar="NAME", help="Output basename without file extension"
-    )
     modes = files.add_mutually_exclusive_group()
     modes.add_argument(
         "--check",
@@ -158,13 +147,11 @@ def build_parser(*, extended: bool = False) -> argparse.ArgumentParser:
     )
     csv_format.add_argument(
         "--height-unit",
-        "--hu",
         metavar="UNIT",
         help="Override detected height unit (fallback: mm)",
     )
     csv_format.add_argument(
         "--gravity-unit",
-        "--gu",
         metavar="UNIT",
         help="Override detected gravity unit (fallback: uGal)",
     )
@@ -188,18 +175,16 @@ def build_parser(*, extended: bool = False) -> argparse.ArgumentParser:
         "--degree",
         type=int,
         default=2,
-        help="Degree of the polynomial model (default: 2).",
+        help="Polynomial degree (default: 2)",
         metavar="DEGREE",
     )
     fitting.add_argument(
         "-x",
         "--exclude",
-        "--exclude-set",
-        dest="exclude_set",
         action="append",
         default=[],
         metavar="ID",
-        help="Exclude a set by ID or campaign/set. Repeat for multiple sets",
+        help="Exclude ID or campaign/set (repeatable)",
     )
 
     reporting = parser.add_argument_group("Diagnostics and reporting")
@@ -209,7 +194,7 @@ def build_parser(*, extended: bool = False) -> argparse.ArgumentParser:
         nargs=2,
         action="append",
         metavar=("FROM", "TO"),
-        help="Predict gravity change between heights in metres (repeatable)",
+        help="Transfer between heights in m (repeatable)",
     )
     reporting.add_argument(
         "--leave-one-set-out",
@@ -217,21 +202,12 @@ def build_parser(*, extended: bool = False) -> argparse.ArgumentParser:
         action="store_true",
         help="Check transfer shifts to 0 m per omitted set",
     )
-    detail = reporting.add_mutually_exclusive_group()
-    detail.add_argument(
+    reporting.add_argument(
         "--report",
         choices=REPORTS,
         default="full",
         help="Text report detail (default: full)",
     )
-    detail.add_argument(
-        "--no-full-fit",
-        dest="report",
-        action="store_const",
-        const="standard",
-        help="Alias for --report standard",
-    )
-
     reporting.add_argument(
         "--json", action="store_true", help="Write one JSON result to stdout"
     )
@@ -240,7 +216,7 @@ def build_parser(*, extended: bool = False) -> argparse.ArgumentParser:
         type=int,
         nargs="*",
         metavar="N",
-        help="Compare degrees (default: 1 2 3 when requested)",
+        help="Compare degrees (default: 1 2 3)",
     )
     reporting.add_argument(
         "--gradient",
@@ -265,11 +241,6 @@ def build_parser(*, extended: bool = False) -> argparse.ArgumentParser:
     )
     plotting = parser.add_argument_group("Plotting")
     plotting.add_argument(
-        "--symmetric-x",
-        action="store_true",
-        help="Autoscale gravity symmetrically about zero unless --xlim is set",
-    )
-    plotting.add_argument(
         "--format",
         choices=FORMATS,
         default="png",
@@ -277,7 +248,6 @@ def build_parser(*, extended: bool = False) -> argparse.ArgumentParser:
     )
     plotting.add_argument(
         "--auto-limits",
-        "--auto",
         action="store_true",
         help="Scale axes to observations and fit",
     )
@@ -291,28 +261,16 @@ def build_parser(*, extended: bool = False) -> argparse.ArgumentParser:
         )
     plotting.add_argument(
         "--legend",
-        "--show-legend",
-        dest="show_legend",
         action="store_true",
         help="Show set IDs in the plot legend",
     )
     plotting.add_argument(
-        "--highlight",
-        "--highlight-set",
-        dest="highlight_set",
-        action="append",
-        metavar="ID",
-        help="Highlight a set (repeatable)",
-    )
-    plotting.add_argument(
         "-r",
         "--reference-height",
-        "--ref",
-        dest="reference_height",
         type=float,
         default=0.710,
         metavar="METRES",
-        help="Uncertainty band reference (default: 0.710 m)",
+        help="Reference for uncertainty (default: 0.710 m)",
     )
 
     return parser
@@ -326,21 +284,12 @@ def parse_options(
         if args.file is not None:
             parser.error("Use either FILE or --input, not both")
         args.file = args.input
-        if args.name is not None:
-            args.station, args.name = args.name, None
     if args.file is None:
         parser.error("the following arguments are required: FILE")
     if args.compare == []:
         args.compare = [1, 2, 3]
-    if args.output is not None:
-        choices = [name.strip() for name in args.output.split(",")]
-        if set(choices) - {"plot", "report", "json", "residuals", "terminal"}:
-            parser.error("--output accepts plot, report, json, residuals or terminal")
-        args.output = ",".join(dict.fromkeys(choices))
-    if (args.output or args.residuals) and (args.check or args.summary_only):
-        parser.error(
-            "--output and --residuals require a normal fit. Use --output terminal for a file-free fit"
-        )
+    if args.residuals and (args.check or args.summary_only):
+        parser.error("--residuals requires a fit that writes files")
     if args.columns:
         values = [value.strip() for value in args.columns]
         if not all(values):
@@ -397,7 +346,7 @@ def replay_command(args: argparse.Namespace) -> str:
         if isinstance(value, bool):
             if value:
                 tokens.append(flag)
-        elif key in {"exclude_set", "highlight_set", "transfer", "mean_gradient"}:
+        elif key in {"exclude", "transfer", "mean_gradient"}:
             for item in value:
                 if isinstance(item, list):
                     tokens.extend([flag, *map(str, item)])

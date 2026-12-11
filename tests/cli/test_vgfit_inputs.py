@@ -1,4 +1,4 @@
-"""Regression tests for vgfit input formats, comparisons and reusable settings."""
+"""Regression tests for vgfit input formats, comparisons and validation."""
 
 import hashlib
 import json
@@ -85,7 +85,7 @@ def test_localized_csv(tmp_path, capsys, encoding):
         "low",
         "high",
         "change",
-        "--hu",
+        "--height-unit",
         "m",
         "--sets",
     ]
@@ -125,3 +125,26 @@ def test_invalid_csv_options(options, capsys):
         main([str(EXAMPLE), "-s", *options])
     assert exc.value.code == 2
     assert "Traceback" not in capsys.readouterr().err
+
+
+def test_check_and_fit_share_cell_validation(tmp_path, capsys):
+    source = tmp_path / "invalid.csv"
+    source.write_text(
+        "campaign_id,set_id,h1,h2,delta_g\nA,1,abc,500,-150\n, ,0,inf,xyz\n"
+    )
+    for mode in ("--summary-only", "--check"):
+        with pytest.raises(SystemExit) as exc:
+            main([str(source), mode])
+        assert exc.value.code == 2
+        errors = capsys.readouterr().err.splitlines()
+        if mode == "--summary-only":
+            assert len(errors) == 1
+            first = errors[0]
+            assert "'h1'" in first and "data row 1" in first
+        else:
+            assert errors[0] == first
+            assert len(errors) == 5
+            for name in ("h2", "delta_g", "set_id", "campaign_id"):
+                assert any(
+                    f"'{name}'" in line and "data row 2" in line for line in errors
+                )

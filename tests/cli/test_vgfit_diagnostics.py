@@ -61,8 +61,7 @@ def test_level_weighting_against_direct_tie_gls(survey, tmp_path, capsys, correl
             str(survey),
             *options,
             "--json",
-            "--output",
-            "report,json,residuals",
+            "--residuals",
             "-o",
             str(tmp_path),
             "--format",
@@ -77,7 +76,7 @@ def test_level_weighting_against_direct_tie_gls(survey, tmp_path, capsys, correl
         ]
     )
     fit = json.loads(capsys.readouterr().out)
-    assert fit == json.loads((tmp_path / "survey_vgg_fit.json").read_text())
+    assert not (tmp_path / "survey_vgg_fit.json").exists()
     beta, cov, chi2 = _reference(blocks)
     np.testing.assert_allclose(fit["coefficients"][1:], beta, rtol=1e-10)
     np.testing.assert_allclose(np.asarray(fit["covariance"])[1:, 1:], cov, rtol=1e-10)
@@ -90,7 +89,7 @@ def test_level_weighting_against_direct_tie_gls(survey, tmp_path, capsys, correl
     assert len(fit["leave_one_set_out"]) == 3
     assert "Reduced chi-square" in (tmp_path / "survey_vgg_fit.txt").read_text()
     assert (tmp_path / "survey_vgg_fit_residuals.svg").is_file()
-    assert not (tmp_path / "survey_vgg_fit.svg").exists()
+    assert (tmp_path / "survey_vgg_fit.svg").exists()
     assert len(fit["outputs"]) == 3
 
 
@@ -168,19 +167,10 @@ def test_large_datum_and_physical_offset_covariance():
     )
 
 
-def test_terminal_and_selected_paths(tmp_path, capsys):
-    main([str(EXAMPLE), "--output", "terminal", "-o", str(tmp_path)])
-    captured = capsys.readouterr()
-    assert "Residual SD" in captured.err and not captured.out
+def test_summary_json_is_file_free(tmp_path, capsys):
+    main([str(EXAMPLE), "-s", "--json", "-o", str(tmp_path)])
+    assert json.loads(capsys.readouterr().out)["outputs"] == []
     assert not list(tmp_path.iterdir())
-    main([str(EXAMPLE), "--output", "report", "-o", str(tmp_path)])
-    assert len(capsys.readouterr().out.splitlines()) == 1
-    main([str(EXAMPLE), "--output", "json", "-o", str(tmp_path)])
-    paths = {p.suffix for p in tmp_path.iterdir()}
-    assert paths == {".json", ".txt"}
-    with pytest.raises(SystemExit):
-        main([str(EXAMPLE), "--output", "plot,json", "-o", str(tmp_path)])
-    assert not list(tmp_path.glob("*.png"))
 
 
 def test_residual_figure_and_no_leaks(tmp_path, monkeypatch):

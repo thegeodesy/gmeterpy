@@ -1,16 +1,19 @@
-"""Column mapping and validation for vgfit tie tables."""
+"""Read, validate and inspect tie tables and level uncertainties."""
 
 import csv
 import hashlib
+import json
 import sys
 from collections.abc import Mapping
 from io import StringIO
 from itertools import chain
-from typing import cast
 
 import numpy as np
 import pandas as pd
 from numpy.typing import NDArray
+
+import gmeterpy.units as u
+from gmeterpy.models.vgg import PreparedTies
 
 LEGACY_COLUMNS = {
     "set_id": "runn",
@@ -31,19 +34,44 @@ def resolve_columns(
     }
 
 
-def numeric_column(data: pd.DataFrame, header: str) -> NDArray[np.float64]:
-    """Read finite numbers and identify the first invalid cell by source row."""
-    column = cast(pd.Series, data[header])
-    values = np.asarray(pd.to_numeric(column, errors="coerce"), dtype=float)
-    invalid = np.flatnonzero(~np.isfinite(values))
-    if invalid.size:
-        row = int(invalid[0])
-        value = column.iloc[row]
-        found = "a missing value" if pd.isna(value) else repr(value)
-        raise ValueError(
-            f"Column {header!r} requires a finite number in data row {row + 1}. Found {found}."
-        )
-    return values
+def validate_cells(
+    data, columns, *, collect_errors=False
+) -> dict[str, NDArray[np.float64]]:
+    """Convert measurements once, reporting either the first or all invalid cells."""
+    errors = []
+    numbers = {}
+
+    def invalid(message):
+        if not collect_errors:
+            raise ValueError(message)
+        errors.append(message)
+
+    for key in ("h1", "h2", "delta_g"):
+        header = columns[key]
+        column = data[header]
+        values = np.asarray(pd.to_numeric(column, errors="coerce"), dtype=float)
+        for row in np.flatnonzero(~np.isfinite(values)):
+            value = column.iloc[row]
+            found = "a missing value" if pd.isna(value) else repr(value)
+            invalid(
+                f"Column {header!r} requires a finite number in data row {row + 1}. Found {found}."
+            )
+        numbers[key] = values
+    for header, label in [
+        (columns["set_id"], "set ID"),
+        ("campaign_id", "campaign_id"),
+    ]:
+        if header in data:
+            values = data[header]
+            for row in np.flatnonzero(
+                values.isna() | values.astype(str).str.strip().eq("")
+            ):
+                invalid(
+                    f"Column {header!r} is missing a {label} in data row {row + 1}."
+                )
+    if errors:
+        raise ValueError("\n".join(errors))
+    return numbers
 
 
 def detect_columns(data: pd.DataFrame) -> dict[str, str]:
@@ -193,3 +221,111 @@ def read_input(path, args):
             "More CSV fields than headers. Check --delimiter and --decimal."
         )
     return data, hashlib.sha256(raw).hexdigest()
+
+
+def inspect_ties(prepared: PreparedTies, degree: int):
+    ties = prepared.ties
+    duplicates, reversed_rows = [], []
+    independent = prepared.independent_differences
+    for _, group in ties.groupby("set_id", sort=False):
+        seen = set()
+        for row in group.itertuples():
+            pair = (row.h1, row.h2)
+            if pair in seen:
+                duplicates.append(row.Index + 1)
+            elif pair[::-1] in seen:
+                reversed_rows.append(row.Index + 1)
+            seen.add(pair)
+    if independent <= degree:
+        raise ValueError(
+            f"Degree {degree} needs more than {degree} independent differences for residual uncertainty. Found {independent}. Use a lower degree or supply more independent measurements."
+        )
+    return {
+        "input_rows": prepared.input_rows,
+        "retained_rows": len(ties),
+        "distinct_heights": len(set(ties.h1) | set(ties.h2)),
+        "independent_differences": independent,
+        "redundant_ties": len(ties) - independent,
+        "duplicate_rows": duplicates,
+        "reversed_rows": reversed_rows,
+    }
+
+
+def _endpoint_variances(prepared, data, columns, unit):
+    errors = {}
+    for endpoint, header in zip(("h1", "h2"), columns, strict=True):
+        if header not in data:
+            raise ValueError(f"Missing level uncertainty column {header!r}")
+        ties = prepared.ties
+        values = pd.to_numeric(data.loc[ties.index, header], errors="coerce")
+        for index, key, height, sigma in zip(
+            ties.index, ties.set_id, ties[endpoint], values, strict=True
+        ):
+            if not np.isfinite(sigma) or sigma <= 0:
+                raise ValueError(
+                    f"Column {header!r} requires a positive level uncertainty in data row {index + 1}"
+                )
+            old = errors.setdefault((key, height), sigma)
+            if old != sigma:
+                raise ValueError(
+                    f"Conflicting uncertainties for set {key} at {height:g} m in data row {index + 1}"
+                )
+    sd = np.array(
+        [errors[(row.set_id, row.h)] for row in prepared.observations.itertuples()]
+    )
+    return (sd * unit) ** 2
+
+
+def _blocks(prepared, raw):
+    document = json.loads(raw)
+    if not isinstance(document, dict):
+        raise ValueError("Expected a JSON object keyed by set ID")
+    levels = prepared.observations
+    keys = set(map(str, levels.set_id)) | set(map(str, prepared.excluded_set_ids))
+    if unknown := document.keys() - keys:
+        raise ValueError(f"Unknown covariance sets: {', '.join(sorted(unknown))}")
+    covariance = np.zeros((len(levels), len(levels)))
+    for key, group in levels.groupby("set_id", sort=False):
+        block = document.get(str(key))
+        if not isinstance(block, dict) or set(block) != {
+            "heights_m",
+            "covariance_ugal2",
+        }:
+            raise ValueError(f"Set {key} requires heights_m and covariance_ugal2")
+        try:
+            heights = np.asarray(block["heights_m"], dtype=float)
+            matrix = np.asarray(block["covariance_ugal2"], dtype=float)
+        except (TypeError, ValueError) as error:
+            raise ValueError(f"Invalid covariance block for set {key}") from error
+        n = len(group)
+        if heights.shape != (n,) or matrix.shape != (n, n):
+            raise ValueError(
+                f"Expected {n} heights and a {n} by {n} covariance for set {key}"
+            )
+        matches = np.isclose(
+            group.h.to_numpy()[:, None], heights[None, :], rtol=1e-13, atol=0
+        )
+        if not (np.all(matches.sum(axis=0) == 1) and np.all(matches.sum(axis=1) == 1)):
+            raise ValueError(
+                f"Covariance heights must match each level once in set {key}"
+            )
+        order = matches.argmax(axis=1)
+        covariance[np.ix_(group.index, group.index)] = matrix[np.ix_(order, order)]
+    return covariance * u.uGal**2
+
+
+def apply_weights(prepared, args, data, unit):
+    if args.weights:
+        covariance = _endpoint_variances(prepared, data, args.weights, unit)
+        metadata = {"type": "independent_levels", "columns": args.weights}
+    elif args.level_covariance:
+        raw = args.level_covariance.read_bytes()
+        covariance = _blocks(prepared, raw)
+        metadata = {
+            "type": "level_covariance",
+            "file": args.level_covariance.name,
+            "sha256": hashlib.sha256(raw).hexdigest(),
+        }
+    else:
+        return prepared, None
+    return prepared.with_covariance(covariance), metadata

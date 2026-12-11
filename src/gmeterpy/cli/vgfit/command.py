@@ -14,12 +14,16 @@ from gmeterpy.models.vgg.floating import FloatingGravityFit
 from .analysis import build_review, compare_degrees
 from .arguments import build_parser, parse_options, replay_command
 from .console import print_summary
-from .input import column_mapping, numeric_column, read_input, source_units
-from .inspection import check_cells, inspect_ties
-from .output import write_outputs
+from .input import (
+    apply_weights,
+    column_mapping,
+    inspect_ties,
+    read_input,
+    source_units,
+    validate_cells,
+)
+from .output import render_json, write_outputs
 from .report import write_report
-from .results import render_json
-from .weights import apply_weights
 
 
 def main(argv=None):
@@ -57,43 +61,28 @@ def main(argv=None):
         not (isfinite(a) and isfinite(b)) or a == b for a, b in args.transfer
     ):
         fail("--transfer requires two distinct finite heights in metres")
-    if args.name is not None and (
-        not args.name.strip()
-        or args.name in {".", ".."}
-        or Path(args.name).name != args.name
-    ):
-        fail("--name must be a basename. Use -o for the output directory.")
-    selected = (
-        set(args.output.split(",")) if args.output else {"plot", "report", "terminal"}
-    )
-    if args.residuals:
-        selected.add("residuals")
-    if args.check or args.summary_only:
-        selected = {"terminal"}
     input_file = args.file
     station = args.station or ""
     input_path = None if input_file == "-" else Path(input_file)
-    source_stem = station if input_path is None else input_path.stem
-    output_stem = f"{source_stem}_vgg_fit" if source_stem else "vgg_fit"
-    output_stem = args.name or output_stem
-    names = {
-        "plot": f"{output_stem}.{args.format}",
-        "report": f"{output_stem}.txt",
-        "residuals": f"{output_stem}_residuals.{args.format}",
-        "json": f"{output_stem}.json",
-    }
-    if args.input is not None:
-        # v0.0.3 used the station for both filenames, including an empty label.
-        if "/" in station or "\\" in station:
-            fail("Station names used in filenames cannot contain path separators")
-        names.update(
-            plot=f"{station}_all.{args.format}", report=f"vg_{station}_fit_all.txt"
-        )
-        if args.output is None and not args.residuals and args.format == "png":
-            args.overwrite = True
-    paths = {
-        kind: args.output_dir / name for kind, name in names.items() if kind in selected
-    }
+    if (args.input is not None or input_path is None) and (
+        "/" in station or "\\" in station
+    ):
+        fail("Station names used in filenames cannot contain path separators")
+    stem = station if input_path is None else input_path.stem
+    stem = f"{stem}_vgg_fit" if stem else "vgg_fit"
+    paths = {}
+    if not (args.check or args.summary_only):
+        if args.input is not None:
+            # v0.0.3 replaces the two station files on repeat runs.
+            paths["plot"] = args.output_dir / f"{station}_all.{args.format}"
+            paths["report"] = args.output_dir / f"vg_{station}_fit_all.txt"
+            if not args.residuals and args.format == "png":
+                args.overwrite = True
+        else:
+            paths["plot"] = args.output_dir / f"{stem}.{args.format}"
+            paths["report"] = args.output_dir / f"{stem}.txt"
+        if args.residuals:
+            paths["residuals"] = args.output_dir / f"{stem}_residuals.{args.format}"
     output_paths = list(paths.values())
     if args.level_covariance and any(
         path.resolve() == args.level_covariance.resolve() for path in output_paths
@@ -112,7 +101,7 @@ def main(argv=None):
     for path in existing:
         if path.is_dir():
             fail(f"Output path is a directory: {path}")
-    held_out_ties = held_out_transfers = None
+    held_out_transfers = None
     try:
         data, digest = read_input(input_path, args)
         fitter = FloatingGravityFit(degree=args.degree)
@@ -126,22 +115,14 @@ def main(argv=None):
             raise ValueError("--height-unit must be a length unit")
         if not gravity_unit.is_equivalent(u.uGal):
             raise ValueError("--gravity-unit must be an acceleration unit")
-        if args.weights and any(name not in data.columns for name in args.weights):
-            raise ValueError("Both --weights columns must be present in the CSV")
-        if args.check:
-            check_cells(data, columns)
-        h1 = numeric_column(data, columns["h1"]) * height_unit
-        h2 = numeric_column(data, columns["h2"]) * height_unit
-        delta_g = numeric_column(data, columns["delta_g"]) * gravity_unit
+        values = validate_cells(data, columns, collect_errors=args.check)
+        h1 = values["h1"] * height_unit
+        h2 = values["h2"] * height_unit
+        delta_g = values["delta_g"] * gravity_unit
         set_id = data[columns["set_id"]]
-        missing = set_id.isna().to_numpy().nonzero()[0]
-        if missing.size:
-            raise ValueError(
-                f"Column {columns['set_id']!r} is missing a set ID in data row {missing[0] + 1}."
-            )
         campaign_id = data.get("campaign_id")
         ids_by_label = {str(identifier): identifier for identifier in set_id.unique()}
-        exclusions = [ids_by_label.get(label, label) for label in args.exclude_set]
+        exclusions = [ids_by_label.get(label, label) for label in args.exclude]
 
         prepared = fitter.prepare_ties(
             h1,
@@ -159,9 +140,7 @@ def main(argv=None):
             return FloatingGravityFit(degree=degree).fit_prepared(prepared)
 
         if args.leave_one_set_out:
-            result, held_out_transfers, held_out_ties = fitter.fit_with_omissions(
-                prepared
-            )
+            result, held_out_transfers, _ = fitter.fit_with_omissions(prepared)
         else:
             result = fitter.fit_prepared(prepared)
         comparison = (
@@ -192,18 +171,12 @@ def main(argv=None):
             args,
             provenance,
             omissions=held_out_transfers,
-            omitted_ties=held_out_ties,
             predictions=predictions,
             comparison=comparison,
             inspection=inspection,
         )
     except (ValueError, OSError, LookupError, csv.Error) as error:
         fail(str(error))
-    document = (
-        render_json(review, input_file, station, output_paths)
-        if args.json or "json" in paths
-        else None
-    )
     if paths:
         report = partial(
             write_report,
@@ -213,13 +186,10 @@ def main(argv=None):
             columns=columns,
             height_unit=height_unit,
             gravity_unit=gravity_unit,
-            held_out_ties=review.omitted_ties,
-            held_out_transfers=review.omissions,
             include_full_fit=args.report == "full",
-            brief=args.report == "brief",
             review=review,
         )
-        write_outputs(args, result, paths, report, document, fail)
+        write_outputs(args, result, paths, report, fail)
     if args.quiet:
         return
     if args.verbose or args.check:
@@ -236,14 +206,13 @@ def main(argv=None):
             file=sys.stderr,
         )
     if args.json:
-        print(document)
+        print(render_json(review, input_file, station, output_paths))
         return
-    if "terminal" in selected:
-        print_summary(
-            review,
-            station or (input_path.name if input_path else "stdin"),
-            verbose=args.verbose,
-            check=args.check,
-        )
+    print_summary(
+        review,
+        station or (input_path.name if input_path else "stdin"),
+        verbose=args.verbose,
+        check=args.check,
+    )
     for kind, path in paths.items():
         print(f"Wrote {kind} to {path}")

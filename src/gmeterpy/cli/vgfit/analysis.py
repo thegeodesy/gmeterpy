@@ -15,7 +15,6 @@ class Review:
     result: FloatingGravityFitResults
     predictions: pd.DataFrame | None
     omissions: pd.DataFrame | None
-    omitted_ties: pd.DataFrame | None
     comparison: list[dict]
     inspection: dict | None
     provenance: dict
@@ -83,16 +82,14 @@ def build_review(
     provenance,
     *,
     omissions,
-    omitted_ties,
     comparison,
     predictions,
     inspection,
 ):
-    review = Review(
+    return Review(
         result=result,
         predictions=predictions,
         omissions=omissions,
-        omitted_ties=omitted_ties,
         comparison=comparison,
         inspection=inspection,
         provenance=provenance,
@@ -104,8 +101,6 @@ def build_review(
             np.diag(result.fitted_model.covariance)
         ).tolist(),
     )
-
-    return review
 
 
 def compare_degrees(primary, degrees, fit):
