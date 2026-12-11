@@ -134,7 +134,7 @@ different heights. It uses the same field names as the Python fitter.
 reference and target heights, and ``delta_g`` is gravity at ``h2`` minus
 gravity at ``h1``. Legacy CSV headers ``runn``, ``level_1``, and ``level_2``
 are accepted for fields where the Python name is absent. Use ``--columns``
-to specify other headers or override these defaults.
+to select columns by number instead.
 
 Choose ``set_id`` according to how the ties were reduced. Ties derived from
 one set of adjusted gravity levels share an ID. For example, if levels
@@ -414,7 +414,7 @@ values. Pass a column mapping and the source height unit to ``vgfit``.
 .. code-block:: console
 
    vgfit output/makinen2010_ties.csv -n Makinen2010 -d 2 -o output \
-     --columns set_id=set h1=lower_height_m h2=upper_height_m delta_g=gravity_difference_ugal \
+     -c 1 4 5 6 \
      --height-unit m --gravity-unit uGal
 
 This writes ``output/makinen2010_ties_vgg_fit.png`` and
@@ -444,8 +444,11 @@ identifies the set and lists those heights in metres.
 
 .. rubric:: CSV format
 
-* ``--columns FIELD=COLUMN ...`` maps ``set_id``, ``h1``, ``h2``, and
-  ``delta_g`` to source headers. Unspecified fields use the default lookup.
+* ``-c SET H1 H2 DG`` (or ``--columns SET H1 H2 DG``) selects four distinct
+  CSV columns by number, counting from 1. For example, ``-c 1 4 5 6`` reads
+  the set ID from column 1, reference and target heights from columns 4
+  and 5, and gravity difference from column 6. Omit this option to detect
+  standard or legacy headers automatically.
 * ``--height-unit UNIT`` sets the input unit for both heights. Defaults to
   ``mm``.
 * ``--gravity-unit UNIT`` sets the input unit for gravity differences.
@@ -486,7 +489,7 @@ To use a different uncertainty reference height, use ``--h-ref``.
 .. code-block:: console
 
    vgfit output/makinen2010_ties.csv -n Makinen2010 -o output \
-     --columns set_id=set h1=lower_height_m h2=upper_height_m delta_g=gravity_difference_ugal \
+     -c 1 4 5 6 \
      --height-unit m --h-ref 0.8
 
 After reviewing the initial report, rerun with the IDs you decide to exclude.
@@ -496,7 +499,7 @@ Use a separate output directory to keep both reports for comparison.
 
    mkdir -p reviewed
    vgfit output/makinen2010_ties.csv -n Makinen2010 -o reviewed \
-     --columns set_id=set h1=lower_height_m h2=upper_height_m delta_g=gravity_difference_ugal \
+     -c 1 4 5 6 \
      --height-unit m --exclude-set 4
 
 The command leaves the input CSV intact. The new report lists the excluded

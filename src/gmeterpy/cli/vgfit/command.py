@@ -51,12 +51,15 @@ def main(argv=None):
 
     csv_format = parser.add_argument_group("CSV format")
     csv_format.add_argument(
+        "-c",
         "--columns",
-        action="extend",
-        nargs="+",
-        default=[],
-        metavar="FIELD=COLUMN",
-        help="Map set_id, h1, h2, or delta_g to CSV headers",
+        type=int,
+        nargs=4,
+        metavar=("SET", "H1", "H2", "DG"),
+        help=(
+            "1-based column numbers for set ID, reference height, target height "
+            "and gravity difference (e.g. -c 1 4 5 6). Omit to detect headers."
+        ),
     )
     csv_format.add_argument(
         "--height-unit",
@@ -155,17 +158,16 @@ def main(argv=None):
         fitter = FloatingGravityFit(degree=args.degree)
         if data.empty:
             raise ValueError("Input CSV contains no ties")
-        overrides = {}
-        for mapping in args.columns:
-            field, separator, column = mapping.partition("=")
-            if not separator or field not in LEGACY_COLUMNS or not column:
-                raise ValueError(
-                    f"Invalid column mapping {mapping!r}. Use set_id=, h1=, h2=, or delta_g= followed by a CSV header."
-                )
-            if field in overrides:
-                raise ValueError(f"Multiple column mappings for {field}")
-            overrides[field] = column
-        columns = resolve_columns(data, overrides)
+        if args.columns is None:
+            columns = resolve_columns(data)
+        else:
+            count = len(data.columns)
+            if any(i < 1 or i > count for i in args.columns):
+                raise ValueError(f"Column numbers must be between 1 and {count}")
+            columns = {
+                field: data.columns[i - 1]
+                for field, i in zip(LEGACY_COLUMNS, args.columns, strict=True)
+            }
         for field, column in columns.items():
             if column not in data.columns:
                 raise ValueError(f"Missing CSV column {column!r} for {field}")

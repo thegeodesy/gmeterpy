@@ -248,6 +248,25 @@ def test_set_diagnostics_are_independent_of_plot_reference(tmp_path):
     assert "Optimization failed" not in report
 
 
+@pytest.mark.parametrize(
+    ("positions", "message"),
+    [
+        ("0 2 3 4", "between 1 and 4"),
+        ("1 2 3 5", "between 1 and 4"),
+        ("1 2 2 4", "different CSV column"),
+        ("1 2 3", "expected 4 arguments"),
+        ("1 2 3 diff", "invalid int value"),
+    ],
+)
+def test_invalid_column_positions(tmp_path, capsys, positions, message):
+    source = tmp_path / "ties.csv"
+    source.write_text("set_id,h1,h2,delta_g\n1,0,500,-150\n")
+    with pytest.raises(SystemExit) as error:
+        main([str(source), "-c", *positions.split()])
+    assert error.value.code == 2
+    assert message in capsys.readouterr().err
+
+
 def test_fit_with_mapped_columns_and_source_units(tmp_path, capsys):
     data = pd.read_csv(SOCHI_TIES).rename(
         columns={
@@ -267,11 +286,11 @@ def test_fit_with_mapped_columns_and_source_units(tmp_path, capsys):
             str(source),
             "-o",
             str(tmp_path),
-            "--columns",
-            "set_id=set",
-            "h1=lower",
-            "h2=upper",
-            "delta_g=diff",
+            "-c",
+            "5",
+            "6",
+            "7",
+            "8",
             "--height-unit",
             "m",
             "--gravity-unit",
@@ -498,7 +517,7 @@ def test_invalid_number_names_the_input_column_and_row(tmp_path, capsys):
     source = tmp_path / "ties.csv"
     source.write_text("set_id,h1,h2,gravity_diff\n1,0,500,-150\n1,0,1000,abc\n")
     with pytest.raises(SystemExit) as error:
-        main([str(source), "--columns", "delta_g=gravity_diff"])
+        main([str(source), "--columns", "1", "2", "3", "4"])
 
     assert error.value.code == 2
     assert "'gravity_diff' requires a finite number in data row 2. Found 'abc'." in (
