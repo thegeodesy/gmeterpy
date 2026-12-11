@@ -1,15 +1,12 @@
-Development
-===========
+# Development
 
-Use ``main`` for everyday development. Keep changes small; short-lived branches
+Use `main` for everyday development. Keep changes small; short-lived branches
 are useful for review, while releases are identified by version tags.
 
-Current environment
--------------------
+## Current environment
 
-Install uv using its `installation guide
-<https://docs.astral.sh/uv/getting-started/installation/>`__, then run from a
-checkout::
+Install uv using its [installation guide](https://docs.astral.sh/uv/getting-started/installation/), then run from a
+checkout:
 
     uv venv --python 3.15 .venv
     source .venv/bin/activate
@@ -18,14 +15,13 @@ checkout::
 
 The development environment uses Python 3.15 and the newest compatible package
 versions. Runtime dependencies have no upper bounds. No lockfile constrains
-local upgrades. To refresh the environment, repeat ``uv pip install --upgrade``.
+local upgrades. To refresh the environment, repeat `uv pip install --upgrade`.
 Python 3.12 through 3.15 are checked in CI; supporting older Python versions
 does not require using them for development.
 
-Checks
-------
+## Checks
 
-Run from the repository root::
+Run from the repository root:
 
     .venv/bin/ruff check .
     .venv/bin/ruff format --check .
@@ -36,11 +32,11 @@ Run from the repository root::
     .venv/bin/check-wheel-contents dist/*.whl
     .venv/bin/python -m unittest discover -s .github/scripts/tests -v
 
-To validate citation metadata without constraining the project environment::
+To validate citation metadata without constraining the project environment:
 
     uvx --python 3.15 cffconvert --validate
 
-CI runs on pushes to ``main``, pull requests, manual requests and a weekly
+CI runs on pushes to `main`, pull requests, manual requests and a weekly
 schedule. Each run resolves current dependencies. It checks citation metadata,
 lint, documentation, all supported Python versions and both installed
 artifacts. Coverage and rendered documentation are retained as run artifacts.
@@ -51,6 +47,6 @@ non-blocking job. Overall and changed-line coverage checks are informational
 while the project establishes a baseline. Upload failures remain visible in the
 job log but do not block development or publishing.
 
-Read the Docs uses the root ``.readthedocs.yaml``. Repository, default branch
-and webhook settings must also match the project; see the release guide for
+Read the Docs uses the root `.readthedocs.yaml`. Repository, default branch
+and webhook settings must also match the project; see the [release guide](RELEASING.md) for
 account setup.
