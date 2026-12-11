@@ -2,6 +2,7 @@
 
 import itertools
 from collections.abc import Hashable, Sequence
+from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Any, ClassVar, cast
 from urllib.parse import quote
 
@@ -217,6 +218,79 @@ def _maximum_transfer_uncertainties(
     )
 
 
+@dataclass(frozen=True)
+class PreparedTies:
+    """Validated ties in metres and microgals, with source rows and reconstructed levels.
+
+    Treat the tables as read-only. Use FloatingGravityFit.prepare_ties to construct.
+    """
+
+    ties: pd.DataFrame
+    observations: pd.DataFrame
+    references: pd.Series
+    identifiers: pd.DataFrame
+    excluded_set_ids: tuple
+    input_rows: int
+    level_covariance: np.ndarray | None = None
+
+    def with_covariance(self, covariance: u.Quantity) -> "PreparedTies":
+        """Attach known level variances or a within-set covariance matrix in observation order."""
+        matrix = np.asarray(covariance.to_value(u.uGal**2), dtype=float)
+        n = len(self.observations)
+        if not np.isfinite(matrix).all() or matrix.shape not in ((n,), (n, n)):
+            raise ValueError(
+                "Supply a finite variance per level or a square level covariance matrix"
+            )
+        if matrix.ndim == 1:
+            if (matrix <= 0).any():
+                raise ValueError("Level variances must be positive")
+        else:
+            keys = self.observations.set_id.to_numpy()
+            if (matrix[keys[:, None] != keys[None, :]] != 0).any():
+                raise ValueError("Cross-set covariance is not supported")
+            if not np.allclose(matrix, matrix.T, atol=0, rtol=1e-12):
+                raise ValueError("Level covariance must be symmetric")
+            matrix = (matrix + matrix.T) / 2
+            try:
+                np.linalg.cholesky(matrix)
+            except np.linalg.LinAlgError as error:
+                raise ValueError(
+                    "Level covariance must be positive definite"
+                ) from error
+        return replace(self, level_covariance=matrix.copy())
+
+    def without_set(self, key: Hashable) -> "PreparedTies":
+        """Remove a complete offset group without reconstructing other levels."""
+        if key not in self.references.index:
+            raise ValueError(f"Unknown measurement set: {key}")
+        if len(self.references) == 1:
+            raise _InsufficientFitData("No measurement sets remain")
+        keep = self.ties.set_id != key
+        retained = (self.observations.set_id != key).to_numpy()
+        covariance = self.level_covariance
+        if covariance is not None:
+            covariance = (
+                covariance[retained]
+                if covariance.ndim == 1
+                else covariance[np.ix_(retained, retained)]
+            )
+        return PreparedTies(
+            self.ties.loc[keep],
+            self.observations.loc[self.observations.set_id != key].reset_index(
+                drop=True
+            ),
+            self.references.drop(key),
+            self.identifiers.loc[keep.to_numpy()].reset_index(drop=True),
+            (*self.excluded_set_ids, key),
+            self.input_rows,
+            covariance,
+        )
+
+    @property
+    def independent_differences(self) -> int:
+        return len(self.observations) - len(self.references)
+
+
 class FloatingGravityFit:
     """Fit a shared vertical gravity polynomial to floating gravity values.
 
@@ -303,18 +377,46 @@ class FloatingGravityFit:
         set, with zero at the lowest height. Repeated and reversed ties
         must agree and loops must close within 1e-8 microgals.
         """
-        from statsmodels.api import OLS
-
         if "tie_id" in kwargs:
             raise TypeError("tie_id is CSV metadata only. Omit it from fit().")
         if "auto_exclude" in kwargs:
             raise TypeError(
                 "auto_exclude has been removed. Use exclude_sets to omit sets."
             )
+        prepared = self.prepare_ties(
+            h1,
+            h2,
+            delta_g,
+            set_id=set_id,
+            runn=runn,
+            campaign_id=campaign_id,
+            exclude_sets=exclude_sets,
+            drop_missing=kwargs.get("missing") == "drop",
+        )
+        return self.fit_prepared(prepared, **kwargs)
+
+    @staticmethod
+    @u.quantity_input(h1=u.m, h2=u.m, delta_g=u.uGal)
+    def prepare_ties(
+        h1,
+        h2,
+        delta_g,
+        *,
+        set_id=None,
+        campaign_id=None,
+        runn=None,
+        exclude_sets=(),
+        drop_missing=False,
+        collect_errors=False,
+    ):
+        """Validate ties and recover levels once for inspection and multiple fits.
+
+        Heights and differences are quantities. Set keys and exclusions follow
+        fit(). Set collect_errors to report errors across all invalid sets.
+        """
         identifiers = _tie_identifiers(len(h1), set_id, runn, campaign_id)
         set_id = identifiers.set_key.to_numpy()
         included = _included_ties(set_id, exclude_sets)
-        degree = self.degree
         excluded_set_ids = tuple(pd.unique(set_id[~included]).tolist())
         ties = pd.DataFrame(
             {
@@ -325,37 +427,51 @@ class FloatingGravityFit:
             }
         )
         ties = ties.loc[included]
-        if kwargs.get("missing") == "drop":
+        if drop_missing:
             ties = ties.dropna()
         if ties.empty:
             raise ValueError("No measurement ties remain")
         if not np.isfinite(ties[["h1", "h2", "dg"]].to_numpy()).all():
             raise ValueError("Tie heights and gravity differences must be finite")
-        observations, references = _floating_levels(ties)
-
-        # design matrix
-        height_powers = polynomial.polyvander(observations.h.to_numpy(), degree)[:, 1:]
-        offsets = pd.get_dummies(observations.set_id)
-        names = [f"offset[run={run}]" for run in offsets.columns]
-        names.extend(f"a{k}" for k in range(1, degree + 1))
-        exog = pd.DataFrame(
-            np.hstack((offsets, height_powers)), columns=pd.Index(names)
+        try:
+            observations, references = _floating_levels(ties)
+        except ValueError:
+            if not collect_errors:
+                raise
+            errors = []
+            for _, group in ties.groupby("set_id", sort=False):
+                try:
+                    _floating_levels(group)
+                except ValueError as error:
+                    errors.append(str(error))
+            raise ValueError("\n".join(errors)) from None
+        return PreparedTies(
+            ties,
+            observations,
+            references,
+            identifiers.loc[ties.index].reset_index(drop=True),
+            excluded_set_ids,
+            len(identifiers),
         )
 
-        adjustment = OLS(observations.g.to_numpy(copy=True), exog, **kwargs)
-        design = adjustment.exog
-        assert design is not None
-        if np.linalg.matrix_rank(design) != design.shape[1]:
-            raise _InsufficientFitData(
-                f"The observations cannot identify a degree-{degree} polynomial "
-                "and all run offsets"
+    def fit_prepared(self, prepared: "PreparedTies", **kwargs: Any):
+        """Solve on centered and scaled heights, returning physical parameters."""
+        from .adjustment import NoResidualDegreesOfFreedom, solve_levels
+
+        observations = prepared.observations
+        try:
+            regression, offset_count, scaled_condition = solve_levels(
+                observations, self.degree, prepared.level_covariance, **kwargs
             )
-        if design.shape[0] <= design.shape[1]:
+        except NoResidualDegreesOfFreedom as error:
             raise _InsufficientFitData(
                 "The fit needs residual degrees of freedom to estimate uncertainty"
-            )
-        regression = adjustment.fit()
-        coefficient_slice = slice(len(offsets.columns), None)
+            ) from error
+        except (ValueError, np.linalg.LinAlgError, OverflowError) as error:
+            raise _InsufficientFitData(
+                f"The observations cannot identify a degree-{self.degree} polynomial and all run offsets ({error})"
+            ) from error
+        coefficient_slice = slice(offset_count, None)
         coefficients = regression.params.iloc[coefficient_slice].to_numpy()
         covariance = regression.cov_params().iloc[coefficient_slice, coefficient_slice]
         fitted_model = PolynomialVerticalGravity(
@@ -367,10 +483,14 @@ class FloatingGravityFit:
             observations,
             regression,
             fitted_model,
-            method_name=self.method_name,
-            excluded_set_ids=excluded_set_ids,
-            reference_heights=references,
-            tie_identifiers=identifiers.loc[ties.index].reset_index(drop=True),
+            method_name=self.method_name
+            if prepared.level_covariance is None
+            else "Floating gravity GLS (known level covariance)",
+            scaled_condition=scaled_condition,
+            level_covariance=prepared.level_covariance,
+            excluded_set_ids=prepared.excluded_set_ids,
+            reference_heights=prepared.references,
+            tie_identifiers=prepared.identifiers,
         )
 
     @u.quantity_input(
@@ -502,7 +622,7 @@ class FloatingGravityFit:
             raise ValueError(
                 "The uncertainty destination must be a finite scalar height"
             )
-        full_fit = self.fit(
+        prepared = self.prepare_ties(
             h1,
             h2,
             delta_g,
@@ -511,12 +631,40 @@ class FloatingGravityFit:
             campaign_id=campaign_id,
             exclude_sets=exclude_sets,
         )
-        identifiers = full_fit.tie_identifiers
+        return self._omission_tables(
+            prepared,
+            self.fit_prepared(prepared),
+            transfer_h1=transfer_h1,
+            transfer_h2=transfer_h2,
+            transfer_tolerance=transfer_tolerance,
+            transfer_over_domain=transfer_over_domain,
+            uncertainty_destination=uncertainty_destination,
+        )
+
+    def fit_with_omissions(self, prepared: PreparedTies):
+        """Return the primary fit, domain transfer checks and held-out tie predictions."""
+        primary = self.fit_prepared(prepared)
+        transfers, predictions = self._omission_tables(
+            prepared, primary, transfer_over_domain=True
+        )
+        return primary, transfers, predictions
+
+    def _omission_tables(
+        self,
+        prepared: PreparedTies,
+        full_fit,
+        *,
+        transfer_h1=None,
+        transfer_h2=None,
+        transfer_tolerance=None,
+        transfer_over_domain=False,
+        uncertainty_destination=None,
+    ):
+        identifiers = prepared.identifiers
         set_id = identifiers.set_key.to_numpy()
-        positions = identifiers.source_row.to_numpy() - 1
-        h1 = cast(u.Quantity, h1[positions])
-        h2 = cast(u.Quantity, h2[positions])
-        delta_g = cast(u.Quantity, delta_g[positions])
+        h1 = prepared.ties.h1.to_numpy() * u.m
+        h2 = prepared.ties.h2.to_numpy() * u.m
+        delta_g = prepared.ties.dg.to_numpy() * u.uGal
         held_out_ties = pd.DataFrame(
             {
                 "source_row": identifiers.source_row,
@@ -530,7 +678,7 @@ class FloatingGravityFit:
                 "fit_error": None,
             }
         )
-        if campaign_id is not None:
+        if "campaign_id" in identifiers:
             held_out_ties["campaign_id"] = identifiers.campaign_id
             held_out_ties["source_set_id"] = identifiers.set_id
         if uncertainty_destination is not None:
@@ -543,14 +691,7 @@ class FloatingGravityFit:
         for omitted_set_id in pd.unique(set_id):
             omitted = set_id == omitted_set_id
             try:
-                if omitted.all():
-                    raise _InsufficientFitData("No measurement sets remain")
-                refit = self.fit(
-                    cast(u.Quantity, h1[~omitted]),
-                    cast(u.Quantity, h2[~omitted]),
-                    cast(u.Quantity, delta_g[~omitted]),
-                    set_id=set_id[~omitted],
-                )
+                refit = self.fit_prepared(prepared.without_set(omitted_set_id))
             except _InsufficientFitData as error:
                 held_out_ties.loc[omitted, "fit_error"] = str(error)
                 if transfer_over_domain or transfer_h1 is not None:
@@ -747,6 +888,8 @@ class FloatingGravityFitResults(PolynomialVerticalGravityFitResults):
         fitted_model: PolynomialVerticalGravity,
         *,
         method_name: str = FloatingGravityFit.method_name,
+        scaled_condition: float | None = None,
+        level_covariance: np.ndarray | None = None,
         excluded_set_ids: tuple[Hashable, ...] = (),
         reference_heights: pd.Series | None = None,
         tie_identifiers: pd.DataFrame | None = None,
@@ -758,11 +901,27 @@ class FloatingGravityFitResults(PolynomialVerticalGravityFitResults):
             pd.DataFrame() if tie_identifiers is None else tie_identifiers.copy()
         )
         self._method_name = method_name
+        self.scaled_condition = scaled_condition
+        self._level_covariance = level_covariance
         self._excluded_set_ids = excluded_set_ids
         self._reference_heights = (
             pd.Series(dtype=float)
             if reference_heights is None
             else reference_heights.copy()
+        )
+
+    @property
+    def weighted(self) -> bool:
+        """Whether absolute level covariances were supplied."""
+        return self._level_covariance is not None
+
+    @property
+    def residual_sd_ugal(self) -> float:
+        """Residual norm per square root of residual df in physical units."""
+        return (
+            float(np.linalg.norm(self.residuals) / np.sqrt(self.degrees_of_freedom))
+            if self.weighted
+            else float(self.s0)
         )
 
     @property
@@ -836,7 +995,7 @@ class FloatingGravityFitResults(PolynomialVerticalGravityFitResults):
         return predictions
 
     def summary(self, *, alpha: float = 0.05) -> "Summary":
-        """Return the statsmodels summary for the floating-gravity OLS fit.
+        """Return the statsmodels summary for the floating-gravity fit.
 
         Parameters
         ----------
@@ -877,7 +1036,10 @@ class FloatingGravityFitResults(PolynomialVerticalGravityFitResults):
         return table
 
     def influence_table(self) -> pd.DataFrame:
-        """Return OLS influence diagnostics for the floating observations.
+        """Return influence diagnostics for the floating observations.
+
+        Known covariance uses marginal residual standard deviations.
+        Cook's distance is unavailable for correlated level errors.
 
         Returns
         -------
@@ -890,19 +1052,50 @@ class FloatingGravityFitResults(PolynomialVerticalGravityFitResults):
             The ``inspect`` flag marks observations that exceed an inspection
             threshold or have unit leverage.
         """
-        influence = self.regression.get_influence()
-        leverage = influence.hat_matrix_diag
-        unit_leverage = leverage >= _UNIT_LEVERAGE
-        with np.errstate(divide="ignore", invalid="ignore"):
-            diagnostics = pd.DataFrame(
-                {
-                    "leverage": leverage,
-                    "unit_leverage": unit_leverage,
-                    "studentized_residual": -influence.resid_studentized_internal,
-                    "cooks_distance": influence.cooks_distance[0],
-                },
-                index=self.regression.model.data.row_labels,
+        if self.weighted:
+            # Marginal residual variances are diag(C - X Cov(beta) X.T).
+            # Work in the solved basis to avoid loss from translating powers.
+            scaled = self.regression.scaled
+            x = scaled.model.exog
+            projected = np.sum(
+                (x @ np.asarray(scaled.normalized_cov_params)) * x, axis=1
             )
+            c = self._level_covariance
+            variances = c if c.ndim == 1 else np.diag(c)
+            leverage = np.clip(projected / variances, 0, 1)
+            unit_leverage = leverage >= _UNIT_LEVERAGE
+            with np.errstate(divide="ignore", invalid="ignore"):
+                scores = np.asarray(self.residuals) / np.sqrt(
+                    variances * (1 - leverage)
+                )
+                cooks = (
+                    scores**2 * leverage / ((1 - leverage) * self.number_of_unknowns)
+                    if c.ndim == 1
+                    else np.nan
+                )
+            diagnostics = pd.DataFrame(
+                dict(
+                    leverage=leverage,
+                    unit_leverage=unit_leverage,
+                    studentized_residual=scores,
+                    cooks_distance=cooks,
+                ),
+                index=self._observations.index,
+            )
+        else:
+            influence = self.regression.get_influence()
+            leverage = influence.hat_matrix_diag
+            unit_leverage = leverage >= _UNIT_LEVERAGE
+            with np.errstate(divide="ignore", invalid="ignore"):
+                diagnostics = pd.DataFrame(
+                    {
+                        "leverage": leverage,
+                        "unit_leverage": unit_leverage,
+                        "studentized_residual": -influence.resid_studentized_internal,
+                        "cooks_distance": influence.cooks_distance[0],
+                    },
+                    index=self.regression.model.data.row_labels,
+                )
         columns = ["studentized_residual", "cooks_distance"]
         values = diagnostics[columns]
         diagnostics[columns] = values.where(
@@ -933,8 +1126,9 @@ class FloatingGravityFitResults(PolynomialVerticalGravityFitResults):
         xlim: tuple[float, float] | list[float] | None = None,
         ylim: tuple[float, float] | list[float] | None = None,
         height_range: tuple[float, float] | list[float] | None = None,
-        highlight_set: str | int | None = None,
+        highlight_set: str | int | list[str] | None = None,
         label_sets: bool = False,
+        style: str = "standard",
     ) -> "Figure":
         r"""Plot the detrended gravity fit and its transfer uncertainty.
 
@@ -955,11 +1149,13 @@ class FloatingGravityFitResults(PolynomialVerticalGravityFitResults):
         height_range : tuple or list of float, optional
             Height range in metres over which to sample the model curve.
             Default is the observed height range.
-        highlight_set : str or int, optional
+        highlight_set : str, int or list of str, optional
             Set identifier to highlight. Other sets are muted. Identifiers
             can be supplied as displayed in the report.
         label_sets : bool, optional
             Show a legend with the IDs of the measurement sets.
+        style : str, optional
+            Plot layout: standard, publication or monochrome.
 
         Returns
         -------
@@ -984,11 +1180,18 @@ class FloatingGravityFitResults(PolynomialVerticalGravityFitResults):
         """
         import matplotlib.pyplot as plt
 
+        if style not in {"standard", "publication", "monochrome"}:
+            raise ValueError(f"Unknown plot style {style!r}")
         observations = self.observations
         sets = observations.groupby("set_id")
-        highlighted_id = None if highlight_set is None else str(highlight_set)
-        if highlighted_id is not None and highlighted_id not in map(str, sets.groups):
-            raise ValueError(f"Unknown measurement set {highlighted_id!r}")
+        selected = highlight_set if isinstance(highlight_set, list) else [highlight_set]
+        highlighted_ids = list(
+            dict.fromkeys(str(item) for item in selected if item is not None)
+        )
+        known = set(map(str, sets.groups))
+        for identifier in highlighted_ids:
+            if identifier not in known:
+                raise ValueError(f"Unknown measurement set {identifier!r}")
 
         model = self.fitted_model
         observed_min, observed_max = self.fitted_height_range
@@ -1041,8 +1244,8 @@ class FloatingGravityFitResults(PolynomialVerticalGravityFitResults):
         for set_id, group in sets:
             group = group.sort_values("h", kind="stable")
             color = next(colors)
-            highlighted = str(set_id) == highlighted_id
-            muted = highlighted_id is not None and not highlighted
+            highlighted = str(set_id) in highlighted_ids
+            muted = bool(highlighted_ids) and not highlighted
             (line,) = ax.plot(
                 display_gravity(group.h) - group.resid,
                 group.h,
@@ -1054,18 +1257,21 @@ class FloatingGravityFitResults(PolynomialVerticalGravityFitResults):
                 linewidth=1.8 if highlighted else 1.0,
                 zorder=4 if highlighted else 2,
             )
-            if label_sets:
+            if label_sets or style != "standard":
                 set_lines.append((str(set_id), line))
 
         observed = (observed_min <= heights) & (heights <= observed_max)
+        curve = extrapolation = reference = None
         if observed.any():
-            ax.plot(fitted_gravity[observed], heights[observed], "b-", linewidth=2.0)
+            (curve,) = ax.plot(
+                fitted_gravity[observed], heights[observed], "b-", linewidth=2.0
+            )
         if not observed.all():
             # Include the observed boundary in each extrapolated segment.
             extrapolated = ((height_min < observed_min) & (heights <= observed_min)) | (
                 (height_max > observed_max) & (heights >= observed_max)
             )
-            ax.plot(
+            (extrapolation,) = ax.plot(
                 np.where(extrapolated, fitted_gravity, np.nan),
                 heights,
                 "--",
@@ -1074,7 +1280,7 @@ class FloatingGravityFitResults(PolynomialVerticalGravityFitResults):
                 label="Extrapolated fit",
             )
         uncertainty_label = f"Standard uncertainty relative to {h_ref:.3f} m"
-        ax.fill_betweenx(
+        band = ax.fill_betweenx(
             heights,
             fitted_gravity - sigma,
             fitted_gravity + sigma,
@@ -1083,19 +1289,39 @@ class FloatingGravityFitResults(PolynomialVerticalGravityFitResults):
             label=uncertainty_label,
         )
         if reference_visible:
-            ax.axhline(h_ref, color="0.5", linestyle=":", linewidth=1, zorder=1)
+            reference = ax.axhline(
+                h_ref, color="0.5", linestyle=":", linewidth=1, zorder=1
+            )
 
         subtitle = (
             rf"Degree {model.degree} · ${gradient:.1f}\,\mu$Gal/m subtracted"
             rf" · Ref. height {h_ref:.3f} m"
         )
         title = station
-        if highlighted_id is not None:
-            title = (
-                f"{station} · Set {highlighted_id}"
-                if station
-                else f"Set {highlighted_id}"
+        if highlighted_ids:
+            label = "Set" if len(highlighted_ids) == 1 else "Sets"
+            selection = f"{label} {', '.join(highlighted_ids)}"
+            title = f"{station} · {selection}" if station else selection
+        if style != "standard":
+            from gmeterpy.plotting.vgg import style_fit
+
+            style_fit(
+                ax,
+                style=style,
+                set_lines=set_lines,
+                highlighted_ids=highlighted_ids,
+                label_sets=label_sets,
+                band=band,
+                curve=curve,
+                extrapolation=extrapolation,
+                reference=reference,
+                h_ref=h_ref,
+                observed_range=(observed_min, observed_max),
+                title=title,
+                degree=model.degree,
+                gradient=gradient,
             )
+            return fig
         if title:
             fig.suptitle(title, fontsize=14, y=0.95)
         ax.set_title(subtitle, fontsize=11)
@@ -1112,7 +1338,7 @@ class FloatingGravityFitResults(PolynomialVerticalGravityFitResults):
             )
             for text in legend.get_texts():
                 text.set_parse_math(False)
-                if text.get_text() == highlighted_id:
+                if text.get_text() in highlighted_ids:
                     text.set_fontweight("bold")
 
         return fig

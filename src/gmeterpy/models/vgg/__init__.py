@@ -1,6 +1,6 @@
 """Vertical gravity models and fitting methods."""
 
-from .floating import FloatingGravityFit, FloatingGravityFitResults
+from .floating import FloatingGravityFit, FloatingGravityFitResults, PreparedTies
 from .polynomial import PolynomialVerticalGravity, PolynomialVerticalGravityFitResults
 
 __all__ = [
@@ -8,4 +8,5 @@ __all__ = [
     "FloatingGravityFitResults",
     "PolynomialVerticalGravity",
     "PolynomialVerticalGravityFitResults",
+    "PreparedTies",
 ]

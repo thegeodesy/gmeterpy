@@ -1,0 +1,8 @@
+# Use with makinen2010_table1.csv. Explicit command-line options take priority.
+degree = 2
+height_unit = "m"
+gravity_unit = "uGal"
+reference_height = 0.710
+format = "pdf"
+show_legend = true
+report = "standard"

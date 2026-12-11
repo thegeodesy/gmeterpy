@@ -1,187 +1,137 @@
 #!/usr/bin/env python
 
-import argparse
+import csv
 import sys
-from contextlib import nullcontext
 from functools import partial
 from math import isfinite
 from pathlib import Path
-from tempfile import TemporaryDirectory
-
-import pandas as pd
+from typing import Never
 
 import gmeterpy.units as u
+from gmeterpy import __version__
 from gmeterpy.models.vgg.floating import FloatingGravityFit
 
-from .input import LEGACY_COLUMNS, numeric_column, resolve_columns
+from .analysis import build_review, compare_degrees
+from .arguments import build_parser, parse_options, replay_command
+from .config import save_config, show_config
+from .console import print_summary
+from .input import column_mapping, numeric_column, read_input, source_units
+from .inspection import check_cells, inspect_ties
+from .output import write_outputs
 from .report import write_report
+from .results import render_json
+from .weights import apply_weights
 
 
 def main(argv=None):
     """Fit vertical gravity ties and write the station outputs."""
-    parser = argparse.ArgumentParser(
-        description="Polynomial fit of the vertical gravity gradients data",
-        formatter_class=partial(argparse.HelpFormatter, max_help_position=31),
-    )
-    files = parser.add_argument_group("Input and output")
-    files.add_argument(
-        "file",
-        help=(
-            "Tie CSV with set_id (shared adjusted levels), h1, h2, and delta_g. "
-            "Optional campaign_id scopes sets. Legacy runn aliases set_id. Use '-' for stdin."
-        ),
-        metavar="FILE",
-    )
-    files.add_argument(
-        "-n",
-        "--station",
-        help="Station label for the plot and report. Also prefixes filenames for stdin.",
-        metavar="STATION",
-    )
-    files.add_argument(
-        "-o",
-        "--output-dir",
-        type=Path,
-        default=Path("."),
-        help="Existing output directory (default: current directory)",
-    )
-    files.add_argument(
-        "--overwrite",
-        action="store_true",
-        help="Replace existing output files",
-    )
+    argv = list(sys.argv[1:] if argv is None else argv)
+    parser = build_parser(extended="--help-all" in argv)
+    args, origins = parse_options(parser, argv)
 
-    csv_format = parser.add_argument_group("CSV format")
-    csv_format.add_argument(
-        "-c",
-        "--columns",
-        type=int,
-        nargs=4,
-        metavar=("SET", "H1", "H2", "DG"),
-        help=(
-            "1-based column numbers for set ID, reference height, target height "
-            "and gravity difference (e.g. -c 1 4 5 6). Omit to detect headers."
-        ),
-    )
-    csv_format.add_argument(
-        "--height-unit",
-        default="mm",
-        metavar="UNIT",
-        help="Input unit for both heights (default: mm)",
-    )
-    csv_format.add_argument(
-        "--gravity-unit",
-        default="uGal",
-        metavar="UNIT",
-        help="Input unit for gravity differences (default: uGal)",
-    )
+    def fail(message: str) -> Never:
+        parser.exit(2, f"{parser.prog}: error: {message}\n")
 
-    fitting = parser.add_argument_group("Fitting")
-    fitting.add_argument(
-        "-d",
-        "--degree",
-        type=int,
-        default=2,
-        help="Degree of the polynomial model (default: 2).",
-        metavar="DEGREE",
-    )
-    fitting.add_argument(
-        "--exclude-set",
-        action="append",
-        default=[],
-        metavar="ID",
-        help="Exclude a set by ID or campaign/set. Repeat for multiple sets",
-    )
-
-    reporting = parser.add_argument_group("Diagnostics and reporting")
-    reporting.add_argument(
-        "--leave-one-set-out",
-        action="store_true",
-        help="Check transfer shifts to 0.000 m across the fitted height range after omitting each set",
-    )
-    reporting.add_argument(
-        "--no-full-fit",
-        action="store_true",
-        help="Omit the Full fit section, including the parameter table and covariance matrix",
-    )
-
-    plotting = parser.add_argument_group("Plotting")
-    plotting.add_argument(
-        "--show-legend",
-        action="store_true",
-        help="Show a legend matching measurement set IDs to their plot markers",
-    )
-    plotting.add_argument(
-        "--highlight-set",
-        metavar="ID",
-        help="Highlight one measurement set in the plot and mute the others",
-    )
-    plotting.add_argument(
-        "--reference-height",
-        type=float,
-        default=0.710,
-        metavar="METRES",
-        help="Reference height for the plot's uncertainty band (default: 0.710 m)",
-    )
-
-    args = parser.parse_args(argv)
+    if not all(map(isfinite, args.gradient)):
+        fail("--gradient requires finite heights in metres")
+    if any(not (isfinite(a) and isfinite(b)) or a == b for a, b in args.mean_gradient):
+        fail("--mean-gradient requires two distinct finite heights in metres")
+    if args.check and (args.gradient or args.mean_gradient):
+        parser.error("--check cannot be combined with gradient predictions")
+    if args.json and args.quiet:
+        parser.error("--json and --quiet cannot be combined")
+    if args.compare and (args.check or min(args.compare) < 1):
+        parser.error(
+            "--compare requires positive degrees and cannot be used with --check"
+        )
+    for axis in ("xlim", "ylim"):
+        limits = getattr(args, axis)
+        if limits and (not all(map(isfinite, limits)) or limits[0] >= limits[1]):
+            fail(f"--{axis} requires two increasing finite limits")
     if not isfinite(args.reference_height):
-        parser.error("--reference-height must be finite")
+        fail("--reference-height must be finite")
+    if args.check and (args.transfer or args.leave_one_set_out):
+        parser.error(
+            "--check cannot be combined with --transfer or --leave-one-set-out"
+        )
+    if args.transfer and any(
+        not (isfinite(a) and isfinite(b)) or a == b for a, b in args.transfer
+    ):
+        fail("--transfer requires two distinct finite heights in metres")
+    if args.name is not None and (
+        not args.name.strip()
+        or args.name in {".", ".."}
+        or Path(args.name).name != args.name
+    ):
+        fail("--name must be a basename. Use -o for the output directory.")
+    selected = (
+        set(args.output.split(",")) if args.output else {"plot", "report", "terminal"}
+    )
+    if args.residuals:
+        selected.add("residuals")
+    if args.check or args.summary_only or args.show_config or args.save_config:
+        selected = {"terminal"}
     input_file = args.file
     station = args.station or ""
     input_path = None if input_file == "-" else Path(input_file)
     source_stem = station if input_path is None else input_path.stem
     output_stem = f"{source_stem}_vgg_fit" if source_stem else "vgg_fit"
-    report_path = args.output_dir / f"{output_stem}.txt"
-    plot_path = args.output_dir / f"{output_stem}.png"
-    output_paths = [plot_path, report_path]
+    output_stem = args.name or output_stem
+    names = {
+        "plot": f"{output_stem}.{args.format}",
+        "report": f"{output_stem}.txt",
+        "residuals": f"{output_stem}_residuals.{args.format}",
+        "json": f"{output_stem}.json",
+    }
+    paths = {
+        kind: args.output_dir / name for kind, name in names.items() if kind in selected
+    }
+    output_paths = list(paths.values())
+    if args.level_covariance and any(
+        path.resolve() == args.level_covariance.resolve() for path in output_paths
+    ):
+        fail("An output path points to the covariance file")
     if input_path is not None:
         source_path = input_path.resolve()
         if any(path.resolve() == source_path for path in output_paths):
-            parser.error(f"An output path points to the input file {input_file}")
+            fail(f"An output path points to the input file {input_file}")
+    if args.config and any(
+        path.resolve() == args.config.resolve() for path in output_paths
+    ):
+        fail("An output path points to the configuration file")
     existing = [path for path in output_paths if path.exists() or path.is_symlink()]
     if existing and not args.overwrite:
-        parser.error(
+        fail(
             "Output already exists. Use --overwrite or a different output directory. "
             + ", ".join(map(str, existing))
         )
     for path in existing:
         if path.is_dir():
-            parser.error(f"Output path is a directory: {path}")
-    try:
-        source = nullcontext(sys.stdin) if input_path is None else input_path.open()
-        with source as stream:
-            data = pd.read_csv(stream, dtype={"campaign_id": str, "tie_id": str})
-    except (OSError, ValueError) as error:
-        parser.error(str(error))
-
+            fail(f"Output path is a directory: {path}")
     held_out_ties = held_out_transfers = None
     try:
+        data, digest = read_input(input_path, args)
         fitter = FloatingGravityFit(degree=args.degree)
-        if data.empty:
+        if data.empty and not (args.show_config or args.save_config):
             raise ValueError("Input CSV contains no ties")
-        if args.columns is None:
-            columns = resolve_columns(data)
-        else:
-            count = len(data.columns)
-            if any(i < 1 or i > count for i in args.columns):
-                raise ValueError(f"Column numbers must be between 1 and {count}")
-            columns = {
-                field: data.columns[i - 1]
-                for field, i in zip(LEGACY_COLUMNS, args.columns, strict=True)
-            }
-        for field, column in columns.items():
-            if column not in data.columns:
-                raise ValueError(f"Missing CSV column {column!r} for {field}")
-        if len(set(columns.values())) != len(columns):
-            raise ValueError("Each fit field must map to a different CSV column")
-
-        height_unit = u.Unit(args.height_unit)
-        gravity_unit = u.Unit(args.gravity_unit)
+        columns = column_mapping(data, args.columns)
+        height, gravity = source_units(columns, args.height_unit, args.gravity_unit)
+        height_unit = u.Unit(height)
+        gravity_unit = u.Unit(gravity)
         if not height_unit.is_equivalent(u.m):
             raise ValueError("--height-unit must be a length unit")
         if not gravity_unit.is_equivalent(u.uGal):
             raise ValueError("--gravity-unit must be an acceleration unit")
+        if args.weights and any(name not in data.columns for name in args.weights):
+            raise ValueError("Both --weights columns must be present in the CSV")
+        if args.save_config:
+            save_config(args, columns, str(height_unit), str(gravity_unit))
+            return
+        if args.show_config:
+            show_config(args, origins, columns, str(height_unit), str(gravity_unit))
+            return
+        if args.check:
+            check_cells(data, columns)
         h1 = numeric_column(data, columns["h1"]) * height_unit
         h2 = numeric_column(data, columns["h2"]) * height_unit
         delta_g = numeric_column(data, columns["delta_g"]) * gravity_unit
@@ -194,83 +144,109 @@ def main(argv=None):
         campaign_id = data.get("campaign_id")
         ids_by_label = {str(identifier): identifier for identifier in set_id.unique()}
         exclusions = [ids_by_label.get(label, label) for label in args.exclude_set]
-        result = fitter.fit(
+
+        prepared = fitter.prepare_ties(
             h1,
             h2,
             delta_g,
             set_id=set_id,
             campaign_id=campaign_id,
             exclude_sets=exclusions,
+            collect_errors=args.check,
         )
+        prepared, weighting = apply_weights(prepared, args, data, gravity_unit)
+        inspection = inspect_ties(prepared, args.degree) if args.check else None
+
+        def fit_degree(degree):
+            return FloatingGravityFit(degree=degree).fit_prepared(prepared)
+
         if args.leave_one_set_out:
-            held_out_transfers, held_out_ties = fitter.leave_one_set_out(
-                h1,
-                h2,
-                delta_g,
-                set_id=set_id,
-                campaign_id=campaign_id,
-                exclude_sets=result.excluded_set_ids,
-                transfer_over_domain=True,
+            result, held_out_transfers, held_out_ties = fitter.fit_with_omissions(
+                prepared
             )
-    except ValueError as error:
-        parser.error(str(error))
-    with TemporaryDirectory(dir=args.output_dir, prefix=".vgfit-") as directory:
-        import matplotlib.pyplot as plt
-
-        staged_report = Path(directory) / "report.txt"
-        staged_plot = Path(directory) / "plot.png"
-        height_limits = (0, 1.4)
-        try:
-            figure = result.plot(
-                station,
-                h_ref=args.reference_height,
-                xlim=(-10, 10),
-                ylim=height_limits,
-                height_range=height_limits,
-                highlight_set=args.highlight_set,
-                label_sets=args.show_legend,
+        else:
+            result = fitter.fit_prepared(prepared)
+        comparison = (
+            compare_degrees(result, args.compare, fit_degree) if args.compare else []
+        )
+        predictions = None
+        if args.transfer:
+            starts, ends = zip(*args.transfer, strict=True)
+            predictions = result.prediction_table(
+                u.Quantity(starts, u.m), u.Quantity(ends, u.m)
             )
-        except ValueError as error:
-            parser.error(str(error))
-        try:
-            figure.savefig(staged_plot)
-        finally:
-            plt.close(figure)
-
-        write_report(
+        provenance = {
+            "input": input_path.name if input_path else "-",
+            "sha256": digest,
+            "gmeterpy_version": __version__,
+            "columns": columns,
+            "height_unit": str(height_unit),
+            "gravity_unit": str(gravity_unit),
+            "degree": args.degree,
+            "excluded_sets": list(result.excluded_set_ids),
+            "reference_height_m": args.reference_height,
+            "command": replay_command(args),
+        }
+        if weighting:
+            provenance["weighting"] = weighting
+        review = build_review(
             result,
-            staged_report,
-            station,
+            args,
+            provenance,
+            omissions=held_out_transfers,
+            omitted_ties=held_out_ties,
+            predictions=predictions,
+            comparison=comparison,
+            inspection=inspection,
+        )
+    except (ValueError, OSError, LookupError, csv.Error) as error:
+        fail(str(error))
+    document = (
+        render_json(review, input_file, station, output_paths)
+        if args.json or "json" in paths
+        else None
+    )
+    if paths:
+        report = partial(
+            write_report,
+            result,
+            station=station,
             data=data,
             columns=columns,
             height_unit=height_unit,
             gravity_unit=gravity_unit,
-            held_out_ties=held_out_ties,
-            held_out_transfers=held_out_transfers,
-            include_full_fit=not args.no_full_fit,
+            held_out_ties=review.omitted_ties,
+            held_out_transfers=review.omissions,
+            include_full_fit=args.report == "full",
+            brief=args.report == "brief",
+            readable=args.report_layout == "readable",
+            review=review,
         )
-        try:
-            _publish_outputs(
-                [(staged_plot, plot_path), (staged_report, report_path)],
-                overwrite=args.overwrite,
-            )
-        except FileExistsError as error:
-            parser.error(f"Output already exists: {error.filename}. Use --overwrite.")
-    print(f"Wrote plot to {plot_path}")
-    print(f"Wrote report to {report_path}")
-
-
-def _publish_outputs(outputs: list[tuple[Path, Path]], *, overwrite: bool) -> None:
-    """Move completed files into place, reserving destinations when needed."""
-    reserved = []
-    try:
-        if not overwrite:
-            for _, path in outputs:
-                path.touch(exist_ok=False)
-                reserved.append(path)
-        for staged, path in outputs:
-            staged.replace(path)
-    except OSError:
-        for path in reserved:
-            path.unlink(missing_ok=True)
-        raise
+        write_outputs(args, result, paths, report, document, fail)
+    if args.quiet:
+        return
+    if args.verbose or args.check:
+        print(
+            f"Design rank: {result.regression.model.rank}, condition number: {result.regression.condition_number:.5g} (scaled: {result.scaled_condition:.5g})",
+            file=sys.stderr,
+        )
+        print(
+            "Columns: " + ", ".join(f"{key}={name}" for key, name in columns.items()),
+            file=sys.stderr,
+        )
+        print(
+            f"Input units: heights={height_unit}, gravity={gravity_unit}",
+            file=sys.stderr,
+        )
+    if args.json:
+        print(document)
+        return
+    if "terminal" in selected:
+        print_summary(
+            review,
+            station or (input_path.name if input_path else "stdin"),
+            verbose=args.verbose,
+            check=args.check,
+        )
+    for kind, path in paths.items():
+        print(f"Wrote {kind} to {path}")

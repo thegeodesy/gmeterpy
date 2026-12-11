@@ -136,7 +136,7 @@ different heights. It uses the same field names as the Python fitter.
 reference and target heights, and ``delta_g`` is gravity at ``h2`` minus
 gravity at ``h1``. Legacy CSV headers ``runn``, ``level_1``, and ``level_2``
 are accepted for fields where the Python name is absent. Use ``--columns``
-to select columns by number instead.
+to select four headers by name or by position.
 
 The CLI recognizes the optional ``campaign_id`` header even with
 ``--columns``. Both ``fit()`` and ``leave_one_set_out()`` accept
@@ -183,14 +183,14 @@ The fit estimates a separate offset for each ID and assumes no correlation
 between sets. Additional columns, including ``std``, are preserved for
 reporting.
 
-The CSV defaults to millimetres for both heights and microgals for gravity
+For unitless headers, the CSV defaults to millimetres for both heights and microgals for gravity
 differences. Set ``--height-unit`` and ``--gravity-unit`` to match the units
 of your source data. The fitter converts to metres and microgals, and the
 report prints the source table in its supplied units. Polynomial coefficient
 n is in microgals per metre to the power n. Covariance entries use the
 product of the corresponding coefficient units.
 
-The fit uses statsmodels OLS with equal weights, following the paper.
+By default the fit uses statsmodels OLS with equal weights, following the paper.
 
 An optional ``std`` column gives the standard uncertainty of each processed
 tie's final gravity difference, in the source gravity unit. The set IDs describe which
@@ -202,8 +202,36 @@ uncertainties may not justify different weights, particularly across processing
 methods or historical datasets. The floating formulation accounts for the
 shared-level structure within each set. Additional correlations from prior
 processing or systematic effects are
-not modelled. Per-tie ``std`` values are retained for provenance and reporting,
+not modelled by default. Per-tie ``std`` values are retained for provenance and reporting,
 but do not supply weights.
+
+.. rubric:: Weighting measured levels
+
+Use ``--weights sd1 sd2`` when the two CSV columns give the standard
+uncertainty of each endpoint in the input gravity unit. Values must be
+positive and consistent wherever a level recurs in the same set. Each
+level contributes once. This assumes independent level errors. Differences
+sharing a level are therefore correlated. Do not substitute uncertainties
+of gravity differences for endpoint uncertainties.
+
+For correlated levels, use ``--level-covariance levels.json`` instead.
+Supply one block per retained set, keyed by set ID. For example, a set A
+with four levels could have this covariance in squared microgals.
+
+.. code-block:: json
+
+   {
+     "A": {
+       "heights_m": [0, 0.5, 1, 1.5],
+       "covariance_ugal2": [[4, 1, 0, 0], [1, 4, 0, 0], [0, 0, 9, 1], [0, 0, 1, 9]]
+     }
+   }
+
+Rows and columns follow the listed heights in metres. Blocks must be
+symmetric and positive definite. Sets are independent. Both weighting
+modes treat covariance as known and do not rescale parameter uncertainties
+by reduced chi-square. Residual standard deviation describes scatter in
+microgals. Use ``--unweighted`` to override configured endpoint columns.
 
 .. rubric:: Preparing the Aboa ties
 
@@ -423,42 +451,191 @@ To evaluate gravity relative to a chosen height, use
 ``gravity_difference(h0, heights)``.
 
 Run the command directly on the original transcription from the repository
-root with an existing output directory.
+root. The command creates the output directory if needed.
 
 .. code-block:: console
 
-   vgfit examples/vgfit/makinen2010_table1.csv -n Makinen2010 -d 2 -o output \
-     -c 1 4 5 6 --height-unit m --gravity-unit uGal
+   vgfit examples/vgfit/makinen2010_table1.csv -n Makinen2010 -o output
 
 This writes ``output/makinen2010_table1_vgg_fit.png`` and
 ``output/makinen2010_table1_vgg_fit.txt``. The report preserves all nine rows.
+
+.. rubric:: Help and effective settings
+
+``vgfit --help`` lists the most common options and examples.
+``vgfit --help-all`` includes advanced options, aliases and overrides.
+
+.. code-block:: console
+
+   vgfit ties.csv --show-config
+   vgfit ties.csv --config vgfit.toml --ref 0.8 --show-config --json
+
+``--show-config`` resolves columns and units from the CSV header and prints
+each setting with its source. A command-line value takes precedence even
+when it equals the built-in default. Other sources are the named TOML file,
+CSV header and built-in defaults. Use ``--json`` to get a mapping of setting
+names to ``value`` and ``source``. This mode skips fitting, row validation and
+file creation. Use ``--check`` separately to inspect the measurements.
+
+.. rubric:: Short options and configuration
+
+.. code-block:: console
+
+   vgfit ties.csv --compare --loso -s
+   vgfit ties.csv --hu mm --gu uGal --ref 0.8 --auto
+   vgfit examples/vgfit/makinen2010_table1.csv --config examples/vgfit/vgfit.toml -o results
+
+Use ``-s`` for ``--summary-only``, ``--loso`` for ``--leave-one-set-out``,
+``--hu`` and ``--gu`` for ``--height-unit`` and ``--gravity-unit``,
+``--ref`` for ``--reference-height`` and ``--auto`` for ``--auto-limits``.
+After the filename, ``--compare`` alone compares degrees 1, 2 and 3.
+Supply a list such as ``--compare 1 2`` to choose the candidates.
+
+Only ``--config FILE`` loads TOML defaults. Explicit command-line values
+take precedence regardless of argument order. Without a setting in either
+place, the built-in defaults and CSV header detection apply. For example,
+the bundled configuration uses metres and produces a PDF plot.
+
+.. literalinclude:: ../examples/vgfit/vgfit.toml
+   :language: toml
+
+Use top-level keys as shown. Other supported keys are ``station``,
+``columns`` (four distinct header names or 1-based integers), ``compare`` (a list of positive
+degrees), ``xlim`` and ``ylim`` (increasing pairs), and the booleans
+``auto_limits``, ``leave_one_set_out`` and ``sets``. Unknown keys and invalid
+types produce an error. Use ``--no-legend``, ``--fixed-limits``, ``--no-loso``,
+``--no-sets`` and ``--no-compare`` to turn off configured options.
+Overwriting files always requires ``--overwrite`` on the command line.
+The replay command records the effective settings and works without the
+TOML file.
+
+.. rubric:: Export reusable settings
+
+.. code-block:: console
+
+   vgfit ties.csv --style publication --format pdf --quality --save-config station.toml
+   vgfit next.csv --config station.toml --ref 0.8 --show-config
+   vgfit next.csv --config station.toml --ref 0.8
+
+``--save-config FILE`` reads the header and exports TOML without fitting or
+writing a plot or report. It records resolved units, column names, CSV
+settings and reusable model, plotting and reporting options. If the next
+file uses different units, override the exported units explicitly. Named
+mappings tolerate reordered columns. Numeric-only headers may require
+position-based mappings.
+
+Local paths, output names, overwrite permission, excluded and highlighted
+sets, and individual gradient and transfer requests are omitted. An explicit
+station label is retained. Existing destinations require ``--overwrite``.
+The input CSV and the configuration being read are protected.
+
+.. rubric:: Validate and preview a fit
+
+.. code-block:: console
+
+   vgfit ties.csv --check
+   vgfit ties.csv --summary-only --transfer 0.710 0 --transfer 0.2 0.8
+   vgfit ties.csv --name reviewed -o results -x 2004/4
+
+``--check`` runs the fit in memory to validate the selected columns, units,
+retained sets, connectivity, loop closure and model estimability. Use
+``--check -q`` to check the exit status silently. Errors still go to standard
+error. Use ``--summary-only`` for predictions or leave-one-set-out analysis.
+Neither mode creates a directory or checks for existing output files.
+
+Inspection counts input and retained rows, distinct retained heights,
+independent differences and redundant ties. Within each retained measurement
+set, a connected group of N levels contributes N minus one independent
+differences. Additional ties are redundant. The command lists repeated
+and reversed height pairs by data row, counting from 1 after the header.
+It keeps consistent redundant ties and reports closure or connectivity
+errors by set. Invalid cells are reported together before checking the sets.
+``--check --json`` includes these counts and row lists under ``inspection``.
+
+Repeat ``--transfer FROM TO`` to display signed gravity differences
+``g(TO) - g(FROM)`` with their standard uncertainties in microgals.
+Enter distinct heights in metres regardless of CSV units. Heights are treated
+as exact. A warning marks each transfer with an endpoint outside the fitted
+height range. Requested transfers and model comparisons appear in the
+terminal, text report and JSON when those outputs are selected. Without
+``--summary-only`` the usual plot and report are also written.
 
 .. rubric:: Input and output
 
 * ``FILE`` gives the tie CSV. Use ``-`` for standard input.
 * ``-n STATION`` or ``--station STATION`` labels the station in the plot and
   report. For standard input it also prefixes the output filenames.
-* ``-o DIR`` or ``--output-dir DIR`` writes to an existing directory.
-  Defaults to the current directory.
+* ``-o DIR`` or ``--output-dir DIR`` creates the directory if needed.
+  The default is the current directory.
+* ``-q`` or ``--quiet`` suppresses the summary and file paths.
+* ``-v`` or ``--verbose`` also shows the selected columns and input units.
 * ``--overwrite`` allows the command to replace existing outputs. By default,
   the command checks the requested output paths and stops if any already exist.
 
-Output names are based on the input filename. For example,
+Select individual outputs with ``--output``. The default selection is
+``plot,report,terminal``. Use ``--output terminal`` for a file-free
+summary. ``--output json`` writes a JSON file with the same basename as
+the report. The existing ``--json`` mode writes JSON to standard output.
+
+.. code-block:: console
+
+   $ vgfit ties.csv --output report,json
+   $ vgfit ties.csv --output plot,residuals --format pdf
+
+Add ``--residuals`` to a normal fit to include a second figure with the
+suffix ``_residuals``. It shows fitted minus observed gravity by height
+and by set, standardized residuals and a normal Q–Q plot. These are
+reconstructed levels, not individual CSV ties. Residuals can be correlated,
+so use the Q–Q plot as a visual check. Undefined scores are omitted.
+
+Use ``--name reviewed`` to write ``reviewed.png`` and ``reviewed.txt``.
+Supply a basename and use ``-o`` for the directory. This leaves the station
+label unchanged.
+
+By default, output names are based on the input filename. For example,
 ``vgfit aboa_2004.csv -n Aboa`` writes ``aboa_2004_vgg_fit.png`` and
 ``aboa_2004_vgg_fit.txt``. With unnamed standard input, the filenames
 are ``vgg_fit.png`` and ``vgg_fit.txt``.
 
-The command prints the paths to the files it saves. Invalid input
+The command prints the two file paths to standard output and a fit summary
+to standard error. Invalid input
 values are identified by source column and data row, counting from 1
 after the CSV header. Connectivity and loop closure errors identify the set.
 
 .. rubric:: CSV format
 
+.. code-block:: console
+
+   vgfit ties.csv --columns set lower upper dg --hu m
+   vgfit survey.csv --delimiter ";" --decimal "," --encoding cp1251 --comment "#"
+   vgfit survey.tsv --delimiter tab --check
+
+The defaults are UTF-8, comma-separated fields, a decimal point and no
+comment marker. UTF-8 byte order marks and whitespace around headers are
+handled automatically. Header names must be unique after trimming. Use
+``--delimiter tab`` for tab-separated input. The decimal and field
+separators must differ. ``--comment`` skips records starting with the
+specified character after optional whitespace. Embedded markers, including
+those in quoted multiline fields, are preserved. The same options are
+available as ``delimiter``, ``decimal``, ``encoding`` and ``comment`` in TOML.
+
+Recognized aliases include ``set`` and ``run_id`` for the set ID,
+``lower_height``, ``reference_height`` and ``from_height`` for the first
+height, ``upper_height``, ``target_height`` and ``to_height`` for the second,
+and ``gravity_difference`` and ``dg`` for gravity change. Unit suffixes
+such as ``h1_m``, ``h2_m`` and ``dg_mgal`` are recognized. Use explicit
+names if multiple descriptive headers could represent the same field.
+
 * ``-c SET H1 H2 DG`` (or ``--columns SET H1 H2 DG``) selects four distinct
-  CSV columns by number, counting from 1. For example, ``-c 1 4 5 6`` reads
+  CSV columns by name or by number, counting from 1. For example, ``-c 1 4 5 6`` reads
   the set ID from column 1, reference and target heights from columns 4
   and 5, and gravity difference from column 6. Omit this option to detect
-  standard or legacy headers automatically.
+  standard or legacy headers automatically. These take precedence over
+  descriptive headers such as ``lower_height_m``, ``upper_height_m`` and
+  ``gravity_difference_ugal``. Supported height suffixes are ``mm``, ``cm``
+  and ``m``. Gravity suffixes are ``ugal`` and ``mgal``. Both heights must
+  use the same unit. Explicit units override header detection, including
+  when selecting columns by number.
 * ``--height-unit UNIT`` sets the input unit for both heights. Defaults to
   ``mm``.
 * ``--gravity-unit UNIT`` sets the input unit for gravity differences.
@@ -467,7 +644,141 @@ after the CSV header. Connectivity and loop closure errors identify the set.
 .. rubric:: Fitting
 
 * ``-d DEGREE`` or ``--degree DEGREE`` sets the polynomial degree. Defaults to 2.
-* ``--exclude-set ID`` omits a set from the primary fit. Repeat for multiple sets.
+* ``-x ID``, ``--exclude ID`` or ``--exclude-set ID`` omits a set from the primary fit. Repeat for multiple sets.
+
+.. rubric:: Gradients and measurement sets
+
+.. code-block:: console
+
+   vgfit ties.csv --gradient 0 0.710 1 --mean-gradient 0.2 1.2
+   vgfit ties.csv --sets --leave-one-set-out --summary-only
+
+The terminal summary includes the fitted coefficients and their standard
+uncertainties. It also shows the local gradient at the plot reference height
+(default 0.710 m). Use ``--verbose`` for the independent difference count,
+CSV mapping and units.
+
+``--gradient`` accepts one or more heights in metres. ``--mean-gradient``
+takes two distinct heights in metres and can be repeated. The local gradient
+is the derivative at a point. The mean gradient is the gravity change divided
+by the signed height difference. Values and standard uncertainties are in
+microgals per metre, treating the supplied heights as exact. The command
+flags extrapolation when a height lies outside the retained range.
+
+``--sets`` lists the retained measurement sets, including campaign prefixes
+when present. Ties count input differences. Levels count reconstructed
+heights within a set. RMS is the square root of the mean squared level
+residual in microgals. With ``--leave-one-set-out`` the table includes the
+maximum absolute transfer shift divided by its primary standard uncertainty.
+When both options are selected, the terminal combines set statistics
+and signed shifts in one table ranked by decreasing transfer ratio. Narrow
+terminals show the measurements on multiple lines per set. The reference
+gradient appears once when it is also requested explicitly. Redirected
+summaries use plain text. Set ``NO_COLOR`` to disable terminal colour.
+
+The requested tables appear in the terminal and text report. JSON exposes
+``reference_gradient``, ``gradients``, ``mean_gradients`` and ``set_summary``.
+
+.. rubric:: Reproducing a fit
+
+The report and JSON ``provenance`` record the input filename and SHA-256
+digest, software version, column mapping, units, degree, excluded sets,
+reference height and a shell-quoted command. Run that command from a
+directory containing a copy of the original CSV. For standard input, pipe
+the same bytes to the command again. The digest includes line endings.
+The replay command omits local input and output directories, overwrite
+permission and verbosity flags. The existing JSON ``source`` field retains
+the supplied input path.
+
+.. rubric:: Compare polynomial degrees
+
+.. code-block:: console
+
+   vgfit ties.csv --compare 1 2 3 --summary-only
+
+Each candidate uses the same retained sets. The command reports residual
+standard deviation, residual degrees of freedom and corrected Akaike
+information criterion (AICc). Lower AICc indicates a better balance of fit
+and model complexity for these data. The primary degree (``-d``, default 2)
+still determines predictions, diagnostics, plot and report. It must be
+estimable even when it is absent from the comparison list.
+
+With known level covariance, the comparison uses AIC on within-set
+contrasts with the supplied covariance. Only the polynomial coefficients
+count towards the penalty. JSON reports ``aic`` and ``delta_aic``.
+The following AICc calculation applies to the default unweighted fit.
+
+The Gaussian likelihood uses independent, orthonormal within-set contrasts
+to remove the floating offsets. The sample size n is the number of retained
+levels summed over sets minus the number of sets. The parameter count k is
+the degree plus one for the variance. AICc adds ``2k(k+1)/(n-k-1)`` to AIC.
+The score is unavailable when n is at most k + 1 or the residual sum of
+squares is zero. A failed candidate does not suppress other rows.
+
+The comparison marks the lowest available AICc. The difference from that
+minimum is shown as dAICc. Akaike weights are proportional to
+``exp(-dAICc / 2)``, normalized over unique, scored candidates only.
+Unavailable scores and weights are shown as ``--`` in text and ``null``
+in JSON. They do not trigger a change of degree.
+
+The solver centers heights at the midpoint of their range and divides
+by the half-range. It transforms coefficients, offsets and their full
+covariance back to the metre basis. Compare ``scaled_condition_number``
+with ``condition_number`` to see how scaling affects conditioning.
+
+The second table reports the rank and condition number of the full
+design matrix, including the set offsets and powers of height in metres.
+The condition number depends on the basis and scaling. Maximum transfer
+standard uncertainty is in microgals for pairs of heights within the
+fitted interval. These values appear in JSON as ``rank``, ``condition_number``
+and ``max_transfer_uncertainty_ugal`` alongside ``delta_aicc`` and
+``akaike_weight``.
+
+To reuse the same validated levels in Python, call
+``FloatingGravityFit.prepare_ties(h1, h2, delta_g, set_id=sets)`` once.
+Pass the returned ``PreparedTies`` to ``fit_prepared`` on each candidate
+fitter. ``fit_with_omissions`` returns the primary fit, the domain transfer
+checks and the held-out tie predictions. Treat the prepared tables as
+read-only. Omitting a whole set preserves the levels of the other sets.
+
+.. rubric:: Machine-readable output
+
+.. code-block:: console
+
+   vgfit ties.csv --json --summary-only --compare 1 2 3 --transfer 0.710 0 > fit.json
+
+``--json`` replaces the terminal summary and file-path messages with one
+JSON object on standard output. Add ``--summary-only`` to skip file creation.
+The ``outputs`` array lists the plot and report when written. Warnings and
+errors use standard error. ``--quiet`` and ``--json`` are mutually exclusive.
+
+Coefficients start at the fixed zero intercept and follow increasing powers
+of height in metres, with gravity in microgals. The covariance matrix and
+coefficient standard uncertainties follow the same order. The result includes
+the fitted range, residual statistics, exclusions, and requested transfers,
+leave-one-set-out diagnostics and comparisons. Missing values use ``null``.
+
+.. rubric:: Quality assessment
+
+.. code-block:: console
+
+   vgfit ties.csv -s --quality --loso --transfer 0.710 0
+   vgfit ties.csv --quality --report-layout readable --report standard
+
+``--quality`` adds a concise assessment to the terminal, text report and
+JSON ``quality`` array. Each entry identifies the check, status and reason.
+The fitter already requires an identifiable model with positive residual
+degrees of freedom. The assessment calls attention to a single residual
+degree of freedom, the minimum possible for estimating variance. It also
+checks the reference height and any requested predictions against the
+retained height interval.
+
+Use ``--loso`` to include set influence. Ratios above one use the same
+criterion as the detailed leave-one-set-out test. The status is ``not_run``
+when this analysis was not requested. Missing ratios are marked ``incomplete``
+and the affected sets are listed. A ``review`` status is advisory. The
+assessment does not exclude observations, change the degree, or certify
+that the fit meets a particular survey accuracy requirement.
 
 .. rubric:: Diagnostics and reporting
 
@@ -475,42 +786,88 @@ after the CSV header. Connectivity and loop closure errors identify the set.
   retained set in turn. For each refit, it finds the starting height in the
   primary fit's measured range where the absolute shift divided by the primary
   transfer standard uncertainty is largest. The report flags a set when this
-  ratio exceeds one. It uses the primary range for every comparison, including
+  ratio exceeds one. The terminal lists sets by decreasing ratio and shows
+  the signed shift at the selected height. Missing values appear as ``--``. It uses the primary range for every comparison, including
   when an omission shortens that range. Omission details show the change in
   maximum transfer standard uncertainty both between heights within that
   range and for transfers from that range to 0.000 m.
-* ``--no-full-fit`` omits the Full fit section, including the parameter table
-  and full regression covariance matrix.
+* ``--report full`` is the default. It includes the full regression parameter
+  and covariance tables, the transfer model and the original observations.
+* ``--report standard`` retains the transfer model, its covariance and
+  original observations, omitting the two full regression tables.
+  ``--no-full-fit`` remains an alias for this level.
+* ``--report brief`` retains the fit summary, reproducibility details,
+  coefficient estimates and standard uncertainties, reference gradient
+  and requested set, gradient and leave-one-set-out diagnostics. It omits
+  the input table and covariance matrices.
+
+Report detail affects the text file only. Terminal output, JSON and plot
+settings are independent.
+
+``--report-layout classic`` keeps the original text layout. Choose
+``--report-layout readable`` for numbered sections, the fitted equation,
+an aligned coefficient table with units and standard uncertainties, and
+requested results near the start of the report. This option works with
+all three detail levels. The standard and full reports keep the original
+full-precision model coefficients and covariance in the transfer section.
 
 .. rubric:: Plotting
 
-* ``--show-legend`` adds an in-plot legend matching markers to the report's set IDs.
-* ``--highlight-set ID`` highlights one measurement set in the plot and mutes
+* ``--legend`` or ``--show-legend`` adds an in-plot legend matching markers to the report's set IDs.
+* ``--highlight ID`` or ``--highlight-set ID`` highlights one measurement set in the plot and mutes
   the others.
-* ``--reference-height METRES`` sets the reference height for the plot's uncertainty
+* ``-r METRES`` or ``--reference-height METRES`` sets the reference height for the plot's uncertainty
   band. Defaults to 0.710 m.
 
-The CLI uses fixed axes for station comparisons. Detrended gravity spans
--10 to 10 microgals, and height spans 0 to 1.4 metres. The fitted curve and
-uncertainty band are drawn over that height range.
+.. code-block:: console
+
+   vgfit ties.csv --style publication --format pdf --legend --symmetric-x
+   vgfit ties.csv --style monochrome --format svg --name print
+
+``--style standard`` keeps the original appearance. ``publication`` uses
+a colourblind-friendly palette and distinct markers. ``monochrome`` uses
+grey tones and marker shapes. Both print styles place the optional set
+legend outside the axes, label the reference height when visible, and
+identify the band as one standard uncertainty on either side of the fit.
+Grey background regions and dashed fit segments mark extrapolation. For
+these styles PNG output uses 300 dpi. PDF and SVG retain vector graphics.
+
+``--symmetric-x`` scales the gravity axis to the same extent on either
+side of zero. An explicit ``--xlim`` takes precedence. Use ``--auto-limits``
+as well to scale the height axis to the measured range.
+
+The corresponding TOML keys are ``style``, ``report_layout``, ``quality``
+and ``symmetric_x``. Use ``--no-quality`` and ``--no-symmetric-x`` to disable
+those booleans for a single run.
+
+By default, detrended gravity spans -10 to 10 microgals and height spans
+0 to 1.4 metres. The command warns when plotted observations fall outside
+the axes. ``--auto-limits`` scales the axes to the data and fitted curve.
+``--xlim MIN MAX`` (microgals) and ``--ylim MIN MAX`` (metres) override
+individual axes, including in automatic mode. The height limits also set
+the range of the curve and uncertainty band. Repeat ``--highlight`` to
+emphasize several sets. Use ``--format pdf`` or ``--format svg`` for
+vector output. The default is PNG.
+
+.. code-block:: console
+
+   vgfit ties.csv --format pdf --auto-limits --highlight 1 --highlight 2
+   vgfit ties.csv --format svg --xlim -15 15 --ylim 0 2 --name wider
 
 To use a different uncertainty reference height, use ``--reference-height``.
 
 .. code-block:: console
 
    vgfit examples/vgfit/makinen2010_table1.csv -n Makinen2010 -o output \
-     -c 1 4 5 6 \
-     --height-unit m --reference-height 0.8
+     -r 0.8
 
 After reviewing the initial report, rerun with the IDs you decide to exclude.
 Use a separate output directory to keep both reports for comparison.
 
 .. code-block:: console
 
-   mkdir -p reviewed
    vgfit examples/vgfit/makinen2010_table1.csv -n Makinen2010 -o reviewed \
-     -c 1 4 5 6 \
-     --height-unit m --exclude-set 2004/4
+     -x 2004/4
 
 The command leaves the input CSV intact. The new report lists the excluded
 sets and retains the original input ties in its data section.

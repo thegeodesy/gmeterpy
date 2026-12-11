@@ -11,7 +11,9 @@ import gmeterpy.units as u
 from gmeterpy import __version__
 from gmeterpy.models.vgg import FloatingGravityFitResults, PolynomialVerticalGravity
 
+from .analysis import Review
 from .input import resolve_columns
+from .tables import gradient_line, quality_lines, review_lines
 
 
 def write_report(
@@ -29,6 +31,9 @@ def write_report(
     review_note: str | None = None,
     exclusion_reasons: Mapping[Hashable, str] | None = None,
     include_full_fit: bool = True,
+    brief: bool = False,
+    readable: bool = False,
+    review: Review | None = None,
 ) -> None:
     r"""Write a vertical gravity fit report.
 
@@ -61,6 +66,12 @@ def write_report(
         Reviewer comments shown in the Review note section.
     exclusion_reasons : mapping, optional
         Reasons keyed by excluded set ID, shown in the fit summary.
+    review : Review, optional
+        CLI provenance and requested gradient and measurement-set tables.
+    readable : bool, optional
+        Use numbered sections and a leading model table.
+    brief : bool, optional
+        Stop after summary, requested diagnostics and coefficient estimates.
     include_full_fit : bool, optional
         Include the parameter table and full regression covariance. Defaults to True.
 
@@ -110,7 +121,6 @@ def write_report(
     covariance = model.covariance
     if covariance is None:
         raise ValueError("Coefficient covariance is required to report uncertainty")
-    transfer_diagnostics = _transfer_diagnostics(model, observed_min, observed_max)
     held_out_check = ""
     if held_out_ties is not None or held_out_transfers is not None:
         held_out_check = _held_out_diagnostics(
@@ -121,7 +131,20 @@ def write_report(
 
     note = (review_note or "").strip()
     with open(path, "w", encoding="utf-8") as f:
-        f.write("Vertical gravity fit report\n\n")
+        section_number = 0
+
+        def heading(title, classic):
+            nonlocal section_number
+            if readable:
+                section_number += 1
+                f.write(f"{section_number}. {title.upper()}\n" + "-" * 72 + "\n")
+            else:
+                f.write(classic)
+
+        if readable:
+            f.write("VERTICAL GRAVITY FIT\n" + "=" * 72 + "\n\n")
+        else:
+            f.write("Vertical gravity fit report\n\n")
         fit_summary = [
             ("Generated at", datetime.now(UTC).isoformat(timespec="seconds")),
             ("gMeterPy version", __version__),
@@ -131,11 +154,28 @@ def write_report(
             ("Data used", usage),
             (
                 "Residual SD",
-                f"{results.s0:.2f} uGal ({degrees_of_freedom:.0f} residual {degree_label} of freedom)",
+                f"{results.residual_sd_ugal:.2f} uGal ({degrees_of_freedom:.0f} residual {degree_label} of freedom)",
             ),
             ("Excluded sets", exclusion_summary),
         ]
-        f.write("Fit summary:\n" + 12 * "*" + "\n")
+        if results.weighted:
+            fit_summary.append(
+                (
+                    "Reduced chi-square",
+                    f"{results.regression.ssr / results.degrees_of_freedom:.6g}",
+                )
+            )
+        if readable or results.weighted:
+            fit_summary.extend(
+                [
+                    ("Design rank", results.regression.model.rank),
+                    (
+                        "Condition (raw / scaled)",
+                        f"{results.regression.condition_number:.5g} / {results.scaled_condition:.5g}",
+                    ),
+                ]
+            )
+        heading("Fit summary", "Fit summary:\n" + 12 * "*" + "\n")
         for label, value in fit_summary:
             f.write(f"{label:<28} {value}\n")
         for set_id in excluded_sets:
@@ -144,13 +184,95 @@ def write_report(
                 f.write(f"  Set {set_id}: {reason}\n")
         f.write("\n")
 
+        if readable:
+            heading("Gravity model", "")
+            terms = ["a1 h"] + [f"a{k} h^{k}" for k in range(2, model.degree + 1)]
+            f.write("g(h) = " + " + ".join(terms) + "   (h in m, g in uGal, a0 = 0)\n")
+            f.write(f"Fitted heights: {observed_min:g} to {observed_max:g} m\n\n")
+            f.write(
+                f"{'Parameter':<14}{'Estimate':>16}{'Std. uncertainty':>20}    Unit\n"
+            )
+            for order, value in enumerate(coefficients[1:], 1):
+                unit = "uGal/m" if order == 1 else f"uGal/m^{order}"
+                sigma = np.sqrt(covariance[order, order])
+                f.write(f"{'a' + str(order):<14}{value:16.6f}{sigma:20.6f}    {unit}\n")
+            if review is not None and review.reference_gradient not in review.gradients:
+                f.write(
+                    "\nReference gradient:"
+                    + gradient_line(review.reference_gradient)
+                    + "\n"
+                )
+            f.write("\n")
+
+        if review is not None:
+            meta = review.provenance
+            requested = review_lines(review)
+            if readable and requested:
+                heading("Requested results", "")
+                f.write("\n".join(requested).lstrip("\n") + "\n\n")
+            if review.quality:
+                heading("Quality assessment", "Quality assessment:\n")
+                f.write("\n".join(quality_lines(review)) + "\n\n")
+            heading("Reproducibility", "Reproducibility:\n")
+            f.write(f"Input file: {meta['input']}\nSHA-256: {meta['sha256']}\n")
+            f.write(
+                "Columns: "
+                + ", ".join(f"{key}={value}" for key, value in meta["columns"].items())
+                + "\n"
+            )
+            f.write(
+                f"Units: heights={meta['height_unit']}, gravity={meta['gravity_unit']}\n"
+            )
+            f.write(f"Reference height: {meta['reference_height_m']:g} m\n")
+            if "weighting" in meta:
+                weight = meta["weighting"]
+                if "file" in weight:
+                    f.write(
+                        f"Level covariance: {weight['file']}\nCovariance SHA-256: {weight['sha256']}\n"
+                    )
+                else:
+                    f.write(
+                        "Level uncertainty columns: "
+                        + ", ".join(weight["columns"])
+                        + "\n"
+                    )
+                f.write(
+                    "Absolute level uncertainties. Parameter covariance is not rescaled by residual variance.\n"
+                )
+            f.write(f"Command: {meta['command']}\n")
+            if not readable:
+                for line in requested:
+                    f.write(line + "\n")
+            f.write("\n")
         if note:
-            f.write("Review note:\n" + 12 * "*" + f"\n{note}\n\n")
+            heading("Review note", "Review note:\n" + 12 * "*" + "\n")
+            f.write(f"{note}\n\n")
         if held_out_check:
-            f.write("Leave-one-set-out test:\n" + 23 * "*" + "\n")
+            heading(
+                "Leave-one-set-out test", "Leave-one-set-out test:\n" + 23 * "*" + "\n"
+            )
             f.write(held_out_check + "\n")
 
-        f.write("Transfer model:\n" + 15 * "*" + "\n")
+        if brief and readable:
+            return
+        if brief:
+            f.write(f"Fitted heights: {observed_min:.3f} to {observed_max:.3f} m\n")
+            f.write(
+                "Coefficients (estimate +/- standard uncertainty, a0 fixed at zero)\n"
+            )
+            for order, value in enumerate(coefficients[1:], 1):
+                unit = "uGal/m" if order == 1 else f"uGal/m^{order}"
+                sigma = np.sqrt(covariance[order, order])
+                f.write(f"  a{order}: {value:.6g} +/- {sigma:.6g} {unit}\n")
+            if review is not None:
+                f.write(
+                    "Reference gradient:"
+                    + gradient_line(review.reference_gradient)
+                    + "\n"
+                )
+            return
+
+        heading("Transfer model", "Transfer model:\n" + 15 * "*" + "\n")
         coefficient_names = [f"a{k}" for k in range(model.degree + 1)]
         height_powers = ["1"]
         height_powers.extend(f"h^{k}" for k in range(1, model.degree + 1))
@@ -177,7 +299,7 @@ def write_report(
             "  u(delta_g) = sqrt(d @ C @ d^T)\n"
             "  These uncertainties treat the transfer heights as exact.\n\n"
         )
-        f.write(transfer_diagnostics)
+        f.write(_transfer_diagnostics(model, observed_min, observed_max))
         f.write(
             "Full-precision coefficients and covariance\n"
             "a0 is fixed at 0.\n"
@@ -205,7 +327,7 @@ def write_report(
                 .rename_axis("Parameter")
                 .reset_index()
             )
-            f.write("Full fit:\n" + 9 * "*" + "\n")
+            heading("Full fit", "Full fit:\n" + 9 * "*" + "\n")
             f.write(
                 "Offset labels give the set ID and reference height where available.\n"
                 + parameter_table.to_string(index=False, float_format="{:z.3f}".format)
@@ -231,8 +353,7 @@ def write_report(
                 if source_columns is not None:
                     populated |= data.columns.isin(source_columns.values())
                 data_table = data.loc[:, populated]
-            f.write("Data:\n")
-            f.write(5 * "*" + "\n")
+            heading("Input observations", "Data:\n" + 5 * "*" + "\n")
             if excluded_sets:
                 f.write("Original input ties, including excluded sets.\n")
             if source_columns is not None:
