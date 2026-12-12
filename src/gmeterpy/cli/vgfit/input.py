@@ -182,10 +182,6 @@ def _headers(stream, args):
 def read_input(path, args):
     """Hash and parse the same input bytes."""
     delimiter = args.delimiter
-    if delimiter == args.decimal:
-        raise ValueError("--delimiter and --decimal must differ")
-    if args.comment == delimiter:
-        raise ValueError("--comment and --delimiter must differ")
     raw = (
         path.read_bytes()
         if path is not None

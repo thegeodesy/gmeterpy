@@ -331,7 +331,7 @@ def gradient_line(row: dict) -> str:
     )
 
 
-def review_lines(review: Review, *, width: int = 120) -> list[str]:
+def review_lines(review: Review) -> list[str]:
     lines = []
     for title, rows in [
         ("Local gradients", review.gradients),
@@ -363,7 +363,6 @@ def review_lines(review: Review, *, width: int = 120) -> list[str]:
         header = f"  {'Set':<{key_width}}  Ties  Levels  Range (m)       RMS (uGal)"
         if influence:
             header += "  Shift (uGal)  Max |shift|/u"
-        compact = len(header) > width
         heading = "Measurement sets"
         rows = review.set_summary
         if influence:
@@ -375,23 +374,13 @@ def review_lines(review: Review, *, width: int = 120) -> list[str]:
                     -(r["transfer_ratio"] or 0),
                 ),
             )
-        lines.extend(["", heading])
-        if not compact:
-            lines.append(header)
+        lines.extend(["", heading, header])
         for row in rows:
             low, high = row["height_range_m"]
             span = f"{low:.3f}-{high:.3f}"
-            if compact:
-                lines.extend(
-                    [
-                        f"  {row['set_id']}  {row['ties']} tie{'s' if row['ties'] != 1 else ''}, {row['levels']} levels",
-                        f"    {span} m, RMS {row['rms_residual_ugal']:.3f} uGal",
-                    ]
-                )
-            else:
-                lines.append(
-                    f"  {row['set_id']!s:<{key_width}}  {row['ties']:4}  {row['levels']:6}  {span:<14}  {row['rms_residual_ugal']:10.3f}"
-                )
+            lines.append(
+                f"  {row['set_id']!s:<{key_width}}  {row['ties']:4}  {row['levels']:6}  {span:<14}  {row['rms_residual_ugal']:10.3f}"
+            )
             if influence:
                 shift = (
                     "--"
@@ -403,10 +392,7 @@ def review_lines(review: Review, *, width: int = 120) -> list[str]:
                     if row["transfer_ratio"] is None
                     else f"{row['transfer_ratio']:.2f}"
                 )
-                if compact:
-                    lines.append(f"    Shift {shift} uGal, max |shift|/u {ratio}")
-                else:
-                    lines[-1] += f"  {shift:>12}  {ratio:>13}"
+                lines[-1] += f"  {shift:>12}  {ratio:>13}"
     lines.extend(omission_lines(review))
     return lines
 

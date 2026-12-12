@@ -10,7 +10,55 @@ import numpy as np
 import pandas as pd
 
 
-def write_outputs(args, result, paths, report, fail):
+def resolve_output_paths(
+    args, input_path: Path | None, station: str
+) -> tuple[dict[str, Path], bool]:
+    """Resolve destinations and check the effective overwrite policy."""
+    if (args.input is not None or input_path is None) and (
+        "/" in station or "\\" in station
+    ):
+        raise ValueError(
+            "Station names used in filenames cannot contain path separators"
+        )
+    stem = station if input_path is None else input_path.stem
+    stem = f"{stem}_vgg_fit" if stem else "vgg_fit"
+    if args.check or args.summary_only:
+        return {}, args.overwrite
+    overwrite = args.overwrite
+    paths = {}
+    if args.input is not None:
+        # v0.0.3 replaces the two station files on repeat runs.
+        paths["plot"] = args.output_dir / f"{station}_all.{args.format}"
+        paths["report"] = args.output_dir / f"vg_{station}_fit_all.txt"
+        if not args.residuals and args.format == "png":
+            overwrite = True
+    else:
+        paths["plot"] = args.output_dir / f"{stem}.{args.format}"
+        paths["report"] = args.output_dir / f"{stem}.txt"
+    if args.residuals:
+        paths["residuals"] = args.output_dir / f"{stem}_residuals.{args.format}"
+    output_paths = list(paths.values())
+    if args.level_covariance and any(
+        path.resolve() == args.level_covariance.resolve() for path in output_paths
+    ):
+        raise ValueError("An output path points to the covariance file")
+    if input_path is not None:
+        source_path = input_path.resolve()
+        if any(path.resolve() == source_path for path in output_paths):
+            raise ValueError(f"An output path points to the input file {args.file}")
+    existing = [path for path in output_paths if path.exists() or path.is_symlink()]
+    if existing and not overwrite:
+        raise ValueError(
+            "Output already exists. Use --overwrite or a different output directory. "
+            + ", ".join(map(str, existing))
+        )
+    for path in existing:
+        if path.is_dir():
+            raise ValueError(f"Output path is a directory: {path}")
+    return paths, overwrite
+
+
+def write_outputs(args, result, paths, report, fail, *, overwrite):
     """Render only requested artifacts before publishing any of them."""
     try:
         args.output_dir.mkdir(parents=True, exist_ok=True)
@@ -26,7 +74,7 @@ def write_outputs(args, result, paths, report, fail):
                 else:
                     _save_figure(args, result, kind, staged)
                 outputs.append((staged, path))
-            _publish_outputs(outputs, overwrite=args.overwrite)
+            _publish_outputs(outputs, overwrite=overwrite)
     except FileExistsError as error:
         fail(f"Output already exists: {error.filename}. Use --overwrite.")
     except (OSError, ValueError) as error:

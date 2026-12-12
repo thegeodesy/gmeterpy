@@ -1130,33 +1130,29 @@ def test_shared_results_and_merged_tables(tmp_path, capsys):
         assert f"{payload['set_summary'][0]['transfer_shift_ugal']:+.2f}" in text
 
 
-@pytest.mark.parametrize(
-    ("encoding", "color"), [("utf-8", True), ("utf-8", False), ("ascii", False)]
-)
-def test_terminal_width_and_fallback(monkeypatch, encoding, color):
+def test_terminal_and_redirected_summaries_match(monkeypatch):
     class Terminal(StringIO):
         def isatty(self):
             return True
 
         @property
         def encoding(self):
-            return encoding
+            return "utf-8"
 
-    stream = Terminal()
-    monkeypatch.setattr("sys.stderr", stream)
+    args = [str(MAKINEN), "-s", "--sets", "--loso", "--transfer", "0.71", "0"]
     monkeypatch.setenv("TERM", "xterm")
     monkeypatch.setenv("COLUMNS", "48")
-    if color:
-        monkeypatch.delenv("NO_COLOR", raising=False)
-    else:
-        monkeypatch.setenv("NO_COLOR", "1")
-    main([str(MAKINEN), "-s", "--sets", "--loso", "--transfer", "0.71", "0"])
-    text = stream.getvalue()
-    assert ("\033[" in text) == color
-    assert ("µGal" in text) == (encoding == "utf-8")
+    terminal = Terminal()
+    monkeypatch.setattr("sys.stderr", terminal)
+    main(args)
+    redirected = StringIO()
+    monkeypatch.setattr("sys.stderr", redirected)
+    main(args)
+    text = terminal.getvalue()
+    assert text == redirected.getvalue()
+    assert "\033[" not in text
     assert "2004/4" in text and "Shift" in text
-    assert max(map(len, re.sub(r"\x1b\[[0-9;]*m", "", text).splitlines())) <= 48
-    text.encode(encoding)
+    text.encode("ascii")
 
 
 def test_historical_plot_export(tmp_path, monkeypatch):

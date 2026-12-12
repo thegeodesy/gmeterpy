@@ -3,6 +3,7 @@
 import argparse
 import shlex
 from functools import partial
+from math import isfinite
 from pathlib import Path
 from typing import ClassVar
 
@@ -310,6 +311,36 @@ def parse_options(
             len(value) != 1 or not value.isascii() or value in '\r\n\0"'
         ):
             parser.error(f"Invalid value for {key!r}: {value!r}")
+    if args.delimiter == args.decimal:
+        parser.error("--delimiter and --decimal must differ")
+    if args.comment == args.delimiter:
+        parser.error("--comment and --delimiter must differ")
+    if not all(map(isfinite, args.gradient)):
+        parser.error("--gradient requires finite heights in metres")
+    if any(not (isfinite(a) and isfinite(b)) or a == b for a, b in args.mean_gradient):
+        parser.error("--mean-gradient requires two distinct finite heights in metres")
+    if args.check and (args.gradient or args.mean_gradient):
+        parser.error("--check cannot be combined with gradient predictions")
+    if args.json and args.quiet:
+        parser.error("--json and --quiet cannot be combined")
+    if args.compare and (args.check or min(args.compare) < 1):
+        parser.error(
+            "--compare requires positive degrees and cannot be used with --check"
+        )
+    for axis in ("xlim", "ylim"):
+        limits = getattr(args, axis)
+        if limits and (not all(map(isfinite, limits)) or limits[0] >= limits[1]):
+            parser.error(f"--{axis} requires two increasing finite limits")
+    if not isfinite(args.reference_height):
+        parser.error("--reference-height must be finite")
+    if args.check and (args.transfer or args.leave_one_set_out):
+        parser.error(
+            "--check cannot be combined with --transfer or --leave-one-set-out"
+        )
+    if args.transfer and any(
+        not (isfinite(a) and isfinite(b)) or a == b for a, b in args.transfer
+    ):
+        parser.error("--transfer requires two distinct finite heights in metres")
     return args
 
 
