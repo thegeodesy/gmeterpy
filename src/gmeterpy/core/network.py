@@ -6,11 +6,12 @@ import numpy as np
 import pandas as pd
 import statsmodels.api as sm
 
+from gmeterpy.analysis import rms
 from gmeterpy.core.adjustment import AdjustmentResults
 from gmeterpy.core.dmatrices import dmatrix_dummy, dmvstack
 from gmeterpy.core.gvalues import GravityValues
 from gmeterpy.core.relative import RelativeReadings, Ties
-from gmeterpy.stats import rms, tau_outlier_test
+from gmeterpy.stats import tau_outlier_test
 
 
 class Network:

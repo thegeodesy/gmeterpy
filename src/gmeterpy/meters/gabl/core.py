@@ -2,10 +2,11 @@
 
 import numpy as np
 import pandas as pd
-from scipy.stats import sigmaclip, t, ttest_ind_from_stats
+from scipy.stats import t, ttest_ind_from_stats
 from tqdm import tqdm
 
 import gmeterpy.units as u
+from gmeterpy.analysis import sigma_clip_mask
 from gmeterpy.core.readings import Readings
 from gmeterpy.corrections import (
     atmospheric_pressure_correction,
@@ -207,9 +208,9 @@ class GABLProject(Readings):
         data["time"] = data.index
         for _, group in data.reset_index(drop=True).groupby(by):
             group = group.copy()
-            _, lower, upper = sigmaclip(group.g_result.values, low=sigma, high=sigma)
-            condition = (group.g_result >= lower) & (group.g_result <= upper)
-            group.loc[~condition, "accepted"] = False
+            # Prior rejections contribute to the limits but stay rejected.
+            within_limits = sigma_clip_mask(group.g_result.values, sigma=sigma)
+            group.loc[~within_limits, "accepted"] = False
             _data = pd.concat([_data, group], ignore_index=True)
         self._data = _data.set_index("time", drop=False).sort_index()
 

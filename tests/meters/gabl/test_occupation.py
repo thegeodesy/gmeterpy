@@ -70,6 +70,20 @@ def make_occupation(we_shift):
     return project, series, offsets
 
 
+def test_filter_includes_prior_rejections_in_limits():
+    project, _, _ = make_occupation(we_shift=0)
+    first = project.data.seance == "north_1"
+    # Both fours are within 2.5 sigma together. Excluding the previously
+    # rejected four from the calculation would reject the other one too.
+    project.data.loc[first, "g_result"] = [0.0] * 9 + [4.0, 4.0]
+    project.data.loc[first & (project.data.nn == 11), "accepted"] = False
+
+    project.filter(sigma=2.5)
+    rows = project.data.loc[project.data.seance == "north_1"]
+    assert rows.accepted.tolist() == [True] * 10 + [False]
+    assert len(project.get_drops(seance="north_1")) == 10
+
+
 @pytest.mark.parametrize(
     ("we_shift", "passes", "expected_error"),
     [(0, True, np.sqrt(30) / 2), (40, False, np.sqrt(30 + 38**2) / 2)],

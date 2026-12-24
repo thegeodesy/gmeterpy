@@ -6,7 +6,7 @@ import matplotlib.ticker as ticker
 import numpy as np
 import pandas as pd
 
-from gmeterpy.stats import rms
+from gmeterpy.analysis import rms
 
 
 def autocorrelation_plot(series, ax=None, **kwds):
