@@ -2,17 +2,17 @@
 
 import numpy as np
 import pandas as pd
-from scipy.stats import t, ttest_ind_from_stats
 from tqdm import tqdm
 
 import gmeterpy.units as u
-from gmeterpy.analysis import arithmetic_mean, sigma_clip_mask, weighted_mean
+from gmeterpy.analysis import sigma_clip_mask
 from gmeterpy.core.readings import Readings
 from gmeterpy.corrections import (
     atmospheric_pressure_correction,
     polar_motion_correction,
 )
 from gmeterpy.meters.freefall.fsol import finite_speed_of_light_correction
+from gmeterpy.meters.gabl import processing
 from gmeterpy.meters.gabl.parser import load_from_path
 from gmeterpy.plotting.absolute import plot_residuals
 
@@ -71,57 +71,10 @@ _corrections = {
 }
 
 
-def t_statistics(x, stderr, n, alpha=0.05):
-    stderr = np.sqrt(stderr**2)
-    std = stderr * np.sqrt(n)
-    t_exp, pval = ttest_ind_from_stats(
-        x[0], std[0], n[0], x[1], std[1], n[1], equal_var=False
-    )
-    df = np.sum(stderr**2) / np.sum(stderr**2 / (n - 2))
-    t_crit = t.ppf(1 - alpha / 2, df)
-    passed = False
-    if pval > alpha:
-        passed = True
-    return (t_exp, pval, t_crit, df, passed)
-
-
-def mean_time(data):
-    return data.time.min() + (data.time - data.time.min()).mean()
-
-
-def group_wmean(group, weighted=True):
-    data = group.g_result.values
-    if len(data) == 1:
-        g_result = data[0]
-        err = group.err.values[0]
-        stdev = group.stdev.values[0]
-    elif weighted:
-        g_result, err = weighted_mean(data, group.err.values, method="external")
-        # GABL reports the scatter of an observation of average weight.
-        stdev = err * np.sqrt(data.size)
-    else:
-        g_result, err = arithmetic_mean(data, group.err.values, method="propagated")
-        stdev = np.std(data, ddof=1)
-
-    mtime = mean_time(group)
-    results = pd.Series(
-        {
-            "g_result": g_result,
-            "date": mtime,
-            "time": mtime,
-            "err": err,
-            "stdev": stdev,
-            "xp": group.xp.mean(),
-            "yp": group.yp.mean(),
-            "pres": group.pres.mean(),
-            "temp": group.temp.mean(),
-            "h_eff": group.h_eff.mean(),
-            "v0": group.v0.mean(),
-            "accepted": group.accepted.sum(),
-            "rejected": group.rejected.sum(),
-        }
-    )
-    return results
+# Preserve the original helper imports from gmeterpy.meters.gabl.core.
+t_statistics = processing.t_statistics
+mean_time = processing.mean_time
+group_wmean = processing.group_wmean
 
 
 class GABLProject(Readings):
@@ -219,69 +172,8 @@ class GABLProject(Readings):
         return self
 
     def mean(self, by=None, corrections=True):
-
-        if by is None:
-            by = ["seance", "azimuth", "series"]
-        if corrections:
-            corrs = sorted(self.corrections.keys())
-        else:
-            corrs = []
-
-        cols = [
-            "seance",
-            "azimuth",
-            "series",
-            "time",
-            "doy",
-            "year",
-            "g_result",
-            *corrs,
-            "xp",
-            "yp",
-            "pres",
-            "temp",
-            "h_eff",
-            "v0",
-            "accepted",
-        ]
-
-        series_rej = self._data.loc[~self._data.accepted, cols].groupby(by)
-        series = self._data.loc[self._data.accepted, cols].groupby(by)
-
-        srs_mean = series.mean(numeric_only=True)
-        srs_mean["time"] = series.apply(
-            lambda x: x.index.min() + (x.index - x.index.min()).to_series().mean()
-        )
-        srs_mean["stdev"] = series.g_result.std()
-        srs_mean["err"] = series.g_result.sem()
-        srs_mean["pres"] = series.pres.median()
-        srs_mean["temp"] = series.temp.median()
-        srs_mean["h_eff"] = series.h_eff.median()
-        srs_mean["v0"] = series.v0.median()
-        srs_mean["accepted"] = series.size()
-        srs_mean["rejected"] = series_rej.size().fillna(0)
-        cols = [
-            "time",
-            "doy",
-            "year",
-            "g_result",
-            "stdev",
-            "err",
-            *corrs,
-            "xp",
-            "yp",
-            "pres",
-            "temp",
-            "h_eff",
-            "v0",
-            "accepted",
-            "rejected",
-        ]
-
-        srs_mean = srs_mean[cols].sort_values("time")
-
-        self._set = GABLSet(srs_mean)
-
+        corrs = self.corrections if corrections else ()
+        self._set = GABLSet(processing.aggregate_drops(self._data, by, corrs))
         return self
 
     def get_residuals(self, by=None):
@@ -444,58 +336,9 @@ class GABLSet:
         self._final = None
 
     def proc(self):
-        # Seances calculation
-        if "seance" in self._data.index.names:
-            seances = self._data.reset_index(drop=False).groupby(["azimuth", "seance"])
-            results = seances.apply(lambda x: group_wmean(x, weighted=True))
-            results["set"] = seances.size()
-            self._seances = results
-
-        results = self._data
-
-        # Combine azimuths
-        az_grouped = results.reset_index().groupby("azimuth")
-        az_result = az_grouped.apply(lambda x: group_wmean(x, weighted=True))
-        az_result["set"] = az_grouped[self._data.index.names[-1]].size()
-
-        az_result = az_result.reset_index(drop=False)
-        self._azimuths = az_result
-
-        def get_azimuth_line(az):
-            if az in ("n", "s"):
-                return "ns"
-            elif az in ("w", "e"):
-                return "we"
-
-        dir_grouped = az_result.set_index("azimuth").groupby(get_azimuth_line)
-        dir_result = dir_grouped.apply(lambda x: group_wmean(x, weighted=False))
-        dir_result["set"] = dir_grouped.set.sum()
-        dir_result["azimuths"] = 2
-        dir_result.index.name = "azimuth"
-        dir_result = dir_result.reset_index(drop=False)
-
-        self._directions = dir_result
-
-        # Final results
-        fin_result = pd.DataFrame(
-            group_wmean(dir_result, weighted=False).to_dict(), index=[0]
-        )
-
-        fin_result["set"] = dir_result.set.sum()
-        fin_result["azimuths"] = dir_result.azimuths.sum()
-
-        if len(self._directions) > 1:
-            # t-statistics
-            self._t_test = t_statistics(
-                dir_result.g_result.values,
-                dir_result.err.values,
-                dir_result.accepted.values,
-            )
-
-            # if not passed
-            if not self._t_test[-1]:
-                d = dir_result.g_result.values[0] - dir_result.g_result.values[1]
-                err = 0.5 * np.sqrt(np.sum(dir_result.err.values**2) + d**2)
-                fin_result["err"] = err
-
-        self._final = fin_result
+        result = processing.process_occupation(self._data)
+        self._seances = result.seances
+        self._azimuths = result.azimuths
+        self._directions = result.directions
+        self._t_test = result.t_test
+        self._final = result.final
