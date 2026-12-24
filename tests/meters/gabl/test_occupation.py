@@ -70,6 +70,15 @@ def make_occupation(we_shift):
     return project, series, offsets
 
 
+def apply_tide_corrections(project):
+    # Supply signed corrections on a one-minute grid. All drops fall between
+    # samples, 15 or 45 seconds after the minute.
+    grid = pd.date_range(START, periods=8 * 60 + 1, freq="min")
+    solid, ocean = tidal_effects((grid - START).total_seconds())
+    project.set_correction("c_tide", pd.Series(-solid, index=grid))
+    project.set_correction("c_ocean", pd.Series(-ocean, index=grid))
+
+
 def test_filter_includes_prior_rejections_in_limits():
     project, _, _ = make_occupation(we_shift=0)
     first = project.data.seance == "north_1"
@@ -91,13 +100,7 @@ def test_filter_includes_prior_rejections_in_limits():
 )
 def test_occupation_with_tides(we_shift, passes, expected_error):
     project, series, offsets = make_occupation(we_shift)
-
-    # Supply signed corrections on a one-minute grid. All drops fall between
-    # samples, 15 or 45 seconds after the minute.
-    grid = pd.date_range(START, periods=8 * 60 + 1, freq="min")
-    solid, ocean = tidal_effects((grid - START).total_seconds())
-    project.set_correction("c_tide", pd.Series(-solid, index=grid))
-    project.set_correction("c_ocean", pd.Series(-ocean, index=grid))
+    apply_tide_corrections(project)
 
     data = project.data.sort_index()
     solid, ocean = tidal_effects((data.index - START).total_seconds())
@@ -167,3 +170,40 @@ def test_occupation_with_tides(we_shift, passes, expected_error):
     assert (final.accepted, final.rejected) == (80, 8)
     assert abs(final.g_result - GRAVITY - we_shift / 2) < 0.001
     assert abs(final.err - expected_error) < 0.001
+
+
+@pytest.mark.parametrize(
+    ("by", "sets"), [(None, 8), (["azimuth"], 4)], ids=["series", "azimuth"]
+)
+def test_occupation_reports(tmp_path, monkeypatch, by, sets):
+    project, _, _ = make_occupation(we_shift=0)
+    apply_tide_corrections(project)
+    project.filter().mean(by=by)
+    project._set.proc()
+
+    monkeypatch.chdir(tmp_path)
+    with pd.option_context("display.float_format", None):
+        project.report()
+
+    files = {"drops.txt", "set.txt", "azimuths.txt", "final.txt"}
+    if by is None:
+        files.add("seances.txt")
+        sessions = (tmp_path / "seances.txt").read_text().split()
+        assert {"north_1", "north_2"} <= set(sessions)
+    assert {path.name for path in tmp_path.glob("*.txt")} == files
+
+    for name in ("drops.txt", "set.txt"):
+        columns = (tmp_path / name).read_text().splitlines()[0].split()
+        assert {"c_tide", "c_ocean", "g_result", "accepted"} <= set(columns)
+
+    summary = tmp_path / "final.txt"
+    azimuths = (tmp_path / "azimuths.txt").read_text()
+    assert "Welch's t-test" in azimuths
+    assert azimuths.endswith(summary.read_text())
+
+    reported = pd.read_csv(summary, sep=r"\s+", index_col=0).iloc[0]
+    assert (reported["set"], reported.accepted, reported.rejected) == (sets, 80, 8)
+    # Both gravity and its reported error are rounded to 0.01 µGal.
+    final = project._set._final.iloc[0]
+    assert abs(reported.g_result - final.g_result) <= 0.005
+    assert abs(reported.err - final.err) <= 0.005
