@@ -1,0 +1,146 @@
+"""Recover gravity from a synthetic GABL occupation with time-varying tides."""
+
+from datetime import datetime, timedelta
+
+import numpy as np
+import pandas as pd
+import pytest
+
+from gmeterpy.meters.freefall.drop import FreeFallDrop
+from gmeterpy.meters.gabl.core import GABLProject
+
+START = datetime(2025, 1, 1, 12)
+GRAVITY = 981_000_000.0  # µGal
+
+
+def tidal_effects(seconds):
+    """Synthetic solid Earth and ocean loading effects on observed gravity (µGal)."""
+    phase = 2 * np.pi * seconds / 86400
+    return 100 * np.sin(2 * phase), 5 * np.cos(phase)
+
+
+def make_occupation(we_shift):
+    # Session, azimuth, series number, mean offset and standard error (µGal).
+    # Series numbering restarts on returning to north.
+    series = [
+        ("north_1", "n", 1, 6, 1),
+        ("south", "s", 1, -7, 1),
+        ("south", "s", 2, 3, 2),
+        ("east", "e", 1, -1 + we_shift, 1),
+        ("east", "e", 2, 14 + we_shift, 2),
+        ("west", "w", 1, -8 + we_shift, 1),
+        ("west", "w", 2, 12 + we_shift, 2),
+        ("north_2", "n", 1, 11, 2),
+    ]
+    drops = []
+    offsets = []
+    t = np.linspace(0, 0.2, 101)  # seconds within a drop
+    for hour, (session, azimuth, number, mean, sem) in enumerate(series):
+        # Five drops on either side at ±3 SEM give exactly the specified
+        # sample SEM. The rising tide masks the first series' outlier.
+        deviations = [-3 * sem] * 5 + [3 * sem] * 5 + [35 if hour == 0 else 1000]
+        for nn, deviation in enumerate(deviations, start=1):
+            seconds = 3600 * hour + 15 + 30 * (nn - 1)
+            solid, ocean = tidal_effects(seconds)
+            offset = mean + deviation
+            offsets.append(offset)
+            g = GRAVITY + offset + solid + ocean
+            distance = 0.45 * t + 0.5 * (g * 1e-8) * t**2
+            meta = {
+                "time": START + timedelta(seconds=seconds),
+                "seance": session,
+                "azimuth": azimuth,
+                "series": number,
+                "nn": nn,
+                "accepted": True,
+                "meter_height": 0.9,
+                "lat": 48,
+                "lon": 15,
+                "height": 250,
+                "xp": 0,
+                "yp": 0,
+                "pres": 750,
+                "temp": 20,
+            }
+            drops.append(FreeFallDrop(t, distance, meta=meta))
+
+    # The trajectories contain no other environmental or propagation effects.
+    project = GABLProject(drops, corrections={})
+    project.proc_drops()
+    return project, series, offsets
+
+
+@pytest.mark.parametrize(
+    ("we_shift", "passes", "expected_error"),
+    [(0, True, np.sqrt(30) / 2), (40, False, np.sqrt(30 + 38**2) / 2)],
+    ids=["consistent-directions", "discrepant-directions"],
+)
+def test_occupation_with_tides(we_shift, passes, expected_error):
+    project, series, offsets = make_occupation(we_shift)
+
+    # Supply signed corrections on a one-minute grid. All drops fall between
+    # samples, 15 or 45 seconds after the minute.
+    grid = pd.date_range(START, periods=8 * 60 + 1, freq="min")
+    solid, ocean = tidal_effects((grid - START).total_seconds())
+    project.set_correction("c_tide", pd.Series(-solid, index=grid))
+    project.set_correction("c_ocean", pd.Series(-ocean, index=grid))
+
+    data = project.data.sort_index()
+    solid, ocean = tidal_effects((data.index - START).total_seconds())
+    # Allow for round-off in the trajectory fits before removing the tides.
+    np.testing.assert_allclose(
+        data.g - GRAVITY, solid + ocean + offsets, rtol=0, atol=0.0001
+    )
+    # Linear interpolation error is bounded by max|f''| * (60 s)² / 8.
+    np.testing.assert_allclose(data.c_tide, -solid, rtol=0, atol=0.001)
+    np.testing.assert_allclose(data.c_ocean, -ocean, rtol=0, atol=0.000012)
+    np.testing.assert_allclose(data.g_result - GRAVITY, offsets, rtol=0, atol=0.001)
+
+    first = data.g.iloc[:11].to_numpy()
+    assert abs(first[-1] - first.mean()) < 3 * first.std()
+    project.filter().mean()
+    rejected = project.data.loc[~project.data.accepted, ["seance", "series", "nn"]]
+    assert list(rejected.itertuples(index=False, name=None)) == [
+        (session, number, 11) for session, _, number, _, _ in series
+    ]
+
+    occupation = project._set
+    assert len(occupation._data) == len(series)
+    for session, azimuth, number, mean, sem in series:
+        row = occupation._data.loc[session, azimuth, number]
+        assert (row.accepted, row.rejected) == (10, 1)
+        assert abs(row.g_result - GRAVITY - mean) < 0.001
+        assert abs(row.err - sem) < 0.001
+
+    occupation.proc()
+    # The two north sessions each have a single series numbered 1.
+    sessions = occupation._seances
+    assert len(sessions) == 5
+    assert abs(sessions.loc[("n", "north_1"), "g_result"] - GRAVITY - 6) < 0.001
+    assert abs(sessions.loc[("n", "north_2"), "g_result"] - GRAVITY - 11) < 0.001
+
+    # SEMs of 1 and 2 give weights in the ratio 4:1. The weighted scatter
+    # gives an azimuth error of 2/5 of the difference between series means.
+    azimuths = occupation._azimuths.set_index("azimuth").loc[["n", "s", "e", "w"]]
+    np.testing.assert_allclose(
+        azimuths.g_result - GRAVITY,
+        [7, -5, 2 + we_shift, -4 + we_shift],
+        rtol=0,
+        atol=0.001,
+    )
+    np.testing.assert_allclose(azimuths.err, [2, 4, 6, 8], rtol=0, atol=0.001)
+
+    # Opposite azimuths and then the two directions have equal weights.
+    pairs = occupation._directions.set_index("azimuth").loc[["ns", "we"]]
+    np.testing.assert_allclose(
+        pairs.g_result - GRAVITY, [1, -1 + we_shift], rtol=0, atol=0.001
+    )
+    np.testing.assert_allclose(pairs.err, [np.sqrt(5), 5], rtol=0, atol=0.001)
+
+    # A failed Welch test adds the squared 38 µGal discrepancy to the
+    # sum of the two directional variances before averaging.
+    assert occupation._t_test[-1] == passes
+    final = occupation._final.iloc[0]
+    assert (final.accepted, final.rejected) == (80, 8)
+    assert abs(final.g_result - GRAVITY - we_shift / 2) < 0.001
+    assert abs(final.err - expected_error) < 0.001
