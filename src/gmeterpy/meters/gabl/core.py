@@ -6,7 +6,7 @@ from scipy.stats import t, ttest_ind_from_stats
 from tqdm import tqdm
 
 import gmeterpy.units as u
-from gmeterpy.analysis import sigma_clip_mask
+from gmeterpy.analysis import arithmetic_mean, sigma_clip_mask, weighted_mean
 from gmeterpy.core.readings import Readings
 from gmeterpy.corrections import (
     atmospheric_pressure_correction,
@@ -91,23 +91,17 @@ def mean_time(data):
 
 def group_wmean(group, weighted=True):
     data = group.g_result.values
-    if len(data) > 1:
-        if weighted:
-            weights = 1 / group.err.values**2
-            g_result = np.average(data, weights=weights)
-            err = np.sqrt(
-                np.sum(weights * (data - g_result) ** 2)
-                / ((data.size - 1) * np.sum(weights))
-            )
-            stdev = err * np.sqrt(data.size)
-        else:
-            g_result = np.mean(data)
-            err = np.sqrt(np.sum(group.err.values**2)) / data.size
-            stdev = np.std(data, ddof=1)
-    else:
-        g_result = group.g_result.values[0]
+    if len(data) == 1:
+        g_result = data[0]
         err = group.err.values[0]
         stdev = group.stdev.values[0]
+    elif weighted:
+        g_result, err = weighted_mean(data, group.err.values, method="external")
+        # GABL reports the scatter of an observation of average weight.
+        stdev = err * np.sqrt(data.size)
+    else:
+        g_result, err = arithmetic_mean(data, group.err.values, method="propagated")
+        stdev = np.std(data, ddof=1)
 
     mtime = mean_time(group)
     results = pd.Series(

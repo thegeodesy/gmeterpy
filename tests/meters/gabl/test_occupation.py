@@ -132,6 +132,11 @@ def test_occupation_with_tides(we_shift, passes, expected_error):
     assert len(sessions) == 5
     assert abs(sessions.loc[("n", "north_1"), "g_result"] - GRAVITY - 6) < 0.001
     assert abs(sessions.loc[("n", "north_2"), "g_result"] - GRAVITY - 11) < 0.001
+    # A one-series session retains the original drop scatter and SEM.
+    for session in ("north_1", "north_2"):
+        original = occupation._data.loc[session, "n", 1]
+        assert sessions.loc[("n", session), "stdev"] == original.stdev
+        assert sessions.loc[("n", session), "err"] == original.err
 
     # SEMs of 1 and 2 give weights in the ratio 4:1. The weighted scatter
     # gives an azimuth error of 2/5 of the difference between series means.
@@ -143,6 +148,7 @@ def test_occupation_with_tides(we_shift, passes, expected_error):
         atol=0.001,
     )
     np.testing.assert_allclose(azimuths.err, [2, 4, 6, 8], rtol=0, atol=0.001)
+    np.testing.assert_allclose(azimuths.stdev, azimuths.err * np.sqrt(2))
 
     # Opposite azimuths and then the two directions have equal weights.
     pairs = occupation._directions.set_index("azimuth").loc[["ns", "we"]]
@@ -150,6 +156,9 @@ def test_occupation_with_tides(we_shift, passes, expected_error):
         pairs.g_result - GRAVITY, [1, -1 + we_shift], rtol=0, atol=0.001
     )
     np.testing.assert_allclose(pairs.err, [np.sqrt(5), 5], rtol=0, atol=0.001)
+    np.testing.assert_allclose(
+        pairs.stdev, np.array([12, 6]) / np.sqrt(2), rtol=0, atol=0.001
+    )
 
     # A failed Welch test adds the squared 38 µGal discrepancy to the
     # sum of the two directional variances before averaging.
