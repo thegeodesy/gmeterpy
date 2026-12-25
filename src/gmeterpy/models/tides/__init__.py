@@ -12,70 +12,144 @@ __all__ = ["solid_earth_tide"]
 def _coordinate(name, value, unit, low, high):
     if not value.isscalar or not np.isrealobj(value) or getattr(value, "mask", False):
         raise ValueError(f"{name} must be a real, unmasked scalar")
+
     number = float(value.to_value(unit))
     if not low <= number <= high:
         raise ValueError(f"{name} must be between {low} and {high} {unit}")
+
     return number
 
 
 @u.quantity_input(latitude=u.deg, longitude=u.deg, height=u.m)
 def solid_earth_tide(time, latitude, longitude, height, *, model="pygtide"):
-    """Compute the solid Earth tide correction to add to observed gravity.
+    """Calculate the solid Earth tide correction at one observing station.
+
+    Add the returned correction to gravity observations that still contain
+    the solid Earth tide. A negative correction reduces the observed value.
+    The resulting gravity is in the zero-tide system. The calculation leaves
+    the observations and any existing corrections unchanged.
 
     Parameters
     ----------
     time : astropy.time.Time
-        Scalar or nonempty vector of UTC epochs from 1972 within the installed
-        IERS B and PyGTide UT1 tables. Leap-second instants are unsupported.
-    latitude, longitude : astropy.units.Quantity
-        Scalar WGS84 geodetic latitude and east longitude in angular units,
-        within [-90, 90] and [-180, 180] degrees respectively.
+        Observation epoch or nonempty one-dimensional array of epochs in
+        UTC. Epochs may be irregular, repeated or out of order. Masked
+        values and instants during a leap second are unsupported. See
+        Notes for the time limits of the installed data.
+    latitude : astropy.units.Quantity
+        WGS84 geodetic latitude of the station, positive north. Supply one
+        angle between -90 and 90 degrees, inclusive.
+    longitude : astropy.units.Quantity
+        WGS84 longitude of the station, positive east. Supply one angle
+        between -180 and 180 degrees, inclusive.
     height : astropy.units.Quantity
-        Scalar WGS84 ellipsoidal height between -500 and 5000 m.
-    model : str, optional
-        Prediction engine. Currently only "pygtide" is supported.
+        Height of the observation point above the WGS84 ellipsoid. Supply
+        one length between -500 and 5000 metres, inclusive. Convert an
+        orthometric height to ellipsoidal height before calling.
+    model : {'pygtide'}, optional
+        Prediction engine. The default and only supported value is
+        ``'pygtide'``, which runs ETERNA PREDICT with the KSM03 catalogue.
 
     Returns
     -------
-    astropy.units.Quantity
-        Additive zero-tide correction in microgal with the shape, order and
-        repetitions of `time`. The result's `info.meta` records the station,
-        model, input file digests and grids. Each block's wave groups contain
-        the lower and upper frequencies in cycles per day, gravimetric factor
-        and phase lead in degrees.
+    correction : astropy.units.Quantity
+        Signed correction in microgals (µGal). A scalar epoch gives a scalar
+        correction. An array gives one value per epoch in the original order,
+        including repetitions.
+
+        ``correction.info.meta`` contains the station coordinates, model
+        version, tide convention, SHA-256 checksums of the input files and
+        a list of prediction blocks. Each block records the start time,
+        duration, sampling interval and wave groups. Each group lists its
+        lower and upper frequencies in cycles per mean solar day, its
+        dimensionless gravimetric factor and its phase lead in degrees.
+
+    Raises
+    ------
+    TypeError
+        If a station coordinate is supplied without a unit.
+    astropy.units.UnitsError
+        If a coordinate has incompatible physical units.
+    ValueError
+        If the station, epochs or model are invalid, a required time table
+        does not cover the calculation, the UTC offsets disagree, or a
+        wave group has an unstable gravimetric factor.
+    RuntimeError
+        If the catalogue, wave groups or predicted time grid fail consistency
+        checks, or a requested correction is missing or nonfinite.
 
     Notes
     -----
-    PyGTide uses ETERNA PREDICT and the KSM03 catalogue [1]_. For each
-    interval we approximate the DDW99 response [2]_ by 26 frequency bands.
-    Each band uses the real factor of its strongest wave and zero phase lead.
-    We interpolate linearly between minute samples, using an hourly grid
-    when every requested epoch in the interval falls on the hour. Gaps of a
-    full day and the 366-day limit split intervals. Changing the interval
-    can change the selected waves and the numerical result.
+    **Sign and tide system.** PyGTide reports the periodic gravity effect
+    positive downwards in nm/s². The additive correction in µGal is the
+    negative of that value divided by ten, plus the direct permanent
+    correction. The calculation excludes the zero-frequency catalogue
+    lines and removes direct permanent attraction once with unit response.
+    Permanent deformation remains in zero-tide gravity [3]_.
 
-    The final IERS B table limits the accepted epochs. ETERNA uses PyGTide's
-    own time files, which can include predicted UT1 values. Dates must precede
-    the last UT1 record (2024-11-23 in the original 0.9.7 distribution).
-    No data are downloaded. Near a harmonic node the grouped
-    model raises ValueError if the degree-mixing term reaches or exceeds
-    the main harmonic in absolute value.
+    **Response model.** The periodic KSM03 lines [1]_ are grouped into
+    26 frequency bands. For each station and prediction interval, the
+    strongest wave in each band sets the real DDW99 factor [2]_. The phase
+    lead is zero. Near a harmonic node, a single factor can become unstable
+    for the entire band. The calculation stops if the degree-mixing term
+    equals or exceeds the main harmonic in absolute value.
 
-    The correction removes direct permanent attraction once and retains
-    permanent deformation [3]_. It excludes ocean loading, polar motion and
-    length-of-day effects. No model uncertainty is estimated. Check which
-    effects are already present before applying the correction.
+    **Sampling.** A full UTC day without observations starts a new block.
+    Each block spans at most 366 consecutive days. If all epochs in a block
+    fall on the hour, the calculation samples the tide hourly. Otherwise it
+    interpolates linearly between one-minute samples. Changing the block
+    boundaries can change the dominant waves and the resulting corrections.
+
+    **Time data.** The calculation runs offline. Epochs must fall within the
+    installed final IERS Bulletin B coverage. ETERNA uses its own UT1 table,
+    which can include predicted values. The original PyGTide 0.9.7 files
+    support this calculation from 1 January 1972 through 22 November 2024.
+    The last UT1 record is needed for interpolation at the next midnight.
+
+    **Concurrent use.** Calls to this function run serially because ETERNA
+    shares state between instances. Avoid calling PyGTide directly from
+    another thread during a prediction.
+
+    Ocean loading, pole tide and length-of-day effects are separate
+    corrections. Check the contents of any existing tide correction before
+    replacing it. This function does not estimate model uncertainty.
 
     References
     ----------
     .. [1] Kudryavtsev (2004), https://doi.org/10.1007/s00190-003-0361-2
     .. [2] Dehant, Defraigne & Wahr (1999), https://doi.org/10.1029/1998JB900051
     .. [3] Wziontek et al. (2021), https://doi.org/10.1007/s00190-020-01438-9
+
+    Examples
+    --------
+    Calculate two corrections at a station 100 m above the ellipsoid.
+
+    >>> from astropy import units as u
+    >>> from astropy.time import Time
+    >>> from gmeterpy.models.tides import solid_earth_tide
+    >>> epochs = Time(["2020-06-01T00:00:00", "2020-06-01T06:00:00"], scale="utc")
+    >>> correction = solid_earth_tide(
+    ...     epochs, latitude=45 * u.deg, longitude=12 * u.deg, height=100 * u.m
+    ... )
+    >>> correction.to_value(u.uGal).round(3).tolist()
+    [-76.647, 11.821]
+
+    For two equal observed values, the first correction decreases gravity
+    and the second increases it. Keep the full precision until reporting.
+
+    >>> observed = [981000000, 981000000] * u.uGal
+    >>> corrected = observed + correction
+    >>> corrected.to_value(u.uGal).round(3).tolist()
+    [980999923.353, 981000011.821]
+    >>> correction.info.meta["blocks"][0]["step_s"]
+    3600
     """
     if model != "pygtide":
         raise ValueError("The only supported solid Earth tide model is 'pygtide'")
+
     if not isinstance(time, Time) or time.scale != "utc":
         raise ValueError("Expected astropy.time.Time in UTC")
+
     if (
         time.ndim > 1
         or not time.size
@@ -83,14 +157,18 @@ def solid_earth_tide(time, latitude, longitude, height, *, model="pygtide"):
         or not np.isfinite(time.jd).all()
     ):
         raise ValueError("Expected an unmasked UTC scalar or nonempty vector")
+
     values, metadata = _pygtide.predict(
         time.reshape(-1).copy(),
         _coordinate("latitude", latitude, u.deg, -90, 90),
         _coordinate("longitude", longitude, u.deg, -180, 180),
         _coordinate("height", height, u.m, -500, 5000),
     )
+
     if values.shape != (time.size,) or not np.isfinite(values).all():
         raise RuntimeError("Incomplete solid Earth tide prediction")
+
     correction = values.reshape(time.shape) * u.uGal
     correction.info.meta = metadata
+
     return correction

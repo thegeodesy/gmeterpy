@@ -27,21 +27,24 @@ EPOCHS = Time(
 
 def test_signed_correction_and_provenance():
     correction = solid_earth_tide(time=EPOCHS, **STATION)
-    assert correction.unit == u.uGal
+
     # PyGTide 0.9.7, 26 KSM03 groups, minus the downward signal in nm/s²
     # divided by ten, plus the direct permanent correction exactly once.
+    assert correction.unit == u.uGal
     np.testing.assert_allclose(
         correction.value,
         [-76.64710036, 11.82068271, -24.81995085, -71.02434468],
         atol=2e-6,
         rtol=0,
     )
+
     meta = correction.info.meta
     assert (meta["model"], meta["version"]) == ("pygtide", "0.9.7")
     assert (meta["potential"], meta["response"]) == ("KSM03", "DDW99")
     assert meta["tide_system"] == "zero-tide"
     assert not meta["pole"] and not meta["lod"]
     assert meta["ellipsoidal_height_m"] == 100
+
     assert set(meta["inputs_sha256"]) == {
         "ksm03.bin",
         "etddt.dat",
@@ -49,13 +52,16 @@ def test_signed_correction_and_provenance():
         "iers_b",
     }
     assert all(len(digest) == 64 for digest in meta["inputs_sha256"].values())
+
     (block,) = meta["blocks"]
     assert block["step_s"] == 60 and block["hours"] == 48
+
     groups = np.asarray(block["groups"])
     assert groups.shape == (26, 4)
     assert groups[0, 0] > 0
     assert np.all(groups[1:, 0] > groups[:-1, 1])
     assert np.all(groups[:, 3] == 0)
+
     json.dumps(meta, allow_nan=False)
 
 
@@ -72,8 +78,9 @@ def test_signed_correction_and_provenance():
 def test_ephemeris_comparison(lat, lon, height, reference):
     # Independent synthesis at the observation epochs using JPL DE440s,
     # degree 2-5 forcing and DDW99 frequency response, in zero-tide µGal.
-    # This tolerance is for these examples only, not a model uncertainty.
+    # The tolerance bounds the differences at these synthetic stations.
     result = solid_earth_tide(EPOCHS, lat * u.deg, lon * u.deg, height * u.m)
+
     np.testing.assert_allclose(result.value, reference, rtol=0, atol=0.03)
 
 
@@ -81,6 +88,7 @@ def test_scalar_and_equivalent_units():
     value = solid_earth_tide(
         EPOCHS[0], np.pi / 4 * u.rad, 720 * u.arcmin, 0.1 * u.km, model="pygtide"
     )
+
     assert value.isscalar
     assert value.to_value(u.uGal) == pytest.approx(-76.64710036, abs=2e-6)
     assert value.info.meta["blocks"][0]["step_s"] == 3600
@@ -96,12 +104,15 @@ def test_time_order_interpolation_and_gaps():
             "2020-06-01T17:23:15.250",
         ]
     )
+
     result = solid_earth_tide(epochs, **STATION)
     values = result.value
+
     assert values[2] == values[4]
     assert values[2] == pytest.approx(
         values[3] + (values[0] - values[3]) * 15.25 / 60, abs=1e-10
     )
+
     assert values[1] == pytest.approx(
         solid_earth_tide(epochs[1], **STATION).value, abs=1e-8
     )
@@ -110,14 +121,17 @@ def test_time_order_interpolation_and_gaps():
 
 def test_block_limit():
     days = np.datetime64("2019-12-31") + np.arange(367)
+
     assert [len(block) for block in _pygtide._blocks(days)] == [366, 1]
 
 
 def test_leap_boundary_and_offline_scope():
     epochs = Time(["2016-12-31T23:59:59", "2017-01-01T00:00:00", "2017-01-01T00:00:01"])
+
     with iers.conf.set_temp("auto_download", True):
         values = solid_earth_tide(epochs, **STATION)
         assert iers.conf.auto_download
+
     np.testing.assert_allclose(
         values.value,
         [110.45228396, 110.45575385, 110.45908436],
@@ -129,10 +143,12 @@ def test_leap_boundary_and_offline_scope():
 def test_stale_time_file_at_interpolation_endpoint(tmp_path, monkeypatch):
     data = tmp_path / "commdat"
     data.mkdir()
+
     # A header and four midnight records spanning the 2016 leap second.
     (data / "etpolut1.bin").write_bytes(pack("=ii", 57752, 5).ljust(5 * 32, b"\0"))
     (data / "etddt.dat").write_text("2015.49589 2457204.50000 68.184\n")
     monkeypatch.setattr(_pygtide.pygtide, "__file__", str(tmp_path / "__init__.py"))
+
     with pytest.raises(ValueError, match="TT minus UTC"):
         solid_earth_tide(Time("2016-12-31T23:59:59.5"), **STATION)
 
@@ -144,7 +160,9 @@ def test_ut1_coverage(monkeypatch):
         "_ut1_range",
         lambda _: (np.datetime64("1962-01-01"), np.datetime64("2020-06-02")),
     )
+
     assert np.isfinite(solid_earth_tide(EPOCHS[2], **STATION).value)
+
     with pytest.raises(ValueError, match=r"UT1 coverage.*2020-06-02"):
         solid_earth_tide(EPOCHS, **STATION)
 
@@ -157,6 +175,7 @@ def test_incomplete_wave_coverage(monkeypatch):
         return groups[1:], intervals
 
     monkeypatch.setattr(_pygtide, "_wave_groups", omit_first_group)
+
     with pytest.raises(RuntimeError, match="wave groups"):
         solid_earth_tide(EPOCHS[0], **STATION)
 
@@ -170,10 +189,12 @@ def test_invalid_engine_output(monkeypatch, corrupt):
         frame = original(self)
         if corrupt == "time":
             return frame.iloc[::-1]
+
         frame["Signal [nm/s**2]"] = np.nan
         return frame
 
     monkeypatch.setattr(engine, "results", invalid_results)
+
     with pytest.raises(RuntimeError, match=r"time grid|Incomplete solid Earth"):
         solid_earth_tide(EPOCHS[0], **STATION)
 
@@ -184,8 +205,10 @@ def test_parallel_stations():
 
     latitudes = [10, 45, -60, 10]
     expected = [predict(lat) for lat in latitudes]
+
     with ThreadPoolExecutor(max_workers=3) as pool:
         actual = list(pool.map(predict, latitudes))
+
     np.testing.assert_array_equal(actual, expected)
 
 
