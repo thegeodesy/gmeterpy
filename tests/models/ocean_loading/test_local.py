@@ -1,6 +1,7 @@
 """Independent geometric controls for local water attraction."""
 
 import json
+from functools import partial
 
 import numpy as np
 import pytest
@@ -84,7 +85,7 @@ def test_split_ring_removes_only_the_inner_height_increment():
     radius = 2224
     height = 80
     earth = 6_371_000
-    land = shapely.box(-2, -2, 0, 2)
+    land = partial(shapely.contains_xy, shapely.box(-2, -2, 0, 2))
     args = (land, np.array([0.0]), np.array([0.0]), 0, 0, height)
     heights = np.array([[3 - 4j]])
     # A zero gauge amplitude is a measurement. It still replaces the atlas.

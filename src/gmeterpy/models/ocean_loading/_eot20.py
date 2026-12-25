@@ -189,16 +189,20 @@ def _station_coefficients(
     """Prepare the ten native gravity waves with their grid and response hashes."""
     from ._convolution import station_weights
 
+    method = "Spherical convolution with Wang PREM and finite-height attraction"
     regional = None
     shoreline = None
     if coastline is not None:
-        from ._coastline import gshhg_land
+        from ._coastline import regional_land
         from ._regional import regional_water
 
-        land, shoreline = gshhg_land(coastline, latitude_deg, longitude_deg)
+        is_land, shoreline = regional_land(coastline, latitude_deg, longitude_deg)
         regional = regional_water(
-            land, _LAT, _LON, latitude_deg, longitude_deg, height_m, local
+            is_land, _LAT, _LON, latitude_deg, longitude_deg, height_m, local
         )
+        method += f", {shoreline.description} (40-80 km taper)"
+        if abs(latitude_deg) > 66:
+            method += ". EOT20 uses FES2014 poleward of 66 degrees"
 
     with _grids(source) as folder:
         paths = {wave: folder / f"{wave}_ocean_eot20.nc" for wave in WAVES}
@@ -216,7 +220,7 @@ def _station_coefficients(
             regional=regional is not None,
         )
         if shoreline is not None:
-            sources += (shoreline,)
+            sources += shoreline.sources
 
         values = []
         distances = []
@@ -229,7 +233,7 @@ def _station_coefficients(
                 distances.append(distance)
             sources += (digest,)
 
-    return tuple(values), sources, max(distances, default=None)
+    return tuple(values), sources, max(distances, default=None), method
 
 
 def eot20_harmonics(
@@ -263,8 +267,9 @@ def eot20_harmonics(
         Omit commas, the BLQ position marker ``lon/lat`` and the comment
         prefix ``$$``.
     latitude_deg, longitude_deg : float
-        WGS84 latitude in degrees north (±66) and longitude in degrees
-        east (±180). The geodetic angles locate the station on the sphere.
+        WGS84 latitude in degrees north (±66 for inland calculations,
+        ±85 with `coastline`) and longitude in degrees east (±180).
+        The geodetic angles locate the station on the sphere.
     height_above_sea_m : float
         Nonnegative sensor height in metres above the water surface used
         for direct attraction. This can differ from ellipsoidal height.
@@ -273,11 +278,15 @@ def eot20_harmonics(
         GABL provider expects the sensor height. This check is independent
         of the attraction calculation and is not stored in BLQ.
     coastline : str or path-like, optional
-        Enable regional integration with the local GSHHG 2.3.7 shapefile
-        ZIP [3]_ or the extracted ``GSHHS_f_L1.shp``. The uncompressed
-        full-resolution level 1 geometry is checked by SHA-256. The site
-        must be on land between 60° S and 66° N. The default (None) keeps
-        the inland calculation and its 90 km exclusion.
+        Enable regional integration with a local provider ZIP or its
+        extracted shapefile. From 60° S through 85° N use GSHHG 2.3.7
+        full-resolution level 1 [3]_ (``GSHHS_f_L1.shp``). South of
+        60° S use the high-resolution SCAR Antarctic Digital Database
+        (ADD) coastline polygons v7.12 [7]_ or v7.13 [8]_. If extracted,
+        keep the matching ``.dbf`` surface table beside the ``.shp`` file.
+        All required files are checked by SHA-256. The station must lie
+        strictly inside land. The default (None) keeps the inland calculation
+        and its 90 km exclusion.
     local_shoreline : str or path-like, optional
         GeoJSON land polygons [4]_ in WGS84 longitude, latitude order
         (degrees). Supply a 2D Polygon, MultiPolygon, Feature or
@@ -312,7 +321,7 @@ def eot20_harmonics(
         K2, Mm and Mf. Each coefficient is A exp(−i g) for amplitude A
         and Greenwich lag g. The result includes SHA-256 digests of the
         ten grids and the two load Love number tables. Regional results
-        also include the shoreline digest and ``max_extrapolation_km``,
+        also include the shoreline file digests and ``max_extrapolation_km``,
         the greatest sample-to-atlas distance across the ten waves.
         A local solution records the disk radius, replaced waves, gauge
         method, planar response in µGal/m and digests of the local inputs.
@@ -335,7 +344,9 @@ def eot20_harmonics(
     Use the default only at independently known inland sites. The 90 km
     screen reserves 80 km for unresolved local attraction and 10 km for
     the half-diagonal of a grid cell. It tests grid support, not shoreline
-    distance. The latitude limit follows the EOT20 altimetry domain [2]_.
+    distance. Beyond the ±66° altimetry domain, EOT20 uses FES2014
+    heights [2]_. Polar stations require a regional shoreline even when
+    the atlas shows no nearby water.
 
     With a coastline, 641 concentric rings with 720 sectors per ring
     replace the global grid inside 40 km. A cosine taper gives the global
@@ -344,7 +355,15 @@ def eot20_harmonics(
     plane scaled by the cosine of station latitude. The search extends
     2.5° in each scaled direction. Inspect the reported distance, especially
     near islands or narrow channels where the nearest node may lie across
-    land. The regional mask excludes inland water and omits Antarctica.
+    land. The 85° station limit bounds distortion in this local plane.
+
+    GSHHG level 1 excludes inland water. The Antarctic calculation tests
+    sector centres in WGS84 Antarctic Polar Stereographic (EPSG:3031).
+    Land, ice shelves, ice tongues and rumples are excluded from the
+    regional water load. Only polygons classified as land can host a
+    station. This ice-front approximation omits tides beneath floating
+    ice. Check the mapped ice front and nearby water against local
+    observations and include the ice in any local dry-area polygons.
 
     Local attraction
     ~~~~~~~~~~~~~~~~
@@ -393,6 +412,12 @@ def eot20_harmonics(
     .. [4] GeoJSON, https://www.rfc-editor.org/rfc/rfc7946
     .. [5] Voigt et al. (2023), https://doi.org/10.1093/gji/ggad147
     .. [6] Van Oosterom and Strackee (1983), https://doi.org/10.1109/TBME.1983.325207
+    .. [7] Gerrish et al. (2026), SCAR ADD v7.12 high-resolution Antarctic
+       coastline polygons, UK Polar Data Centre, CC BY 4.0,
+       https://doi.org/10.5285/13c4d2f1-8903-4d7f-8977-592121975554
+    .. [8] Gerrish et al. (2026), SCAR ADD v7.13 high-resolution Antarctic
+       coastline polygons, UK Polar Data Centre, CC BY 4.0,
+       https://doi.org/10.5285/1c81cf24-576f-43df-be72-a5c7dbb51ffb
 
     Examples
     --------
@@ -415,6 +440,16 @@ def eot20_harmonics(
     ... )
     >>> round(coast.max_extrapolation_km, 2)  # doctest: +SKIP
     22.52
+
+    Use the SCAR v7.12 polygon archive for a station near Syowa, Antarctica.
+
+    >>> polar = eot20_harmonics(  # doctest: +SKIP
+    ...     "EOT20.zip", point="SYK", latitude_deg=-69.0067347222222,
+    ...     longitude_deg=39.5856919444444, height_above_sea_m=21.492,
+    ...     coastline="antarctic.zip",
+    ... )
+    >>> round(polar.max_extrapolation_km, 2)  # doctest: +SKIP
+    15.44
 
     At a harbour, use a detailed land map and nearby gauge within 2,224 m.
 
@@ -439,8 +474,10 @@ def eot20_harmonics(
     _check_geometry(
         latitude_deg, longitude_deg, height_above_sea_m, recorded_elevation_m
     )
-    if abs(latitude_deg) > 66:
-        raise ValueError("EOT20 station latitude must be within ±66°")
+    if abs(latitude_deg) > 85:
+        raise ValueError("Regional EOT20 integration is limited to ±85° latitude")
+    if coastline is None and abs(latitude_deg) > 66:
+        raise ValueError("EOT20 stations beyond ±66° require a regional coastline")
     if height_above_sea_m < 0:
         raise ValueError("Expected a nonnegative sensor height above sea level")
 
@@ -462,7 +499,7 @@ def eot20_harmonics(
             height_above_sea_m,
         )
 
-    values, sources, distance = _station_coefficients(
+    values, sources, distance, method = _station_coefficients(
         source,
         float(latitude_deg),
         float(longitude_deg),
@@ -470,9 +507,6 @@ def eot20_harmonics(
         coastline,
         local,
     )
-    method = "Spherical convolution with Wang PREM and finite-height attraction"
-    if coastline is not None:
-        method += ", GSHHG 2.3.7 full-resolution L1 (40-80 km taper)"
     if local is not None:
         method += ". " + local.method
         sources += local.sources

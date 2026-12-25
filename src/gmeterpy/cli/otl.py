@@ -25,7 +25,9 @@ _MODELS = {
         description=(
             "Supply EOT20.zip, ocean_tides.zip or the ocean_tides directory. "
             "The default is for known inland sites within ±66° latitude. "
-            "For regional integration from 60° S to 66° N supply --coastline. "
+            "With --coastline the latitude limit is ±85°. EOT20 uses FES2014 "
+            "poleward of ±66°. In Antarctica the station must be on mapped "
+            "land. The regional calculation omits water beneath floating ice. "
             "At coastal sites, add --local-shoreline, --tide-gauge and "
             "--local-radius to replace nearby height-dependent attraction."
         ),
@@ -53,9 +55,13 @@ def main(argv=None):
         command line. Specify ``--model`` (currently ``eot20``), a local atlas
         path, a new output path, the station name, WGS84 coordinates in
         degrees and sensor height in metres above the water reference.
-        For EOT20, supply ``--coastline`` with the GSHHG 2.3.7 shapefile
-        archive or its full-resolution level 1 geometry to refine nearby
-        water loads. Without it the inland exclusion remains in force.
+        For EOT20, supply ``--coastline`` to refine nearby water loads
+        at stations within ±85°. Use GSHHG 2.3.7 full-resolution level 1
+        from 60° S northward and SCAR ADD v7.12 or v7.13 high-resolution
+        coastline polygons south of 60° S. Supply the provider ZIP or
+        extracted SHP. SCAR also requires the matching DBF surface table
+        in the same directory. Without a coastline only inland sites
+        within ±66° are supported.
 
         With ``--coastline``, optionally supply ``--local-shoreline`` (WGS84
         GeoJSON land polygons), ``--local-radius`` (metres, positive and
@@ -98,6 +104,11 @@ def main(argv=None):
 
         otl --model eot20 EOT20.zip ME.blq --station ME --lat 60.2172 --lon 24.3958 --height 55.6 --coastline gshhg.zip
 
+    At Ny-Ålesund use GSHHG. At Syowa use the SCAR land and ice mask::
+
+        otl --model eot20 EOT20.zip NY.blq --station NY --lat 78.929567 --lon 11.865360 --height 43.791 --coastline gshhg.zip
+        otl --model eot20 EOT20.zip SYK.blq --station SYK --lat -69.0067347222222 --lon 39.5856919444444 --height 21.492 --coastline antarctic.zip
+
     Use local land polygons and a gauge record at the harbour::
 
         otl --model eot20 EOT20.zip AWI.blq --station AWI --lat 54.17790 --lon 7.89176 --height 2.31 --coastline gshhg.zip --local-shoreline land.geojson --tide-gauge hourly.csv --local-radius 2224
@@ -122,7 +133,11 @@ def main(argv=None):
         "--coastline",
         type=Path,
         metavar="FILE",
-        help="GSHHG 2.3.7 shapefile ZIP or GSHHS_f_L1.shp for regional integration",
+        help=(
+            "regional shoreline ZIP or SHP. South of 60° S use SCAR ADD v7.12 "
+            "or v7.13 high-resolution polygons (keep the DBF with the SHP). "
+            "Elsewhere use GSHHG 2.3.7 full-resolution L1"
+        ),
     )
     parser.add_argument(
         "--local-shoreline",
