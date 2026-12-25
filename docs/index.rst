@@ -472,6 +472,20 @@ values as ``supplied``.
 Examples and support
 --------------------
 
+Run the `GABL ocean loading example
+<https://github.com/thegeodesy/gmeterpy/tree/main/examples/gabl>`_
+from the repository root after installing the checkout.
+
+.. code-block:: sh
+
+   python examples/gabl/ocean_loading.py --output gabl-demo
+
+The example processes 80 synthetic drops with and without ocean loading
+and compares the two final gravity reports. It uses the supplied EOT20
+station file offline. Pass ``--eot20 EOT20.zip`` to calculate the station
+harmonics from the original archive and save the integration diagnostics.
+Use a new output directory for each run.
+
 The `examples <https://github.com/thegeodesy/gmeterpy/tree/main/examples>`_
 follow the development version and may differ from the PyPI release.
 
