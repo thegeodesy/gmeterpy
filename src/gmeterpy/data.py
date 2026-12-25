@@ -22,9 +22,9 @@ class Dataset:
     url : str
         HTTPS download URL for this release.
     size_bytes : int
-        Size of the unmodified ZIP in bytes, for planning disk usage.
+        Size of the unmodified archive in bytes, for planning disk usage.
     sha256 : str
-        Lowercase hexadecimal SHA-256 of the entire ZIP. The model also
+        Lowercase hexadecimal SHA-256 of the entire archive. The model also
         checks its individual inputs when calculating station harmonics.
     citation : str
         Source credit, licence and link to the provider or dataset record.
@@ -49,6 +49,30 @@ DATASETS = MappingProxyType(
             size_bytes=2_330_678_793,
             sha256="bced7af7eb7c34896d4fd04680a751cc9f5a4c7a3c03852997d9263d61e07018",
             citation="Hart-Davis et al. (2021), CC BY 4.0, https://doi.org/10.17882/79489",
+        ),
+        "dtu23": Dataset(
+            title="DTU23 v1 global ocean tide model",
+            filename="DTU23_OceanTide.zip",
+            url="https://ndownloader.figshare.com/files/41815905",
+            size_bytes=454_665_008,
+            sha256="d41e3febe175e297a775cc5e2eed9d1bdb28d9a9d12a1294cf4e3fcbaf220b06",
+            citation="Andersen (2023), CC BY-NC 4.0, https://doi.org/10.11583/DTU.23828874.v1",
+        ),
+        "got5.5": Dataset(
+            title="GOT5.5 ocean and load tides",
+            filename="GOT5.5.tar.gz",
+            url="https://earth.gsfc.nasa.gov/sites/default/files/2024-07/GOT5.5.tar.gz",
+            size_bytes=875_310_842,
+            sha256="4377544bcf0a8a56d93bc44f06ed71767012b29ef0ff96c5dc1cab373f2cc64a",
+            citation="R. D. Ray, NASA GSFC, https://earth.gsfc.nasa.gov/geo/data/ocean-tide-models",
+        ),
+        "re14": Dataset(
+            title="RE14 long-period ocean and load tides",
+            filename="re14_longperiodtides.tar",
+            url="https://earth.gsfc.nasa.gov/sites/default/files/2025-06/re14_longperiodtides.tar",
+            size_bytes=65_069_568,
+            sha256="1c2b9cb3a321d4074ad8dc6350f76865ebc1db8f86e86c183e17c415f0984227",
+            citation="Ray and Erofeeva (2014), NASA GSFC, https://doi.org/10.1002/2013JB010830",
         ),
         "gshhg": Dataset(
             title="GSHHG 2.3.7 shoreline shapefiles",
@@ -137,7 +161,7 @@ def check(name, path=None, *, cache_dir=None):
     name : str
         Case-insensitive key from `DATASETS`, such as ``"eot20"``.
     path : str or path-like, optional
-        Existing ZIP to check in place. By default, use the registered
+        Existing archive to check in place. By default, use the registered
         filename in the cache. Supply either `path` or `cache_dir`.
     cache_dir : str or path-like, optional
         Cache directory. Defaults to the nonempty ``GMETERPY_DATA``
@@ -158,7 +182,7 @@ def check(name, path=None, *, cache_dir=None):
 
     Notes
     -----
-    The hash covers the complete original ZIP, including its metadata.
+    The hash covers the complete original archive, including its metadata.
     A repacked archive, an extracted grid or an individual shapefile
     cannot be verified against this hash. The model readers can still
     accept their supported extracted inputs directly.
@@ -196,11 +220,12 @@ def fetch(name, *, cache_dir=None, progress=False):
     Parameters
     ----------
     name : str
-        Case-insensitive key from `DATASETS`. Use ``"eot20"`` for the tide
-        atlas, ``"gshhg"`` for regional shorelines from 60° S northward,
+        Case-insensitive key from `DATASETS`. Use ``"eot20"``, ``"got5.5"`` or
+        ``"dtu23"`` for ocean heights, ``"re14"`` for long-period tides,
+        ``"gshhg"`` for regional shorelines from 60° S northward,
         or ``"scar-7.12"`` or ``"scar-7.13"`` for Antarctic polygons.
     cache_dir : str or path-like, optional
-        Directory for the original ZIP. Defaults to ``GMETERPY_DATA`` if
+        Directory for the original archive. Defaults to ``GMETERPY_DATA`` if
         set and nonempty, then to the platform cache for gMeterPy.
     progress : bool, optional
         Show download progress on standard error. Default is False.
@@ -208,7 +233,7 @@ def fetch(name, *, cache_dir=None, progress=False):
     Returns
     -------
     pathlib.Path
-        Absolute path to the original ZIP. No files are extracted.
+        Absolute path to the original archive. No files are extracted.
 
     Raises
     ------

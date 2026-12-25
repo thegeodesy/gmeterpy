@@ -68,25 +68,27 @@ class RegionalWater:
     local: "LocalAttraction | None"
     inner_height: np.ndarray | None
 
-    def integrate(self, heights, wave):
+    def integrate(self, heights, wave, *, support=None):
         """Integrate one wave and report the largest sample distance in km.
 
         `heights` holds the selected latitude rows at all atlas longitudes,
-        in complex centimetres. Build the nearest-neighbour search per wave
-        because the supported cells can differ among constituents.
+        in complex centimetres. An explicit boolean `support` mask of
+        the same shape retains genuine wet zeros. Without it, zero marks
+        missing data as in EOT20. Support can differ among constituents.
         """
         replacement = self.local.effects_uGal.get(wave) if self.local else None
         if not self.weights.size:
             return replacement or 0j, 0.0
 
         local = heights[:, self.columns]
-        wet = local != 0
+        wet = local != 0 if support is None else support[:, self.columns]
         if self.east.size > 1 and self.east[0] == self.east[-1]:
             # The repeated Greenwich node is one location. Average the two
             # heights when both exist. Opposite phases can cancel exactly
             # without turning a supported ocean node into land.
-            pair = local[:, [0, -1]]
-            count = np.count_nonzero(pair, axis=1)
+            valid = wet[:, [0, -1]]
+            pair = np.where(valid, local[:, [0, -1]], 0)
+            count = np.count_nonzero(valid, axis=1)
             local[:, 0] = pair.sum(axis=1) / np.maximum(count, 1)
             wet[:, 0] = count > 0
             wet[:, -1] = False

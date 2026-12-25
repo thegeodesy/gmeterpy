@@ -36,16 +36,18 @@ def _response():
     return scale, factors[-1], _elastic_spline(factors), response.source_sha256
 
 
-def _area(latitude, longitude):
-    """Cell areas divided by 4πR² on a regular grid including both meridians."""
+def _area(latitude, longitude, rows=slice(None)):
+    """Cell areas divided by 4πR² on a global, regular grid."""
     half = (latitude[1] - latitude[0]) / 2
-    north = np.minimum(latitude + half, np.pi / 2)
-    south = np.maximum(latitude - half, -np.pi / 2)
+    north = np.minimum(latitude[rows] + half, np.pi / 2)
+    south = np.maximum(latitude[rows] - half, -np.pi / 2)
     strip = np.sin(north) - np.sin(south)
 
-    # The two boundary columns can carry different heights.
+    # EOT20 repeats the Greenwich node. GOT5.5 and RE14 each store it
+    # once and need a full cell at both ends of the longitude array.
     width = np.full(longitude.size, longitude[1] - longitude[0])
-    width[[0, -1]] *= 0.5
+    if np.isclose(longitude[-1] - longitude[0], 2 * np.pi):
+        width[[0, -1]] *= 0.5
     return np.outer(strip, width) / (4 * np.pi)
 
 
@@ -86,20 +88,29 @@ def station_weights(
     """
     lat, lon = np.deg2rad([lat_deg, lon_deg])
     phi, lam = np.deg2rad(latitude), np.deg2rad(longitude)
-    haversine = np.sin((phi[:, None] - lat) / 2) ** 2 + (
-        np.cos(phi[:, None]) * np.cos(lat) * np.sin((lam - lon) / 2) ** 2
-    )
-    chord = 2 * np.sqrt(np.clip(haversine, 0, 1))
-    area = _area(phi, lam)
-    if regional:
-        excluded = None
-        nearby = chord <= 2 * np.sin(REGIONAL_RADIUS_M / (2 * _RADIUS_M))
-        distance = 2 * _RADIUS_M * np.arcsin(chord[nearby] / 2)
-        area[nearby] *= 1 - regional_fraction(distance)
-    else:
-        excluded = chord <= 2 * np.sin(exclusion_m / (2 * _RADIUS_M))
-        area[excluded] = 0
+    weights = np.empty((phi.size, lam.size))
+    excluded = None if regional else np.empty(weights.shape, dtype=bool)
+    east = np.sin((lam - lon) / 2) ** 2
 
-    # Avoid evaluating the singular kernel at a dry or replaced node.
-    chord[area == 0] = 1
-    return gravity_weights(chord, area, height_m), excluded, _response()[-1]
+    # DTU23 has over 16 million nodes. Keep one reusable weight array
+    # and limit the temporary geometry and kernel arrays to a strip.
+    for start in range(0, phi.size, 96):
+        rows = slice(start, start + 96)
+        north = phi[rows, None]
+        haversine = np.sin((north - lat) / 2) ** 2 + np.cos(north) * np.cos(lat) * east
+        chord = 2 * np.sqrt(np.clip(haversine, 0, 1))
+        area = _area(phi, lam, rows)
+
+        if regional:
+            nearby = chord <= 2 * np.sin(REGIONAL_RADIUS_M / (2 * _RADIUS_M))
+            distance = 2 * _RADIUS_M * np.arcsin(chord[nearby] / 2)
+            area[nearby] *= 1 - regional_fraction(distance)
+        else:
+            excluded[rows] = chord <= 2 * np.sin(exclusion_m / (2 * _RADIUS_M))
+            area[excluded[rows]] = 0
+
+        # Avoid evaluating the singular kernel at a dry or replaced node.
+        chord[area == 0] = 1
+        weights[rows] = gravity_weights(chord, area, height_m)
+
+    return weights, excluded, _response()[-1]
