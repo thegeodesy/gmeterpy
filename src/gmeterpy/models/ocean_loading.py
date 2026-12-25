@@ -14,7 +14,7 @@ from ._earth_orientation import select_earth_orientation
 
 __all__ = ["OceanLoadingHarmonics", "ocean_loading"]
 
-_WAVES = {"Q1", "O1", "P1", "K1", "N2", "M2", "S2", "K2", "MM", "MF"}
+_WAVES = {"Q1", "O1", "P1", "K1", "N2", "M2", "S2", "K2", "MM", "MF", "SSA"}
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -45,7 +45,10 @@ class OceanLoadingHarmonics:
         atlas heights or "wet" for subtraction of the wet-area mean.
     constituents : tuple of str
         Distinct names in coefficient order. Select one or more of Q1, O1,
-        P1, K1, N2, M2, S2, K2, MM and MF. MM and MF are dynamical tides.
+        P1, K1, N2, M2, S2, K2, MM, MF and SSA. Use SSA for the solar
+        semiannual constituent Ssa. Its coefficient can include seasonal
+        effects depending on the atlas. Long-period terms are evaluated
+        only when supplied.
     coefficients_uGal : tuple of complex
         One finite gravity coefficient per constituent, in µGal. For
         amplitude A and Greenwich phase lag g, use A exp(−i g). Equivalently,
@@ -54,10 +57,9 @@ class OceanLoadingHarmonics:
     recorded_elevation_m : float, optional
         Elevation expected in the instrument record, in metres. When
         omitted the expected elevation is ``height_above_sea_m``.
-    solution_sha256 : str, optional
-        SHA-256 of the prepared station solution, when loaded from a file.
     source_sha256 : tuple of (str, str), optional
-        Source names and SHA-256 digests recorded during preparation.
+        Source names and SHA-256 digests recorded during preparation or
+        import. For gravity BLQ, the digest covers the whole input file.
 
     Raises
     ------
@@ -87,7 +89,6 @@ class OceanLoadingHarmonics:
     constituents: tuple[str, ...]
     coefficients_uGal: tuple[complex, ...]
     recorded_elevation_m: float | None = None
-    solution_sha256: str | None = None
     source_sha256: tuple[tuple[str, str], ...] = ()
 
     def __post_init__(self):
@@ -119,8 +120,6 @@ class OceanLoadingHarmonics:
         ):
             raise ValueError("Expected one finite gravity coefficient per constituent")
 
-        if self.solution_sha256 is not None:
-            _check_digest(self.solution_sha256)
         if not isinstance(self.source_sha256, tuple) or any(
             not isinstance(pair, tuple) or len(pair) != 2 for pair in self.source_sha256
         ):
@@ -210,8 +209,10 @@ def ocean_loading(time, harmonics, *, earth_orientation="final"):
     of z f exp(i (G + u)). The correction is the negative sum of these
     effects. pyTMD supplies the Greenwich arguments G and FES nodal factors
     f and u using UT1 for Earth rotation and TT for ephemeris time [1]_.
-    No minor waves are inferred. The FES nodal convention is independent
-    of the atlas that supplied the ocean heights. On first import pyTMD
+    For SSA the argument is twice the mean longitude of the Sun in TT,
+    with unit nodal amplitude and zero nodal phase. No minor waves are
+    inferred. The FES nodal convention is independent of the atlas that
+    supplied the ocean heights. On first import pyTMD
     creates its user cache directory. On a read-only home directory set
     ``PYTMD_CACHE_DIR`` to a writable directory before prediction.
 
@@ -270,7 +271,6 @@ def ocean_loading(time, harmonics, *, earth_orientation="final"):
         "phase": "Greenwich",
         "nodal": "FES",
         "prediction": "pyTMD " + version("pyTMD"),
-        "solution_sha256": harmonics.solution_sha256,
         "source_sha256": dict(harmonics.source_sha256),
         "earth_orientation": table.metadata,
         "inputs_sha256": table.inputs_sha256,

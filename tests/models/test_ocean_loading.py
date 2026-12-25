@@ -92,6 +92,20 @@ def test_solar_semidiurnal_sign_phase_and_time_order():
     assert values[0] == values[2]
 
 
+def test_solar_semiannual_argument_at_j2000():
+    # At TT J2000 the ASTRO5 mean solar longitude h is 280.4662556°.
+    # Ssa has argument 2h and no nodal modulation.
+    epoch = Time("2000-01-01T11:58:55.816", scale="utc")
+    ssa = replace(STATION, constituents=("SSA",), coefficients_uGal=(2 - 3j,))
+    phase = np.deg2rad(2 * 280.4662556)
+    expected = -2 * np.cos(phase) - 3 * np.sin(phase)
+
+    result = ocean_loading(epoch, ssa)
+
+    assert result.to_value(u.uGal) == pytest.approx(expected, abs=1e-10)
+    assert result.info.meta["constituents"] == ("SSA",)
+
+
 def test_register_as_one_correction_in_observation_units():
     times = pd.date_range("2020-06-01", periods=3, freq="6h")
     data = pd.DataFrame({"g": 20.0, "c_tide": -1.0}, index=times)
@@ -124,7 +138,6 @@ def test_register_as_one_correction_in_observation_units():
         {"constituents": ("M2",), "coefficients_uGal": (complex(1, np.nan),)},
         {"coefficients_uGal": (1,)},
         {"source_sha256": (("atlas", "unknown"),)},
-        {"solution_sha256": "abc"},
     ],
 )
 def test_invalid_station(changes):
