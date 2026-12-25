@@ -447,11 +447,15 @@ class Readings:
                 return self.quantity(value)
         return copy.deepcopy(value)
 
+    def _evaluate_model(self, name, source, kwargs):
+        """Evaluate a model on the staged rows before storing its gravity term."""
+        return source(**{key: self._argument(arg) for key, arg in kwargs.items()})
+
     def _update_correction(self, name):
         source, kwargs = self._corrections[name]
         value = source
         if callable(source):
-            value = source(**{key: self._argument(arg) for key, arg in kwargs.items()})
+            value = self._evaluate_model(name, source, kwargs)
             if isinstance(value, str) or value is None:
                 raise TypeError("A correction model must return numeric values")
         elif isinstance(value, str):

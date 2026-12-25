@@ -1,5 +1,7 @@
 #!/usr/bin/env python
 
+from contextlib import contextmanager
+
 import numpy as np
 import pandas as pd
 from tqdm import tqdm
@@ -9,7 +11,7 @@ from gmeterpy.analysis import sigma_clip_mask
 from gmeterpy.core.readings import Readings
 from gmeterpy.corrections import atmospheric_pressure_correction
 from gmeterpy.meters.freefall.fsol import finite_speed_of_light_correction
-from gmeterpy.meters.gabl import processing
+from gmeterpy.meters.gabl import corrections, processing
 from gmeterpy.meters.gabl.parser import load_from_path
 from gmeterpy.models.polar_motion import polar_motion_correction
 from gmeterpy.plotting.absolute import plot_residuals
@@ -88,12 +90,12 @@ class GABLProject(Readings):
         if not args and kwargs.get("data") is None:
             kwargs.setdefault("corrections", _corrections)
 
-        super().__init__(*args, **kwargs)
-
         self._drops = drops
         self._set = None
-
+        self._needs_filter = False
         self._path = None
+
+        super().__init__(*args, **kwargs)
 
     @classmethod
     def load(cls, path, **kwargs):
@@ -112,18 +114,39 @@ class GABLProject(Readings):
         return data
 
     def proc_drops(self, before=0, after=0, **kwargs):
+        """Fit the trajectories and prepare one row per drop for correction.
+
+        Parameters
+        ----------
+        before, after : int, optional
+            Numbers of samples to discard at the start and end of each
+            trajectory. Both default to zero.
+        **kwargs
+            Arguments for `FreeFallDrop.fit`, including the adjustment
+            method (``model="OLS"`` by default) and vertical gradient.
+
+        Returns
+        -------
+        None
+            Replaces the raw drops with their fits. The table contains
+            fitted gravity ``g`` and corrected gravity ``g_result`` in µGal.
+            Use `set_correction` to select further models before filtering.
+
+        Notes
+        -----
+        The observation index must represent UTC after the instrument
+        clock offset has been applied. A drop retains its identity through
+        grouping even when several observations have the same timestamp.
+        """
         data = []
         for nn, drop in tqdm(enumerate(self._drops), total=len(self._drops)):
             drop.truncate(before, after)
             drop = drop.fit(**kwargs)
-            # data = data.append(pd.Series({**drop.results, **drop._model._meta}),
-            #                   ignore_index=True)
-            # data = pd.concat([data, pd.Series({**drop.results, **drop._model._meta})],
-            #                   axis=1)
             data.append(pd.Series({**drop.results, **drop._model._meta}))
             self._drops[nn] = drop
 
         data = pd.DataFrame(data)
+        data["_drop_index"] = data.index
         data["accepted"] = data["accepted"].astype(bool)
         if (
             np.any(
@@ -138,7 +161,7 @@ class GABLProject(Readings):
             raise ValueError("Station coordinates are not the same for drops")
         data["jd"] = data.set_index("time").index.to_julian_date()
         data.rename(columns={"g0": "g"}, inplace=True)
-        self._data = data.sort_values(["time"]).set_index("time")
+        self._data = data.sort_values("time", kind="stable").set_index("time")
         self._update_g_result()
         self.h_eff()
 
@@ -148,34 +171,173 @@ class GABLProject(Readings):
         self._data["series"] = self._data["series"].astype(int)
         self._data["nn"] = self._data["nn"].astype(int)
 
+    def _uses_iers_poles(self):
+        source, _ = self._corrections.get("c_polar", (None, {}))
+        return source is corrections.polar_motion
+
+    def _recalculate(self, changed):
+        poles = {"xp", "yp"}
+        if self._uses_iers_poles():
+            if poles & (changed | self._corrections.keys()):
+                raise ValueError("The IERS model supplies both xp and yp")
+
+            # Retain the original pole values as columns so they follow
+            # their drops through grouping, sorting and repeated epochs.
+            if not self._had_iers_poles:
+                for key in poles.intersection(self._data):
+                    self._store_quantity("_input_" + key, self.quantity(key))
+        elif self._had_iers_poles:
+            for key in poles:
+                saved = "_input_" + key
+                self._data.pop(key)
+                self._column_meta.pop(key)
+                self.units.pop(key)
+                if saved in self._data:
+                    self._data[key] = self._data.pop(saved)
+                    self._column_meta[key] = self._column_meta.pop(saved)
+                    self.units[key] = self.units.pop(saved)
+            changed.update(poles)
+
+        super()._recalculate(changed)
+
+    def _inputs(self, name):
+        inputs = super()._inputs(name)
+        # Models reading either reported pole must run after the IERS lookup.
+        if inputs & {"xp", "yp"} and self._uses_iers_poles():
+            inputs.add("c_polar")
+        return inputs
+
+    def _evaluate_model(self, name, source, kwargs):
+        if source is corrections.solid_earth_tide and name != "c_tide":
+            raise ValueError("Register the solid Earth tide as c_tide")
+        if source is corrections.polar_motion and name != "c_polar":
+            raise ValueError("Register polar motion as c_polar")
+
+        result = super()._evaluate_model(name, source, kwargs)
+        if isinstance(result, corrections.PolarMotion):
+            if source is not corrections.polar_motion:
+                raise ValueError(
+                    "Register the polar_motion provider directly as c_polar"
+                )
+            self._store_quantity("xp", result.xp)
+            self._store_quantity("yp", result.yp)
+            return result.correction
+        return result
+
+    @contextmanager
+    def _correction_edit(self):
+        """Discard derived results only after a successful correction edit."""
+        with super()._correction_edit() as edited:
+            edited._had_iers_poles = (
+                self._uses_iers_poles() and "c_polar" in self._column_meta
+            )
+            yield edited
+
+            # Removing a term normally needs only a new sum. Removing the
+            # IERS term also changes the input pair for any dependent models.
+            if edited._had_iers_poles and "c_polar" not in edited.corrections:
+                edited._recalculate({"xp", "yp"})
+
+            screened = "_sigma_rejected" in self._data
+            rescreen = screened and not self._data.g_result.equals(
+                edited._data.g_result
+            )
+            if rescreen:
+                rejected = edited._data.pop("_sigma_rejected")
+                edited._data["accepted"] = edited._data.accepted | rejected
+
+        self._set = None
+        if rescreen:
+            self._needs_filter = True
+            self._sync_acceptance()
+
+    def _sync_acceptance(self):
+        if self._drops:
+            for index, accepted in zip(
+                self._data["_drop_index"], self._data.accepted, strict=True
+            ):
+                self._drops[index]._model._meta["accepted"] = bool(accepted)
+
     def filter(self, by=None, sigma=3.0):
-        # filter drops in series by sigma-rule
+        """Screen corrected gravity within each group of drops.
+
+        Parameters
+        ----------
+        by : str or list of str, optional
+            Grouping columns. The default screens each series separately
+            within its azimuth and session.
+        sigma : float, optional
+            Symmetric clipping limit in population standard deviations.
+            The default is 3.0. Values on the limits are retained.
+
+        Returns
+        -------
+        GABLProject
+            This project, with acceptance flags updated in the table and
+            fitted drops. Rows are sorted by time. Previous means expire.
+
+        Notes
+        -----
+        Previously excluded drops contribute to the limits and remain
+        excluded. Changing corrected gravity clears only exclusions made
+        by this filter. Repeat the screening with the desired grouping and
+        limit before calculating new means.
+        """
         if by is None:
             by = ["azimuth", "seance", "series"]
-        _data = pd.DataFrame()
+
         data = self._data.copy()
         data["time"] = data.index
-        for _, group in data.reset_index(drop=True).groupby(by):
-            group = group.copy()
-            # Prior rejections contribute to the limits but stay rejected.
-            within_limits = sigma_clip_mask(group.g_result.values, sigma=sigma)
-            group.loc[~within_limits, "accepted"] = False
-            _data = pd.concat([_data, group], ignore_index=True)
-        self._data = _data.set_index("time", drop=False).sort_index()
+        groups = data.groupby(by, dropna=False)
+        within_limits = groups.g_result.transform(sigma_clip_mask, sigma=sigma)
+        newly_rejected = data.accepted & ~within_limits
+        data["_sigma_rejected"] = data.get("_sigma_rejected", False) | newly_rejected
+        data["accepted"] = data.accepted & within_limits
 
-        accepted = self._data["accepted"].values
-        rejected_idx = np.where(~accepted)[0]
-        for idx, drop in enumerate(self._drops):
-            if idx in rejected_idx:
-                drop._model._meta["accepted"] = False
-            else:
-                drop._model._meta["accepted"] = True
-
+        self._data = data.sort_index(kind="stable")
+        self._sync_acceptance()
+        self._needs_filter = False
+        self._set = None
         return self
 
+    def _reporting_data(self):
+        """Express the active pole coordinates in the report's arcseconds."""
+        data = self._data.copy(deep=False)
+        for key in ("xp", "yp"):
+            if self.units.get(key, u.arcsec) != u.arcsec:
+                data[key] = self.quantity(key).to_value(u.arcsec)
+        return data
+
     def mean(self, by=None, corrections=True):
+        """Summarise accepted drops using their current corrected gravity.
+
+        Parameters
+        ----------
+        by : list of str, optional
+            Grouping columns. The default forms one mean per session,
+            azimuth and series.
+        corrections : bool, optional
+            Include the means of individual correction columns in the
+            output by default. This does not change the gravity being averaged.
+
+        Returns
+        -------
+        GABLProject
+            This project with a new set of means and standard errors in µGal.
+
+        Raises
+        ------
+        RuntimeError
+            If corrections changed the gravity used for the last screening.
+            Call `filter` again before computing means.
+        """
+        if self._needs_filter:
+            raise RuntimeError("Corrected gravity changed. Run filter() again first.")
+
         corrs = self.corrections if corrections else ()
-        self._set = GABLSet(processing.aggregate_drops(self._data, by, corrs))
+        self._set = GABLSet(
+            processing.aggregate_drops(self._reporting_data(), by, corrs)
+        )
         return self
 
     def get_residuals(self, by=None):
@@ -215,7 +377,25 @@ class GABLProject(Readings):
         self._data = data.set_index("time")
 
     def report(self):
-        data = self._data.copy().reset_index(drop=True)
+        """Write the current drop and occupation results to text files.
+
+        Returns
+        -------
+        None
+            Overwrites ``drops.txt``, ``set.txt``, ``azimuths.txt`` and
+            ``final.txt`` in the working directory. Session summaries, if
+            available, are written to ``seances.txt``.
+
+        Raises
+        ------
+        RuntimeError
+            If the current drop table has no processed occupation. Compute
+            means and process the set again after editing corrections.
+        """
+        if self._set is None or self._set._final is None:
+            raise RuntimeError("Calculate means and process the occupation first.")
+
+        data = self._reporting_data().reset_index(drop=True)
         corrs = sorted(self.corrections.keys())
 
         cols = [
