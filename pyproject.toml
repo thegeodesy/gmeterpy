@@ -29,6 +29,7 @@ dependencies = [
   "networkx",
   "numpy",
   "pandas",
+  "pyerfa",
   "scipy",
   "statsmodels",
   "tqdm",
