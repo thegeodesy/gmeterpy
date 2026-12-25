@@ -4,7 +4,6 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 import numpy as np
-import shapely
 from scipy.spatial import cKDTree
 
 from ._convolution import (
@@ -18,7 +17,7 @@ if TYPE_CHECKING:
     from ._local import LocalAttraction
 
 
-def _water_nodes(land, lat_deg, lon_deg, *, resolution=2, radius_m=None):
+def _water_nodes(is_land, lat_deg, lon_deg, *, resolution=2, radius_m=None):
     """Locate wet annular sectors, retaining longitudes across the date line."""
     edges_m = np.r_[0, np.geomspace(0.2, REGIONAL_RADIUS_M, 320 * resolution + 1)]
     edges = edges_m / _RADIUS_M
@@ -38,7 +37,7 @@ def _water_nodes(land, lat_deg, lon_deg, *, resolution=2, radius_m=None):
     )
     latitude = np.rad2deg(phi)
     longitude = lon_deg + np.rad2deg(delta)
-    ring, sector = np.where(~shapely.contains_xy(land, longitude, latitude))
+    ring, sector = np.where(~is_land(longitude, latitude))
 
     # Exact sector area divided by 4πR², including partial regional weights.
     taper = regional_fraction(mid * _RADIUS_M)
@@ -107,10 +106,14 @@ class RegionalWater:
         return complex(value), float(max_km)
 
 
-def regional_water(land, latitude, longitude, lat_deg, lon_deg, height_m, local=None):
+def regional_water(
+    is_land, latitude, longitude, lat_deg, lon_deg, height_m, local=None
+):
     """Prepare the wet mesh and the atlas search window for one station."""
     radius = local.radius_m if local else None
-    phi, lam, angle, area, inner = _water_nodes(land, lat_deg, lon_deg, radius_m=radius)
+    phi, lam, angle, area, inner = _water_nodes(
+        is_land, lat_deg, lon_deg, radius_m=radius
+    )
     chord = 2 * np.sin(angle / 2)
     weights = gravity_weights(chord, area, height_m)
 

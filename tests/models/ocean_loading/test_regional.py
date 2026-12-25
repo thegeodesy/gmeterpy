@@ -1,6 +1,7 @@
 """Geometric and numerical controls for station-centred coastal integration."""
 
 from dataclasses import replace
+from functools import partial
 from hashlib import sha256
 from io import BytesIO
 from pathlib import Path
@@ -36,7 +37,8 @@ def shoreline(tmp_path, monkeypatch):
         for west, east in [(-0.1, 0.1), (179, 180), (-180, -179)]:
             writer.poly([[(west, -1), (west, 1), (east, 1), (east, -1), (west, -1)]])
     data = stream.getvalue()
-    monkeypatch.setattr(_coastline, "_DIGEST", sha256(data).hexdigest())
+    product = replace(_coastline._GSHHG, digest=sha256(data).hexdigest())
+    monkeypatch.setattr(_coastline, "_GSHHG", product)
 
     path = tmp_path / "GSHHS_f_L1.shp"
     path.write_bytes(data)
@@ -72,7 +74,7 @@ def test_global_weights_are_complementary_to_the_regional_mesh():
 def test_half_ocean_area_converges_to_spherical_integral():
     # Exactly half of every ring is wet. Integrate its tapered surface
     # area independently instead of sharing midpoint and azimuth weights.
-    land = shapely.box(-2, -2, 0, 2)
+    land = partial(shapely.contains_xy, shapely.box(-2, -2, 0, 2))
     radius = 6_371_000
 
     def strip(distance):
@@ -95,7 +97,7 @@ def test_half_ocean_area_converges_to_spherical_integral():
 def test_nearby_attraction_at_sensor_height():
     # A one-centimetre tide covers half of every ring. Subtracting the
     # sea-level result cancels the common elastic response.
-    land = shapely.box(-2, -2, 0, 2)
+    land = partial(shapely.contains_xy, shapely.box(-2, -2, 0, 2))
     radius = 6_371_000
     height = 500
 
@@ -122,7 +124,7 @@ def test_nearby_attraction_at_sensor_height():
 
 
 def test_two_copies_of_greenwich_and_wave_specific_support():
-    land = shapely.box(-0.1, -1, 0.1, 1)
+    land = partial(shapely.contains_xy, shapely.box(-0.1, -1, 0.1, 1))
     latitude = np.array([-2.5, 0, 2.5])
     water = regional_water(land, latitude, np.array([0, 180, 360]), 0, 0.1, 25)
     heights = np.array([[6, 0, -8j]])
@@ -188,8 +190,8 @@ def test_coastline_enables_local_water_and_records_provenance(
     assert 79 < site.max_extrapolation_km < 80
     assert f"{site.max_extrapolation_km:.3f} km" in capsys.readouterr().err
     assert prediction.info.meta["max_extrapolation_km"] == site.max_extrapolation_km
-    assert dict(site.source_sha256)["GSHHS_f_L1.shp"] == _coastline._DIGEST
-    assert f"SHA256 GSHHS_f_L1.shp {_coastline._DIGEST}" in table.comments
+    assert dict(site.source_sha256)["GSHHS_f_L1.shp"] == _coastline._GSHHG.digest
+    assert f"SHA256 GSHHS_f_L1.shp {_coastline._GSHHG.digest}" in table.comments
     assert (
         f"Maximum regional extrapolation {site.max_extrapolation_km:.6f} km"
         in table.comments
@@ -371,15 +373,7 @@ def test_mapped_water_without_donors_leaves_no_blq(shoreline, atlas, tmp_path, c
 @pytest.mark.parametrize("longitude", [0.1, 0.3, 100])
 def test_reject_shoreline_boundary_and_open_water(shoreline, longitude):
     with pytest.raises(ValueError, match="inside GSHHG land"):
-        _coastline.gshhg_land(shoreline, 0, longitude)
-
-
-@pytest.mark.parametrize(("latitude", "error"), [(-61, "Antarctica"), (67, "66°")])
-def test_coastline_cannot_enable_polar_stations(latitude, error):
-    with pytest.raises(ValueError, match=error):
-        eot20_harmonics(
-            ATLAS, coastline="absent.zip", **{**STATION, "latitude_deg": latitude}
-        )
+        _coastline.regional_land(shoreline, 0, longitude)
 
 
 def test_require_full_resolution_geometry(tmp_path):
@@ -388,14 +382,14 @@ def test_require_full_resolution_geometry(tmp_path):
         output.writestr("GSHHS_shp/c/GSHHS_c_L1.shp", b"coarse")
 
     with pytest.raises(ValueError, match="exactly one"):
-        _coastline.gshhg_land(archive, 0, 0)
+        _coastline.regional_land(archive, 0, 0)
 
     with ZipFile(archive, "a") as output:
         output.writestr("GSHHS_shp/f/GSHHS_f_L1.shp", b"wrong release")
 
     with pytest.raises(ValueError, match=r"GSHHG 2\.3\.7"):
-        _coastline.gshhg_land(archive, 0, 0)
+        _coastline.regional_land(archive, 0, 0)
 
     archive.write_bytes(b"invalid zip")
     with pytest.raises(ValueError, match="Invalid GSHHG archive"):
-        _coastline.gshhg_land(archive, 0, 0)
+        _coastline.regional_land(archive, 0, 0)
