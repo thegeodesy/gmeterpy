@@ -166,8 +166,10 @@ class _ScintrexCGBase(RelativeReadings):
         df["datetime"] = pd.to_datetime(df["date"] + " " + df["time"])
         df = df.set_index("datetime")
 
-        if "corrections" not in kwargs.keys():
-            kwargs["corrections"] = self._default_corrections
+        # The flags below apply only to this file, even if the caller reuses
+        # a correction dictionary for another survey.
+        corrections = kwargs.get("corrections", self._default_corrections).copy()
+        kwargs["corrections"] = corrections
 
         # drift correction
         delta_t = (df.index - df.drift_start) / pd.to_timedelta(1, unit="D")
@@ -177,13 +179,15 @@ class _ScintrexCGBase(RelativeReadings):
             df = self._post_processing(df)
 
         if use_drift:
-            kwargs["corrections"]["c_drift"] = ("c_drift", {})
+            corrections["c_drift"] = ("c_drift", {})
         else:
+            corrections.pop("c_drift", None)
             df = df.drop(["c_drift"], axis=1)
 
         if use_tide:
-            kwargs["corrections"]["c_tide"] = ("c_tide", {})
+            corrections["c_tide"] = ("c_tide", {})
         else:
+            corrections.pop("c_tide", None)
             df = df.drop(["c_tide"], axis=1)
 
         df = df.drop(["drift", "drift_start", "time", "date"], axis=1)
