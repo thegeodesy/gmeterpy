@@ -13,6 +13,7 @@ from astropy import units as u
 
 from gmeterpy.corrections import get_polar_motion
 from gmeterpy.corrections.tides.prolet import prolet
+from gmeterpy.io import read_blq
 from gmeterpy.meters.gabl import corrections
 from gmeterpy.meters.gabl.core import GABLProject
 
@@ -26,6 +27,7 @@ _CHOICES = {
     "tide_model": ("prolet", "pygtide"),
     "polar_model": ("legacy", "iers"),
     "tide_iers": _IERS,
+    "ocean_iers": _IERS,
     "polar_iers": _IERS,
     "reject_by": _GROUPS,
     "mean_by": _GROUPS,
@@ -42,7 +44,7 @@ def _config_defaults(path):
         key = option.replace("-", "_")
         if key == "plot_residuals":
             value = config.getboolean("ProjectParams", option)
-        elif key == "tide":
+        elif key in ("tide", "ocean_blq"):
             value = path.parent / value
         defaults[key] = value
 
@@ -66,10 +68,12 @@ def _parse_args(argv):
   gabl DATA --tide tide.dat
   gabl DATA --tide tide.dat --polar-model iers --ellipsoidal-height 280
   gabl DATA --tide-model pygtide --polar-model iers --ellipsoidal-height 280
+  gabl DATA --tide-model pygtide --ellipsoidal-height 280 --ocean-blq site.blq
 
 PyGTide and offline polar motion require the WGS84 ellipsoidal height.
-Each uses final IERS B by default. Rapid permits observed IERS A values.
-Predicted also permits forecasts.""",
+BLQ gravity uses the sensor height above the water reference.
+Each model uses final IERS B by default. Rapid permits observed IERS A
+values. Predicted also permits forecasts.""",
     )
     parser.add_argument(
         "path", type=Path, help="directory containing the GABL sessions"
@@ -113,13 +117,38 @@ Predicted also permits forecasts.""",
         type=Path,
         metavar="FILE",
         help="UTC PROLET file supplying BODY and Ocean by default. "
-        "PyGTide uses only the Ocean column and omits ocean loading without a file.",
+        "PyGTide replaces BODY. Gravity BLQ replaces Ocean.",
     )
     models.add_argument(
         "--tide-model",
         choices=_CHOICES["tide_model"],
         default="prolet",
         help="solid Earth tide source (default prolet)",
+    )
+    models.add_argument(
+        "--ocean-blq",
+        type=Path,
+        metavar="FILE",
+        help="predict ocean loading from gravity or gravity+tilt BLQ. "
+        "When using PROLET BODY, check that it excludes ocean loading.",
+    )
+    models.add_argument(
+        "--ocean-station",
+        metavar="NAME",
+        help="exact BLQ station label (required for a multi-station file)",
+    )
+    models.add_argument(
+        "--ocean-height",
+        type=float,
+        metavar="M",
+        help="sensor height above the water reference in metres if absent from BLQ",
+    )
+    models.add_argument(
+        "--ocean-recorded-elevation",
+        type=float,
+        metavar="M",
+        help="expected GABL elevation in metres if it differs from the BLQ sensor "
+        "height. This check leaves the pressure correction unchanged.",
     )
     models.add_argument(
         "--polar-model",
@@ -132,6 +161,11 @@ Predicted also permits forecasts.""",
         "--tide-iers",
         choices=_CHOICES["tide_iers"],
         help="UT1 data permitted for PyGTide (default final)",
+    )
+    models.add_argument(
+        "--ocean-iers",
+        choices=_CHOICES["ocean_iers"],
+        help="UT1 data permitted for --ocean-blq (default final)",
     )
     models.add_argument(
         "--polar-iers",
@@ -195,6 +229,23 @@ def _validate_args(parser, args):
     if args.polar_iers and args.polar_model != "iers":
         parser.error("--polar-iers requires --polar-model iers")
 
+    if args.ocean_blq is None:
+        for key in (
+            "ocean_station",
+            "ocean_height",
+            "ocean_recorded_elevation",
+            "ocean_iers",
+        ):
+            if getattr(args, key) is not None:
+                parser.error(f"--{key.replace('_', '-')} requires --ocean-blq")
+    else:
+        if args.tide_model == "pygtide" and args.tide is not None:
+            parser.error(
+                "with PyGTide choose either --tide or --ocean-blq for ocean loading"
+            )
+        if not args.ocean_blq.is_file():
+            parser.error(f"BLQ file not found: {args.ocean_blq}")
+
     height = args.ellipsoidal_height
     if args.tide_model == "pygtide" or args.polar_model == "iers":
         if height is None or not math.isfinite(height):
@@ -219,12 +270,59 @@ def _file_term(project, path, component):
     return samples
 
 
+def _blq_harmonics(args):
+    """Select and validate one gravity solution before fitting the drops."""
+    if args.ocean_blq is None:
+        return None
+
+    table = read_blq(args.ocean_blq)
+    if "gravity_up" not in table.components:
+        raise ValueError("--ocean-blq requires a gravity or gravity+tilt table")
+    if len(table.stations) > 1 and args.ocean_station is None:
+        raise ValueError("Select a BLQ station with --ocean-station NAME")
+    if args.ocean_height is None and any(
+        site.height_m is None and args.ocean_station in (None, site.name)
+        for site in table.stations
+    ):
+        raise ValueError("Supply --ocean-height M for a BLQ station without height")
+
+    return table.gravity_harmonics(
+        args.ocean_station,
+        height_above_sea_m=args.ocean_height,
+        recorded_elevation_m=args.ocean_recorded_elevation,
+    )
+
+
+def _report_sources(project):
+    """Report the active station solution and actual IERS quality for each model."""
+    for name in ("c_tide", "c_ocean", "c_polar"):
+        if name not in project.corrections:
+            continue
+        metadata = project.quantity(name).info.meta
+        if not metadata or "earth_orientation" not in metadata:
+            continue
+
+        if name == "c_ocean":
+            print(
+                f"c_ocean uses BLQ station {metadata['point']!r}, "
+                f"model {metadata['model']}, sensor height "
+                f"{metadata['height_above_sea_m']:g} m, "
+                f"waves {', '.join(metadata['constituents'])}.",
+                file=sys.stderr,
+            )
+            print(f"BLQ SHA-256 {metadata['source_sha256']['blq']}", file=sys.stderr)
+
+        status = metadata["earth_orientation"]["status"]
+        print(f"{name} uses {status} IERS data.", file=sys.stderr)
+
+
 def _process(args):
-    meta = {
-        "station": args.station,
-        "sid": args.station_id,
-        "baro_factor": args.baro_factor,
-    }
+    harmonics = _blq_harmonics(args)
+
+    meta = {"sid": args.station_id, "baro_factor": args.baro_factor}
+    # Preserve session labels for the single-station check unless overridden.
+    if args.station:
+        meta["station"] = args.station
     if args.lat is not None:
         meta["lat"] = args.lat
     if args.lon is not None:
@@ -255,11 +353,27 @@ def _process(args):
     else:
         project.set_correction("c_tide", _file_term(project, args.tide, "solid"))
 
-    if args.tide is not None:
+    if harmonics is not None:
+        if args.tide_model == "prolet":
+            print(
+                "Using only PROLET BODY. Check that BODY excludes ocean loading.",
+                file=sys.stderr,
+            )
+        project.set_correction(
+            "c_ocean",
+            corrections.ocean_loading,
+            time="time",
+            latitude="lat",
+            longitude="lon",
+            elevation="height",
+            harmonics=harmonics,
+            earth_orientation=args.ocean_iers or "final",
+        )
+    elif args.tide is not None:
         project.set_correction("c_ocean", _file_term(project, args.tide, "ocean"))
     else:
         print(
-            "Ocean loading omitted. Supply --tide FILE for the PROLET Ocean column.",
+            "Ocean loading omitted. Supply --ocean-blq FILE or --tide FILE.",
             file=sys.stderr,
         )
 
@@ -275,12 +389,7 @@ def _process(args):
         project.add_quantity_column("xp", xp)
         project.add_quantity_column("yp", yp)
 
-    for name in ("c_tide", "c_polar"):
-        metadata = project.quantity(name).info.meta
-        if metadata and "earth_orientation" in metadata:
-            status = metadata["earth_orientation"]["status"]
-            print(f"{name} uses {status} IERS data.", file=sys.stderr)
-
+    _report_sources(project)
     project.filter(by=_GROUPS[args.reject_by], sigma=args.sigma)
     project.mean(by=_GROUPS[args.mean_by])
     project._set.proc()
@@ -296,14 +405,16 @@ def main(argv=None):
         Arguments after the executable name. Defaults to the command line.
         Use ``--help`` to list the options. Values from ``[ProjectParams]``
         accept option names with hyphens or underscores. CLI options take
-        precedence. A relative PROLET path in the INI file is resolved
-        beside that file.
+        precedence. Relative PROLET and BLQ paths in the INI file are
+        resolved beside that file.
 
     Returns
     -------
     None
         Writes the standard GABL reports and any requested residual plots.
         Reports use UTC and express gravity and corrections in µGal.
+        For a BLQ prediction, standard error identifies the station, model,
+        sensor height, supplied waves, file digest and IERS status.
 
     Raises
     ------
@@ -314,18 +425,34 @@ def main(argv=None):
     Notes
     -----
     By default, use the PROLET BODY and Ocean columns and the historical
-    automatic pole lookup. Selecting PyGTide replaces only BODY. Without
-    a file, PyGTide runs without ocean loading. The offline IERS pole
-    model is selected independently. Both new models require a WGS84
-    ellipsoidal height in metres and use final IERS B by default.
+    automatic pole lookup. Selecting PyGTide replaces BODY. With PyGTide,
+    choose a PROLET file for its Ocean column, a gravity BLQ file for
+    prediction, or neither to omit ocean loading. With PROLET BODY and
+    BLQ, the Ocean column is ignored. Check that BODY itself excludes
+    ocean loading. The polar motion source is independent.
+
+    BLQ gravity is positive upward with Greenwich phase lags. The model
+    evaluates the available waves at each UTC drop and adds the resulting
+    correction once before screening. Tilt rows are ignored. Select the
+    full station label with ``--ocean-station`` for a multi-site file.
+    Check the station coordinates and sensor height above the water
+    reference. Use ``--ocean-height`` for a missing height and
+    ``--ocean-recorded-elevation`` when the GABL elevation differs.
+    Neither option changes the elevation used to correct pressure.
+
+    PyGTide and offline polar motion require WGS84 ellipsoidal height
+    in metres. Each model defaults to final IERS B. Select rapid or
+    predicted data separately for each correction as needed.
 
     Examples
     --------
-    Run both models with a station height of 280 m and UTC drop clocks.
+    Use three independent corrections with UTC drop clocks, an ellipsoidal
+    height of 280 m and a BLQ file containing a single gravity station.
 
     .. code-block:: console
 
-        $ gabl DATA --tide-model pygtide --polar-model iers --ellipsoidal-height 280
+        $ gabl DATA --tide-model pygtide --polar-model iers \\
+              --ellipsoidal-height 280 --ocean-blq site.blq
     """
     parser, args = _parse_args(argv)
     try:

@@ -4,6 +4,7 @@ import pandas as pd
 import pytest
 
 from gmeterpy.cli import gabl
+from gmeterpy.io import BLQStation, BLQTable, write_blq
 from gmeterpy.meters.gabl.core import GABLProject
 
 
@@ -40,6 +41,42 @@ def test_project_settings_and_command_line_precedence(tmp_path):
     assert args.plot_residuals is False
 
 
+def test_blq_settings_are_relative_to_the_ini_file(tmp_path):
+    folder = tmp_path / "settings"
+    folder.mkdir()
+    (folder / "sites.blq").touch()
+    path = folder / "gabl.ini"
+    path.write_text(
+        "[ProjectParams]\n"
+        "tide_model = pygtide\n"
+        "ellipsoidal_height = 280\n"
+        "ocean-blq = sites.blq\n"
+        "ocean_station = A\n"
+        "ocean_height = 249.7\n"
+        "ocean-recorded-elevation = 250\n"
+        "ocean_iers = rapid\n"
+    )
+
+    _, args = gabl._parse_args(
+        [
+            str(tmp_path),
+            "-c",
+            str(path),
+            "--ocean-station",
+            "B",
+            "--ocean-iers",
+            "final",
+        ]
+    )
+
+    assert args.ocean_blq == folder / "sites.blq"
+    assert args.ocean_station == "B"
+    assert args.ocean_height == 249.7
+    assert args.ocean_recorded_elevation == 250
+    assert args.ocean_iers == "final"
+    assert args.elev is None
+
+
 def test_unknown_ini_model_is_not_a_fallback(tmp_path, capsys):
     path = tmp_path / "gabl.ini"
     path.write_text("[ProjectParams]\npolar_model = bogus\n")
@@ -61,6 +98,25 @@ def test_unknown_ini_model_is_not_a_fallback(tmp_path, capsys):
         (["--tide-model", "pygtide", "--ellipsoidal-height", "6000"], "5000"),
         (["--tide", "tide.dat", "--tide-iers", "rapid"], "--tide-model pygtide"),
         (["--tide", "tide.dat", "--polar-iers", "predicted"], "--polar-model iers"),
+        (["--tide", "tide.dat", "--ocean-station", "A"], "requires --ocean-blq"),
+        (["--tide", "tide.dat", "--ocean-height", "0"], "requires --ocean-blq"),
+        (
+            ["--tide", "tide.dat", "--ocean-recorded-elevation", "0"],
+            "requires --ocean-blq",
+        ),
+        (["--tide", "tide.dat", "--ocean-iers", "final"], "requires --ocean-blq"),
+        (["--tide", "tide.dat", "--ocean-blq", "missing.blq"], "BLQ file not found"),
+        (
+            [
+                "--tide-model",
+                "pygtide",
+                "--tide",
+                "tide.dat",
+                "--ocean-blq",
+                "sites.blq",
+            ],
+            "either --tide or --ocean-blq",
+        ),
     ],
 )
 def test_invalid_model_options(tmp_path, monkeypatch, capsys, options, message):
@@ -73,6 +129,25 @@ def test_invalid_model_options(tmp_path, monkeypatch, capsys, options, message):
     assert error.value.code == 2
     assert message in capsys.readouterr().err
     assert not list(tmp_path.glob("*.txt"))
+
+
+def test_displacement_blq_is_rejected_before_loading_drops(tmp_path, capsys):
+    rows = ((0.0,) * 11,) * 3
+    site = BLQStation(
+        name="A", longitude_deg=15, latitude_deg=48, amplitudes=rows, phases_deg=rows
+    )
+    path = tmp_path / "displacement.blq"
+    write_blq(
+        path, BLQTable(quantity="displacement", units=("m",) * 3, stations=(site,))
+    )
+    tide = tmp_path / "tide.dat"
+    tide.touch()
+
+    with pytest.raises(SystemExit) as error:
+        gabl.main([str(tmp_path), "--tide", str(tide), "--ocean-blq", str(path)])
+
+    assert error.value.code == 2
+    assert "gravity or gravity+tilt" in capsys.readouterr().err
 
 
 @pytest.mark.parametrize("epoch", ["2024-12-31 23:59:59", "2025-01-01 00:01:01"])

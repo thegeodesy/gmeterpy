@@ -2,12 +2,14 @@
 
 import struct
 from datetime import datetime
+from hashlib import sha256
 from pathlib import Path
 
 import numpy as np
 import pandas as pd
 import pytest
 from astropy import units as u
+from astropy.utils import iers
 
 from gmeterpy.cli import gabl
 from gmeterpy.meters.freefall.drop import FreeFallDrop
@@ -156,6 +158,21 @@ def test_noisy_series(tmp_path):
     assert abs(result.g_result - GRAVITY * 1e8) < 3 * result.err
 
 
+@pytest.fixture
+def reports(monkeypatch):
+    """Keep the full-precision project alongside the CLI's rounded reports."""
+    projects = []
+    report = GABLProject.report
+
+    def capture_report(project):
+        projects.append(project)
+        report(project)
+
+    monkeypatch.setattr(GABLProject, "report", capture_report)
+    with pd.option_context("display.float_format", None):
+        yield projects
+
+
 @pytest.mark.parametrize(
     ("tide", "pole", "use_file"),
     [
@@ -166,7 +183,9 @@ def test_noisy_series(tmp_path):
         ("pygtide", "iers", False),
     ],
 )
-def test_cli_correction_sources(tmp_path, monkeypatch, capsys, tide, pole, use_file):
+def test_cli_correction_sources(
+    tmp_path, monkeypatch, capsys, reports, tide, pole, use_file
+):
     write_series(tmp_path / "data")
     monkeypatch.chdir(tmp_path)
     # Keep the combined column distinct so using it in either term is visible.
@@ -178,13 +197,6 @@ def test_cli_correction_sources(tmp_path, monkeypatch, capsys, tide, pole, use_f
         assert pole == "legacy"
         return np.full(len(jd), 0.1) * u.arcsec, np.full(len(jd), 0.2) * u.arcsec
 
-    def capture_report(project):
-        reports.append(project)
-        report(project)
-
-    reports = []
-    report = GABLProject.report
-    monkeypatch.setattr(GABLProject, "report", capture_report)
     monkeypatch.setattr(gabl, "get_polar_motion", legacy_lookup)
 
     args = ["data"]
@@ -199,8 +211,7 @@ def test_cli_correction_sources(tmp_path, monkeypatch, capsys, tide, pole, use_f
     if tide == "pygtide" and pole == "iers" and use_file:
         args += ["--tide-iers", "rapid", "--polar-iers", "predicted"]
 
-    with pd.option_context("display.float_format", None):
-        gabl.main(args)
+    gabl.main(args)
 
     (project,) = reports
     rows = project.data
@@ -241,3 +252,146 @@ def test_cli_correction_sources(tmp_path, monkeypatch, capsys, tide, pole, use_f
     if use_file:
         expected -= 2
     np.testing.assert_array_equal(rows.g_result, expected)
+
+
+BLQ_HEADER = """$$ Ocean loading gravity
+$$ COLUMN ORDER: M2 S2 N2 K2 K1 O1 P1 Q1 Mf Mm Ssa
+$$ AMPLITUDES (nm/s2)
+$$ PHASES (degrees)
+$$ Ocean tide model: Synthetic atlas
+$$ END HEADER
+"""
+BLQ_SITE = """  Site A
+$$ Site A, GRAV lon/lat: 15 48 249.7
+  0 20 0 0 0 0 0 0 0 0 0
+  720 90 720 720 720 720 720 720 720 720 720
+"""
+
+
+@pytest.mark.parametrize("body", ["prolet", "pygtide"])
+def test_cli_predicts_blq_gravity_at_each_drop(tmp_path, capsys, reports, body):
+    data = tmp_path / "data"
+    write_series(data)
+    blq = tmp_path / "station.blq"
+    args = [
+        str(data),
+        "--ocean-blq",
+        str(blq),
+        "--ocean-recorded-elevation",
+        "250",
+        "--polar-model",
+        "iers",
+        "--ellipsoidal-height",
+        "280",
+        "--timezone",
+        "1.5",
+    ]
+
+    if body == "prolet":
+        # The file's Ocean and combined columns must both be ignored.
+        tide = tmp_path / "tide.dat"
+        tide.write_text("20250101 100000 400 100 300\n20250101 121500 400 100 300\n")
+        other = BLQ_SITE.replace("Site A", "Site B").replace("15 48", "11 47")
+        blq.write_text(BLQ_HEADER + other + BLQ_SITE)
+        args += [
+            "--tide",
+            str(tide),
+            "--ocean-station",
+            "Site A",
+            "--ocean-iers",
+            "rapid",
+        ]
+    else:
+        blq.write_text(BLQ_HEADER + BLQ_SITE.replace(" 249.7", ""))
+        args += [
+            "--tide-model",
+            "pygtide",
+            "--ocean-height",
+            "249.7",
+            "--tide-iers",
+            "predicted",
+        ]
+
+    gabl.main(args)
+
+    (project,) = reports
+    rows = project.data
+    provider, options = project.corrections["c_ocean"]
+    assert provider is corrections.ocean_loading
+    assert options["earth_orientation"] == ("rapid" if body == "prolet" else "final")
+    assert rows.index[0] == datetime(2025, 1, 1, 10, 30)
+    np.testing.assert_array_equal(rows.height, 250)
+
+    # S2 has a 90° Greenwich lag and 20 nm/s² upward amplitude. Its
+    # correction is +2 sin(G) µGal, with G increasing twice per UT1 day.
+    epochs = project.time
+    epochs.delta_ut1_utc = iers.IERS_B.open(iers.IERS_B_FILE).ut1_utc(epochs)
+    expected = 2 * np.sin(4 * np.pi * (epochs.ut1.mjd % 1))
+    np.testing.assert_allclose(rows.c_ocean, expected, atol=2e-10, rtol=0)
+    total = rows.g + rows.c_polar + rows.c_vac + rows.c_atm + rows.c_dop
+    np.testing.assert_array_equal(rows.g_result, total + rows.c_tide + rows.c_ocean)
+    accepted = rows.loc[rows.accepted]
+    final = project._set._final.iloc[0]
+    assert final.g_result == pytest.approx(accepted.g_result.mean(), rel=0, abs=1e-6)
+    assert "c_ocean" in (data / "drops.txt").read_text().splitlines()[0].split()
+
+    output = capsys.readouterr().err
+    assert "BLQ station 'Site A'" in output and "Synthetic atlas" in output
+    assert "waves S2." in output
+    assert sha256(blq.read_bytes()).hexdigest() in output
+    assert "c_ocean uses final IERS data" in output
+    assert "Ocean loading omitted" not in output
+    if body == "prolet":
+        np.testing.assert_array_equal(rows.c_tide, -10)
+        assert "BODY excludes ocean loading" in output
+    else:
+        assert project.corrections["c_tide"][0] is corrections.solid_earth_tide
+
+
+@pytest.mark.parametrize(
+    ("site", "options", "message"),
+    [
+        (BLQ_SITE + BLQ_SITE.replace("Site A", "Site B"), [], "--ocean-station"),
+        (BLQ_SITE, ["--ocean-station", "B"], "Unknown BLQ station"),
+        (BLQ_SITE.replace(" 249.7", ""), [], "--ocean-height"),
+        (BLQ_SITE, ["--ocean-height", "250"], "conflicts"),
+        (BLQ_SITE, [], "Recorded elevation differs"),
+        (BLQ_SITE.replace("15 48", "15 49"), [], "coordinates differ"),
+    ],
+)
+def test_cli_blq_errors_leave_reports_untouched(
+    tmp_path, capsys, site, options, message
+):
+    data = tmp_path / "data"
+    write_series(data)
+    blq = tmp_path / "station.blq"
+    blq.write_text(BLQ_HEADER + site)
+    tide = tmp_path / "tide.dat"
+    tide.write_text("20250101 120000 120 100 20\n20250101 121500 120 100 20\n")
+
+    with pytest.raises(SystemExit) as error:
+        gabl.main([str(data), "--tide", str(tide), "--ocean-blq", str(blq), *options])
+
+    assert error.value.code == 2
+    assert message in capsys.readouterr().err
+    assert not list(data.glob("*.txt"))
+
+
+def test_cli_blq_preserves_the_station_check_across_sessions(tmp_path, capsys):
+    # A second session with the same coordinates can still be a different point.
+    write_series(tmp_path / "first")
+    write_series(tmp_path / "second")
+    header = tmp_path / "second" / "seance.ini"
+    header.write_text(header.read_text().replace("Synthetic", "Other"))
+
+    blq = tmp_path / "station.blq"
+    blq.write_text(BLQ_HEADER + BLQ_SITE.replace("249.7", "250"))
+    tide = tmp_path / "tide.dat"
+    tide.write_text("20250101 120000 120 100 20\n20250101 121500 120 100 20\n")
+
+    with pytest.raises(SystemExit) as error:
+        gabl.main([str(tmp_path), "--tide", str(tide), "--ocean-blq", str(blq)])
+
+    assert error.value.code == 2
+    assert "one GABL station" in capsys.readouterr().err
+    assert not (tmp_path / "final.txt").exists()
