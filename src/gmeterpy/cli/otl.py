@@ -11,6 +11,7 @@ from gmeterpy.models.ocean_loading import (
     OceanLoadingHarmonics,
     dtu23_harmonics,
     eot20_harmonics,
+    fes2022b_harmonics,
     got55_harmonics,
 )
 
@@ -54,6 +55,16 @@ _MODELS = {
         supports_local_attraction=True,
         supports_long_period=True,
     ),
+    "fes2022b": _Model(
+        harmonics=fes2022b_harmonics,
+        description=(
+            "Supply the non-extrapolated AVISO ocean_tide_20241025 directory "
+            "with all eleven BLQ waves (.nc.xz or .nc), including Mm, Mf and Ssa."
+        ),
+        comments=("Water density 1027 kg/m^3",),
+        supports_coastline=True,
+        supports_local_attraction=True,
+    ),
     "got5.5": _Model(
         harmonics=got55_harmonics,
         description=(
@@ -83,10 +94,10 @@ def main(argv=None):
     ----------
     argv : sequence of str, optional
         Arguments after the command name. By default, parse the process
-        command line. Specify ``--model`` (``eot20``, ``got5.5`` or
-        ``dtu23``), a local atlas path, a new output path, the station name,
+        command line. Specify ``--model`` (``eot20``, ``got5.5``, ``dtu23`` or
+        ``fes2022b``), a local atlas path, a new output path, the station name,
         WGS84 coordinates in degrees and sensor height in metres above
-        the water reference.
+        the water reference. FES2022b supplies all eleven native waves.
         For GOT5.5 and DTU23, add ``--long-period`` with the RE14 archive
         to include Mm, Mf and Ssa. Supply ``--coastline`` to refine nearby
         water loads at stations within ±85°. Use GSHHG 2.3.7 full-resolution
@@ -145,6 +156,10 @@ def main(argv=None):
     Use the two NASA archives for all eleven BLQ constituents::
 
         otl --model got5.5 GOT5.5.tar.gz 110A.blq --long-period re14_longperiodtides.tar --station 110A --lat 55.855 --lon 37.516 --height 153
+
+    Use the eleven non-extrapolated AVISO FES2022b ocean heights::
+
+        otl --model fes2022b ocean_tide_20241025 110A.blq --station 110A --lat 55.855 --lon 37.516 --height 153
 
     Use local land polygons and a gauge record at the harbour::
 
@@ -272,7 +287,9 @@ def main(argv=None):
             **options,
         )
 
+        table = BLQTable.from_gravity(site)
         comments = (
+            *table.comments,
             *comments,
             site.method,
             f"Water mass policy: {site.mass_policy}",
@@ -285,7 +302,7 @@ def main(argv=None):
         comments += tuple(
             f"SHA256 {name} {digest}" for name, digest in site.source_sha256
         )
-        write_blq(args.output, replace(BLQTable.from_gravity(site), comments=comments))
+        write_blq(args.output, replace(table, comments=comments))
     except (OSError, ValueError) as exc:
         parser.error(str(exc))
 

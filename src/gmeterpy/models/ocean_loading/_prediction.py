@@ -56,7 +56,8 @@ def ocean_loading(time, harmonics, *, earth_orientation="final"):
     astropy.units.Quantity
         Signed correction in µGal in the shape and order of `time`.
         Its ``info.meta`` records station geometry, loading conventions,
-        constituent names, prediction software and Earth orientation data.
+        constituent names, prediction software, Earth orientation data
+        and any source credits supplied by the station solution.
 
     Raises
     ------
@@ -143,4 +144,6 @@ def ocean_loading(time, harmonics, *, earth_orientation="final"):
     }
     if harmonics.max_extrapolation_km is not None:
         correction.info.meta["max_extrapolation_km"] = harmonics.max_extrapolation_km
+    if harmonics.attribution:
+        correction.info.meta["attribution"] = harmonics.attribution
     return correction

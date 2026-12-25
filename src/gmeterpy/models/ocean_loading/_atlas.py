@@ -2,7 +2,7 @@
 
 import struct
 import zlib
-from collections.abc import Callable, Generator
+from collections.abc import Callable, Generator, Mapping
 from contextlib import closing, contextmanager
 from dataclasses import dataclass
 from hashlib import sha256
@@ -21,11 +21,11 @@ def attribute(obj, name):
 
 
 @contextmanager
-def _netcdf(raw, name):
+def _netcdf(raw, name, *, max_bytes=150_000_000):
     """Decode one ocean height grid without extracting files to disk."""
     import pyfive
 
-    if len(raw) > 150_000_000 or not raw.startswith(b"\x89HDF\r\n\x1a\n"):
+    if len(raw) > max_bytes or not raw.startswith(b"\x89HDF\r\n\x1a\n"):
         raise ValueError(f"Expected a NetCDF-4 ocean height grid in {name}")
 
     try:
@@ -61,9 +61,10 @@ class Grid:
     files: Generator[tuple[str, str, bytes], None, None]
     integrate: Callable
     open_file: Callable = _netcdf
+    expected_sha256: Mapping[str, str] | None = None
 
 
-def _complex_heights(amplitude, phase, missing, wave):
+def _complex_heights(amplitude, phase, missing, wave, lag_range):
     """Convert centimetres and Greenwich lags to A exp(−i g) on wet nodes."""
     wet = amplitude != missing
     if not np.array_equal(wet, phase != missing):
@@ -74,7 +75,7 @@ def _complex_heights(amplitude, phase, missing, wave):
     if (
         not np.isfinite(a).all()
         or np.any(a < 0)
-        or not np.all((lag >= 0) & (lag <= 360))
+        or not np.all((lag >= lag_range[0]) & (lag <= lag_range[1]))
     ):
         raise ValueError(f"Invalid {wave} amplitude or Greenwich lag")
 
@@ -83,13 +84,17 @@ def _complex_heights(amplitude, phase, missing, wave):
     return height, wet
 
 
-def integrate_heights(amplitude, phase, missing, wave, weights, excluded, regional):
+def integrate_heights(
+    amplitude, phase, missing, wave, weights, excluded, regional, *, lag_range=(0, 360)
+):
     """Integrate amplitude and lag fields while preserving supported zeros."""
     total = 0j
     wet_count = 0
     for start in range(0, weights.shape[0], 96):
         rows = slice(start, start + 96)
-        height, wet = _complex_heights(amplitude[rows], phase[rows], missing, wave)
+        height, wet = _complex_heights(
+            amplitude[rows], phase[rows], missing, wave, lag_range
+        )
         if excluded is not None and np.any(wet & excluded[rows]):
             raise ValueError(
                 f"{wave} water near the station requires a regional coastline"
@@ -103,7 +108,9 @@ def integrate_heights(amplitude, phase, missing, wave, weights, excluded, region
         return complex(total), None
 
     rows = regional.rows
-    height, wet = _complex_heights(amplitude[rows], phase[rows], missing, wave)
+    height, wet = _complex_heights(
+        amplitude[rows], phase[rows], missing, wave, lag_range
+    )
     nearby, distance = regional.integrate(height, wave, support=wet)
     return complex(total + nearby), distance
 
@@ -122,6 +129,7 @@ def integrate_station(
     tide_gauge,
     local_radius_m,
     polar_note=None,
+    attribution=(),
 ):
     """Integrate each atlas wave at one sensor using common gravity weights.
 
@@ -212,12 +220,24 @@ def integrate_station(
 
         with closing(grid.files):
             for wave, name, raw in grid.files:
+                digest = sha256(raw).hexdigest()
+                if (
+                    grid.expected_sha256 is not None
+                    and digest != grid.expected_sha256[wave]
+                ):
+                    raise ValueError(
+                        f"SHA-256 mismatch for {model} ocean height grid {name}"
+                    )
+
                 with grid.open_file(raw, name) as field:
                     value, distance = grid.integrate(
                         field, wave, weights, excluded, regional
                     )
+                # Release large NetCDF buffers before expanding the next wave.
+                del raw
+
                 values[wave] = value
-                digests[wave] = (name, sha256(raw).hexdigest())
+                digests[wave] = (name, digest)
                 if distance is not None:
                     distances.append(distance)
 
@@ -241,5 +261,6 @@ def integrate_station(
         constituents=waves,
         coefficients_uGal=tuple(values[wave] for wave in waves),
         source_sha256=sources,
+        attribution=attribution,
         max_extrapolation_km=max(distances, default=None),
     )
