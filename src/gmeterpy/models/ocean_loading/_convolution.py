@@ -1,4 +1,4 @@
-"""Spherical Green's function for an inland gravity station."""
+"""Spherical Green's function for regional and global ocean loading."""
 
 from functools import lru_cache
 
@@ -10,6 +10,7 @@ from ._response import gravity_response
 
 _RADIUS_M = 6_371_000.0
 _DEGREE = 16_384
+REGIONAL_RADIUS_M = 80_000
 
 
 def _elastic_spline(factors):
@@ -48,11 +49,34 @@ def _area(latitude, longitude):
     return np.outer(strip, width) / (4 * np.pi)
 
 
-def station_weights(latitude, longitude, lat_deg, lon_deg, height_m, exclusion_m):
+def regional_fraction(distance_m):
+    """Give the regional mesh full weight to 40 km, tapering to zero at 80 km."""
+    fraction = np.clip(2 * distance_m / REGIONAL_RADIUS_M - 1, 0, 1)
+    return 0.5 + 0.5 * np.cos(np.pi * fraction)
+
+
+def gravity_weights(chord, area, height_m):
+    """Convert normalized areas and nonzero unit-sphere chords to µGal/cm."""
+    # Only the water attraction is continued to the sensor height. The
+    # deformation and induced potential use the surface response.
+    scale, tail, smooth, _ = _response()
+    elevation = height_m / _RADIUS_M
+    direct = (2 * elevation + chord**2) / (
+        (1 + elevation) * chord**2 + elevation**2
+    ) ** 1.5
+    elastic = tail / chord + smooth(2 * np.arcsin(chord / 2))
+
+    return scale * area * (direct + elastic)
+
+
+def station_weights(
+    latitude, longitude, lat_deg, lon_deg, height_m, exclusion_m, *, regional=False
+):
     """Return gravity weights in µGal/cm, excluded nodes and response digests.
 
-    The grid coordinates are in degrees. A caller must reject any supported
-    ocean load inside the excluded cap before applying these weights.
+    The grid coordinates are in degrees. Inland calculations must reject
+    supported loads in the excluded cap. For regional integration the
+    complementary annular weights replace this cap and the mask is None.
     """
     lat, lon = np.deg2rad([lat_deg, lon_deg])
     phi, lam = np.deg2rad(latitude), np.deg2rad(longitude)
@@ -60,18 +84,16 @@ def station_weights(latitude, longitude, lat_deg, lon_deg, height_m, exclusion_m
         np.cos(phi[:, None]) * np.cos(lat) * np.sin((lam - lon) / 2) ** 2
     )
     chord = 2 * np.sqrt(np.clip(haversine, 0, 1))
-    excluded = chord <= 2 * np.sin(exclusion_m / (2 * _RADIUS_M))
-    chord[excluded] = 1  # Never evaluate the singular kernel at a dry station.
+    area = _area(phi, lam)
+    if regional:
+        excluded = None
+        nearby = chord <= 2 * np.sin(REGIONAL_RADIUS_M / (2 * _RADIUS_M))
+        distance = 2 * _RADIUS_M * np.arcsin(chord[nearby] / 2)
+        area[nearby] *= 1 - regional_fraction(distance)
+    else:
+        excluded = chord <= 2 * np.sin(exclusion_m / (2 * _RADIUS_M))
+        area[excluded] = 0
 
-    # Only the water attraction is continued to the sensor height. The
-    # deformation and induced potential use the surface response.
-    scale, tail, smooth, sources = _response()
-    elevation = height_m / _RADIUS_M
-    direct = (2 * elevation + chord**2) / (
-        (1 + elevation) * chord**2 + elevation**2
-    ) ** 1.5
-    elastic = tail / chord + smooth(2 * np.arcsin(chord / 2))
-
-    weights = scale * _area(phi, lam) * (direct + elastic)
-    weights[excluded] = 0
-    return weights, excluded, sources
+    # Avoid evaluating the singular kernel at a dry or replaced node.
+    chord[area == 0] = 1
+    return gravity_weights(chord, area, height_m), excluded, _response()[-1]

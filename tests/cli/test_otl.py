@@ -70,3 +70,26 @@ def test_protect_existing_blq(tmp_path, capsys):
     assert exc.value.code == 2
     assert "already exists" in capsys.readouterr().err
     assert output.read_text() == "original"
+
+
+def test_coastline_requires_support_from_selected_model(tmp_path, capsys, monkeypatch):
+    model = otl._Model(lambda *_: pytest.fail("unsupported option"), "Example")
+    monkeypatch.setitem(otl._MODELS, "example", model)
+    output = tmp_path / "site.blq"
+
+    with pytest.raises(SystemExit) as exc:
+        otl.main(
+            [
+                "--model",
+                "example",
+                "atlas",
+                str(output),
+                "--coastline",
+                "mask",
+                *STATION,
+            ]
+        )
+
+    assert exc.value.code == 2
+    assert "--coastline is unavailable for example" in capsys.readouterr().err
+    assert not output.exists()
