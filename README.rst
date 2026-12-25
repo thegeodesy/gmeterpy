@@ -59,6 +59,42 @@ Install the development version (Python 3.12 or newer):
 
    python -m pip install -U "git+https://github.com/thegeodesy/gmeterpy@main"
 
+The development version requires `PyGTide 0.9.7
+<https://pypi.org/project/pygtide/0.9.7/#files>`_. If there is no wheel for
+your platform and Python version, including CPython 3.15, install C and
+Fortran compilers before running pip. On Ubuntu, install the
+``build-essential`` and ``gfortran`` packages.
+
+Solid Earth tides
+-----------------
+
+Calculate the correction at UTC observation times using WGS84 geodetic
+latitude, east longitude and ellipsoidal height.
+
+.. code:: python
+
+   from astropy import units as u
+   from astropy.time import Time
+   from gmeterpy.models.tides import solid_earth_tide
+
+   epochs = Time(["2020-06-01T00:00:00", "2020-06-01T06:00:00"], scale="utc")
+   correction = solid_earth_tide(
+       time=epochs, latitude=45 * u.deg, longitude=12 * u.deg, height=100 * u.m
+   )
+   print(correction.round(3))  # [-76.647  11.821] uGal
+
+Add the returned values to observations that have no solid Earth tide
+correction yet. The zero-tide result retains permanent deformation and
+excludes ocean loading, pole tide and length-of-day effects. Calling the
+function leaves existing reductions unchanged.
+
+Predictions use the KSM03 catalogue with a grouped DDW99 response.
+``correction.info.meta`` records the model, data file checksums and wave
+groups. The calculation runs offline and checks both the installed final
+IERS Bulletin B coverage and PyGTide's own time data. With the original
+PyGTide 0.9.7 files, use UTC dates from 1 January 1972 through 22 November
+2024. PyGTide cannot represent an observation during a leap second.
+
 Documentation
 -------------
 
