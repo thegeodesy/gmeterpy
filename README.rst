@@ -42,28 +42,27 @@ detail as possible, and to support all types of gravimeters,
 corrections, common file formats and processing procedures.
 
 The project is under **active development**.
-APIs may change between minor versions.
+APIs may change between releases.
 
 Installation
 ------------
 
-Install from PyPI:
+gMeterPy requires Python 3.12 or newer and `PyGTide 0.9.7
+<https://pypi.org/project/pygtide/0.9.7/#files>`_. If PyGTide has no wheel
+for your platform and Python version, install C and Fortran compilers
+before running pip. On Ubuntu, install ``build-essential`` and ``gfortran``.
+
+Install the latest release from PyPI.
 
 .. code:: bash
 
    python -m pip install gmeterpy
 
-Install the development version (Python 3.12 or newer):
+To install the development version, use Git and pip.
 
 .. code:: bash
 
    python -m pip install -U "git+https://github.com/thegeodesy/gmeterpy@main"
-
-The development version requires `PyGTide 0.9.7
-<https://pypi.org/project/pygtide/0.9.7/#files>`_. If there is no wheel for
-your platform and Python version, including CPython 3.15, install C and
-Fortran compilers before running pip. On Ubuntu, install the
-``build-essential`` and ``gfortran`` packages.
 
 Documentation
 -------------

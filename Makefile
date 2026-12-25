@@ -1,5 +1,6 @@
 PYTHON ?= 3.14
 BIN := .venv/bin
+DIST_DIR ?= dist
 
 .PHONY: help setup lint test check docs build
 
@@ -8,7 +9,7 @@ help:
 	@echo "make lint   Check code style and citation metadata"
 	@echo "make test   Run the package and release validation tests"
 	@echo "make check  Run lint and test"
-	@echo "make docs   Build HTML documentation and run doctests"
+	@echo "make docs   Render the README with Sphinx and test Python examples"
 	@echo "make build  Build and validate the wheel and source distribution in dist/"
 
 $(BIN)/python:
@@ -31,9 +32,15 @@ check: lint test
 
 docs:
 	$(BIN)/python -m sphinx -W --keep-going -b html docs docs/_build/html
-	$(BIN)/python -m sphinx -W -b doctest docs docs/_build/doctest
+	$(BIN)/python -m pytest -q -o addopts= --doctest-modules src/gmeterpy
 
 build:
-	$(BIN)/python -m build --installer uv
-	$(BIN)/twine check --strict dist/*
-	$(BIN)/check-wheel-contents dist/*.whl
+	@set -eu; \
+	mkdir -p "$(DIST_DIR)"; \
+	stage=$$(mktemp -d "$(DIST_DIR)/.build.XXXXXXXX"); \
+	trap 'rm -rf "$$stage"' EXIT; \
+	$(BIN)/python -m build --installer uv --outdir "$$stage"; \
+	$(BIN)/twine check --strict "$$stage"/*; \
+	$(BIN)/check-wheel-contents "$$stage"/*.whl; \
+	$(BIN)/python .github/scripts/validate_release.py gmeterpy --directory "$$stage"; \
+	mv "$$stage"/*.whl "$$stage"/*.tar.gz "$(DIST_DIR)/"
