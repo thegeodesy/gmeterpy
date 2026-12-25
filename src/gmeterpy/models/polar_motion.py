@@ -6,17 +6,18 @@ from astropy.time import Time
 
 from gmeterpy.constants import omega
 
-from ._earth_orientation import final_earth_orientation
+from ._earth_orientation import select_earth_orientation
 
 __all__ = ["get_polar_motion", "polar_motion_correction"]
 
 
-def get_polar_motion(time, return_status=False):
-    """Interpolate final IERS pole coordinates at UTC observation epochs.
+def get_polar_motion(time, return_status=False, *, earth_orientation="final"):
+    """Interpolate IERS pole coordinates at UTC observation epochs.
 
     Use the returned angles as the `xp` and `yp` arguments of
-    `polar_motion_correction`. Both coordinates come from the same installed
-    IERS B series as the UT1 values used for solid Earth tides.
+    `polar_motion_correction`. Both coordinates use final IERS B values
+    wherever available. For recent observations, choose whether to allow
+    rapid estimates or predictions from the installed IERS A file.
 
     Parameters
     ----------
@@ -28,30 +29,41 @@ def get_polar_motion(time, return_status=False):
     return_status : bool, optional
         If True, also return a flat list of source labels, one per epoch
         in row-major order. The default is False.
+    earth_orientation : {'final', 'rapid', 'predicted'}, optional
+        The default, ``'final'``, requires final IERS B coordinates.
+        ``'rapid'`` also permits observed IERS A estimates after the last
+        final row. ``'predicted'`` additionally permits IERS A forecasts.
+        Later releases can revise rapid estimates and forecasts.
 
     Returns
     -------
     xp, yp : astropy.units.Quantity
         Pole coordinates in arcseconds with the shape of `time`. Positive x
         points towards the Greenwich meridian and positive y towards 90°
-        west. Each quantity records the IERS B release, coverage and file
-        checksum in `info.meta`.
+        west. Each quantity records the data release, coverage, input
+        checksums and least certain source used in `info.meta`.
     status : list of str, optional
-        Only returned when `return_status` is True. Every label is
-        `"IERS_B"`, including the single entry for a scalar time.
+        Only returned when `return_status` is True. Each entry is
+        ``'IERS_B'`` (final), ``'IERS_A'`` (rapid) or ``'IERS_A_PREDICTION'``
+        (predicted). A scalar time gives a one-element list.
 
     Raises
     ------
     ValueError
-        If a time is missing, nonfinite, outside final coverage or supplied
-        in a time scale other than UTC, or the data contain a gap.
+        If a time is missing, nonfinite, outside the selected coverage or
+        supplied in a time scale other than UTC, the policy is unknown,
+        or the data contain a gap or invalid quality flag.
+    RuntimeError
+        If an input file changes while being read.
 
     Notes
     -----
     The method interpolates linearly between consecutive UTC midnights in
-    Astropy's installed IERS C04 file. The last row supplies the upper
-    endpoint of the final interval. No downloads, extrapolation or mean
-    pole subtraction are performed.
+    the installed ``astropy-iers-data`` package. The less certain endpoint
+    determines the status of the whole UTC day, including its opening
+    midnight. The last available midnight is an upper endpoint only.
+    Bulletin A flags for polar motion can differ from those for UT1.
+    No downloads, extrapolation or mean pole subtraction are performed.
 
     Examples
     --------
@@ -61,6 +73,9 @@ def get_polar_motion(time, return_status=False):
     >>> xp, yp, status = get_polar_motion(epochs, return_status=True)
     >>> xp.shape, str(yp.unit), status
     ((2,), 'arcsec', ['IERS_B', 'IERS_B'])
+    >>> xp, yp = get_polar_motion(epochs, earth_orientation="predicted")
+    >>> xp.info.meta["earth_orientation"]["status"]
+    'final'
     """
     if not isinstance(time, Time):
         time = Time(time, format="jd", scale="utc")
@@ -73,19 +88,23 @@ def get_polar_motion(time, return_status=False):
     ):
         raise ValueError("Expected nonempty, unmasked UTC epochs")
 
-    table = final_earth_orientation()
-    table.check_coverage(time)
+    table = select_earth_orientation(time, earth_orientation, component="pole")
 
     xp = np.interp(time.mjd, table.mjd, table.x) * u.arcsec
     yp = np.interp(time.mjd, table.mjd, table.y) * u.arcsec
     for angle in (xp, yp):
         angle.info.meta = {
             "earth_orientation": table.metadata,
-            "inputs_sha256": {"iers_b": table.source_sha256},
+            "inputs_sha256": table.inputs_sha256,
         }
 
     if return_status:
-        return xp, yp, ["IERS_B"] * time.size
+        labels = {
+            "final": "IERS_B",
+            "rapid": "IERS_A",
+            "predicted": "IERS_A_PREDICTION",
+        }
+        return xp, yp, [labels[status] for status in table.status(time).flat]
 
     return xp, yp
 

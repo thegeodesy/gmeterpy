@@ -16,13 +16,13 @@ import pygtide
 
 
 def _write_earth_orientation(path, table):
-    """Write ETERNA's ETPOLC format 17004 at the precision of IERS C04."""
+    """Write daily IERS data in ETERNA's ETPOLC format 17004."""
     tai_ut1 = table.tai_utc - table.ut1_utc
     columns = (table.days, table.mjd, table.x, table.y, table.ut1_utc, tai_ut1)
 
     with path.open("w", encoding="ascii", newline="\n") as stream:
         stream.write(
-            "IERS B at UTC midnight. Pole coordinates in arcsec, offsets in seconds.\n"
+            "IERS at UTC midnight. Pole coordinates in arcsec, offsets in seconds.\n"
         )
         stream.write("C" + "*" * 64 + "\n")
 
@@ -30,7 +30,7 @@ def _write_earth_orientation(path, table):
             date = str(day).replace("-", "")
             line = f"{date} 000000{mjd:10.3f}{x:10.6f}{y:10.6f}{dut1:10.7f}{dtai:10.7f}"
             if len(line) != 65:
-                raise ValueError(f"IERS B record exceeds ETERNA field width on {day}")
+                raise ValueError(f"IERS record exceeds ETERNA field width on {day}")
             stream.write(line + "\n")
 
         stream.write("99999999\n")
@@ -56,7 +56,7 @@ def _check_binary(path, table):
     if values.size != expected.size or not np.allclose(
         values, expected.ravel(), rtol=0, atol=1e-10
     ):
-        raise RuntimeError("ETERNA time data disagree with IERS B")
+        raise RuntimeError(f"ETERNA time data disagree with {table.metadata['source']}")
 
 
 class TideWorker:
@@ -116,7 +116,7 @@ class TideWorker:
     def _inputs(self):
         _check_binary(self.directory / "etpolut1.bin", self.table)
 
-        inputs = {"iers_b": self.table.source_sha256}
+        inputs = self.table.inputs_sha256
         for name in ("ksm03.bin", "etddt.dat", "etpolut1.bin"):
             with (self.directory / name).open("rb") as stream:
                 inputs[name] = file_digest(stream, "sha256").hexdigest()

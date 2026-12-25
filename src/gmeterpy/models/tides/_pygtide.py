@@ -9,7 +9,7 @@ import pygtide
 from astropy.time import Time
 from astropy.utils import iers
 
-from .._earth_orientation import final_earth_orientation
+from .._earth_orientation import select_earth_orientation
 from ._response import station_response
 from ._worker import TideWorker
 
@@ -113,14 +113,23 @@ def _synthesize(epochs, station, latitude, worker):
         periodic[take] = np.interp(
             seconds, np.arange(len(values)) * step, values, left=np.nan, right=np.nan
         )
+        # Quality can only decrease with time. The last observation day
+        # already accounts for its following interpolation midnight.
+        status = worker.table.status(Time(block[-1], scale="utc")).item()
         blocks.append(
-            dict(start_utc=start.isoformat(), hours=hours, step_s=step, groups=groups)
+            dict(
+                start_utc=start.isoformat(),
+                hours=hours,
+                step_s=step,
+                earth_orientation_status=status,
+                groups=groups,
+            )
         )
 
     return periodic, blocks
 
 
-def predict(time, latitude_deg, longitude_deg, height_m):
+def predict(time, latitude_deg, longitude_deg, height_m, *, earth_orientation="final"):
     """Run PyGTide for one station and return the correction and its provenance.
 
     This is the numerical backend for
@@ -139,6 +148,9 @@ def predict(time, latitude_deg, longitude_deg, height_m):
         WGS84 longitude in degrees east, from -180 to 180.
     height_m : float
         Height above the WGS84 ellipsoid in metres, from -500 to 5000.
+    earth_orientation : {'final', 'rapid', 'predicted'}, optional
+        Require final IERS B values by default. The other choices allow
+        subsequent IERS A observations or both observations and forecasts.
 
     Returns
     -------
@@ -163,12 +175,12 @@ def predict(time, latitude_deg, longitude_deg, height_m):
 
     Notes
     -----
-    The installed final IERS B file supplies the daily UT1 minus UTC values
-    used for the tidal phases. The last UTC midnight is reserved for grid
+    Final IERS B and any requested IERS A extension supply daily UT1 minus
+    UTC for the tidal phases. The last UTC midnight is reserved for grid
     interpolation. PyGTide's TT minus UTC offsets must agree with ERFA at
     each grid midnight. The calculation runs without automatic downloads.
 
-    A single child process serves one IERS B snapshot at a time. Calls are
+    A single child process serves one IERS snapshot at a time. Calls are
     serialized. The worker owns a temporary copy of the catalogue and time
     files until the snapshot changes or the interpreter exits.
 
@@ -193,8 +205,8 @@ def predict(time, latitude_deg, longitude_deg, height_m):
         if np.any(time < Time("1972-01-01", scale="utc")):
             raise ValueError("The correction requires UTC dates from 1972 onwards")
 
-        table = final_earth_orientation()
-        table.check_coverage(time, previous_day=True)
+        table = select_earth_orientation(time, earth_orientation, component="ut1")
+
         if (time.ymdhms.second >= 60).any():
             raise ValueError("PyGTide cannot represent a UTC leap second")
 
