@@ -72,7 +72,16 @@ def test_protect_existing_blq(tmp_path, capsys):
     assert output.read_text() == "original"
 
 
-def test_coastline_requires_support_from_selected_model(tmp_path, capsys, monkeypatch):
+@pytest.mark.parametrize(
+    ("option", "error"),
+    [
+        ("--coastline", "--coastline is unavailable"),
+        ("--local-shoreline", "Local attraction is unavailable"),
+    ],
+)
+def test_coastline_requires_support_from_selected_model(
+    tmp_path, capsys, monkeypatch, option, error
+):
     model = otl._Model(lambda *_: pytest.fail("unsupported option"), "Example")
     monkeypatch.setitem(otl._MODELS, "example", model)
     output = tmp_path / "site.blq"
@@ -84,12 +93,34 @@ def test_coastline_requires_support_from_selected_model(tmp_path, capsys, monkey
                 "example",
                 "atlas",
                 str(output),
-                "--coastline",
+                option,
                 "mask",
                 *STATION,
             ]
         )
 
     assert exc.value.code == 2
-    assert "--coastline is unavailable for example" in capsys.readouterr().err
+    assert error in capsys.readouterr().err
+    assert not output.exists()
+
+
+@pytest.mark.parametrize(
+    "missing", ["--coastline", "--local-shoreline", "--tide-gauge", "--local-radius"]
+)
+def test_partial_local_inputs_leave_no_output(tmp_path, capsys, missing):
+    options = {
+        "--coastline": "gshhg.zip",
+        "--local-shoreline": "island.geojson",
+        "--tide-gauge": "harbour.csv",
+        "--local-radius": "2000",
+    }
+    del options[missing]
+    flags = [arg for pair in options.items() for arg in pair]
+    output = tmp_path / "site.blq"
+
+    with pytest.raises(SystemExit) as exc:
+        otl.main(["--model", "eot20", "atlas", str(output), *STATION, *flags])
+
+    assert exc.value.code == 2
+    assert missing in capsys.readouterr().err
     assert not output.exists()

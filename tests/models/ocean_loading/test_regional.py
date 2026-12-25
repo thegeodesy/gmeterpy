@@ -82,8 +82,8 @@ def test_half_ocean_area_converges_to_spherical_integral():
         return area * np.cos(np.pi * (distance - 40_000) / 80_000) ** 2
 
     expected, _ = quad(strip, 0, 80_000, points=[40_000], epsabs=1e-15)
-    coarse = _water_nodes(land, 0, 0, resolution=1)[-1]
-    _, longitude, angle, area = _water_nodes(land, 0, 0)
+    coarse = _water_nodes(land, 0, 0, resolution=1)[3]
+    _, longitude, angle, area, _ = _water_nodes(land, 0, 0)
 
     assert area.size == 641 * 360
     assert np.all(longitude > 0)
@@ -113,7 +113,7 @@ def test_nearby_attraction_at_sensor_height():
         return taper * (attraction(distance, height) - attraction(distance, 0))
 
     expected, _ = quad(difference, 0, 80_000, points=[height, 40_000])
-    _, _, angle, area = _water_nodes(land, 0, 0)
+    _, _, angle, area, _ = _water_nodes(land, 0, 0)
     chord = 2 * np.sin(angle / 2)
     elevated = gravity_weights(chord, area, height)
     surface = gravity_weights(chord, area, 0)
@@ -202,6 +202,142 @@ def test_coastline_enables_local_water_and_records_provenance(
     )
     with pytest.raises(ValueError, match="extrapolation distance"):
         replace(site, max_extrapolation_km=np.nan)
+
+
+def _local_blq(atlas, output, shoreline, survey, gauge, *, longitude, radius):
+    options = [
+        "--model=eot20",
+        str(atlas),
+        str(output),
+        "--station=Island",
+        "--lat=0",
+        f"--lon={longitude}",
+        "--height=25",
+        f"--coastline={shoreline}",
+        f"--local-shoreline={survey}",
+        f"--tide-gauge={gauge}",
+        f"--local-radius={radius}",
+    ]
+    otl.main(options)
+    return read_blq(output)
+
+
+def test_local_attraction_round_trip_and_unselected_waves(shoreline, atlas, tmp_path):
+    # GSHHG places the station 111 m west of the sea. The detailed
+    # coastline places the same wall about 22 m east of the station.
+    station = {**STATION, "longitude_deg": 0.099}
+    survey = tmp_path / "land.geojson"
+    survey.write_text(shapely.to_geojson(shapely.box(0, -0.1, 0.0992, 0.1)))
+    gauge = tmp_path / "harbour.csv"
+    gauge.write_text("constituent,amplitude_m,greenwich_lag_deg\nM2,0.8,90\n")
+    output = tmp_path / "site.blq"
+
+    regional = eot20_harmonics(atlas, coastline=shoreline, **station)
+    site = eot20_harmonics(
+        atlas,
+        coastline=shoreline,
+        local_shoreline=survey,
+        tide_gauge=gauge,
+        local_radius_m=2000,
+        **station,
+    )
+    table = _local_blq(
+        atlas, output, shoreline, survey, gauge, longitude=0.099, radius=2000
+    )
+    restored = table.gravity_harmonics("Island")
+
+    assert site.constituents == regional.constituents
+    assert site.max_extrapolation_km == regional.max_extrapolation_km
+    assert "Local height attraction within 2000.0 m for M2" in site.method
+    assert site.method in table.comments
+    assert "SSA" not in restored.constituents
+    assert "MM" in restored.constituents and "MF" in restored.constituents
+    for label, path in (("local_shoreline.geojson", survey), ("tide_gauge.csv", gauge)):
+        digest = sha256(path.read_bytes()).hexdigest()
+        assert dict(site.source_sha256)[label] == digest
+        assert f"SHA256 {label} {digest}" in table.comments
+        assert str(path) not in output.read_text()
+
+    by_wave = dict(zip(restored.constituents, restored.coefficients_uGal, strict=True))
+    for wave, original, new in zip(
+        site.constituents,
+        regional.coefficients_uGal,
+        site.coefficients_uGal,
+        strict=True,
+    ):
+        assert by_wave[wave] == pytest.approx(new, abs=1e-12)
+        if wave == "M2":
+            assert abs(new - original) > 1
+        else:
+            assert new == original
+
+    time = Time("2020-06-01T12:00:00", scale="utc")
+    correction = ocean_loading(time, site)
+    assert correction.info.meta["method"] == site.method
+    assert ocean_loading(time, restored).value == pytest.approx(correction.value)
+
+
+def test_local_water_with_dry_regional_mesh(shoreline, atlas, tmp_path):
+    station = {**STATION, "longitude_deg": 180}
+    survey = tmp_path / "island.geojson"
+    island = shapely.MultiPolygon(
+        [
+            shapely.box(179.999, -0.001, 180, 0.001),
+            shapely.box(-180, -0.001, -179.999, 0.001),
+        ]
+    )
+    survey.write_text(shapely.to_geojson(island))
+    gauge = tmp_path / "harbour.csv"
+    gauge.write_text("constituent,amplitude_m,greenwich_lag_deg\nO1,1,90\n")
+
+    regional = eot20_harmonics(atlas, coastline=shoreline, **station)
+    local = eot20_harmonics(
+        atlas,
+        coastline=shoreline,
+        local_shoreline=survey,
+        tide_gauge=gauge,
+        local_radius_m=1000,
+        **station,
+    )
+
+    assert local.max_extrapolation_km == 0
+    i = local.constituents.index("O1")
+    delta = local.coefficients_uGal[i] - regional.coefficients_uGal[i]
+    assert delta.real == pytest.approx(0, abs=1e-12)
+    assert delta.imag < 0
+
+
+def test_observed_levels_in_blq_keep_the_regional_long_waves(
+    shoreline, atlas, tmp_path
+):
+    survey = tmp_path / "land.geojson"
+    survey.write_text(shapely.to_geojson(shapely.box(-0.001, -0.001, 0.001, 0.001)))
+    gauge = tmp_path / "levels.csv"
+    epochs = Time(58849 + np.arange(8800) / 24, format="mjd", scale="utc")
+    with gauge.open("w", encoding="utf-8") as stream:
+        stream.write("time_utc,water_level_m\n")
+        for timestamp in epochs.isot:
+            stream.write(f"{timestamp}Z,4.75\n")
+    output = tmp_path / "site.blq"
+
+    regional = eot20_harmonics(atlas, coastline=shoreline, **STATION)
+    table = _local_blq(
+        atlas, output, shoreline, survey, gauge, longitude=0, radius=15000
+    )
+    restored = table.gravity_harmonics()
+
+    # The fitted datum has no tidal amplitude. The eight major waves lose
+    # the regional height increment within 15 km. Mm and Mf retain it.
+    values = dict(zip(restored.constituents, restored.coefficients_uGal, strict=True))
+    for name, original in zip(
+        regional.constituents, regional.coefficients_uGal, strict=True
+    ):
+        if name in ("MM", "MF"):
+            assert values[name] == pytest.approx(original, abs=1e-12)
+        else:
+            assert abs(values[name] - original) > 1e-6
+    assert any("8800 levels" in line for line in table.comments)
+    assert any(line.startswith("SHA256 iers_b ") for line in table.comments)
 
 
 def test_mapped_water_without_donors_leaves_no_blq(shoreline, atlas, tmp_path, capsys):

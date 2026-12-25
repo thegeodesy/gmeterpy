@@ -16,6 +16,7 @@ class _Model:
     description: str
     comments: tuple[str, ...] = ()
     supports_coastline: bool = False
+    supports_local_attraction: bool = False
 
 
 _MODELS = {
@@ -25,13 +26,15 @@ _MODELS = {
             "Supply EOT20.zip, ocean_tides.zip or the ocean_tides directory. "
             "The default is for known inland sites within ±66° latitude. "
             "For regional integration from 60° S to 66° N supply --coastline. "
-            "Check local geometry at harbours and islands."
+            "At coastal sites, add --local-shoreline, --tide-gauge and "
+            "--local-radius to replace nearby height-dependent attraction."
         ),
         comments=(
             "Ocean heights from https://doi.org/10.17882/79489",
             "Water density 1027 kg/m^3",
         ),
         supports_coastline=True,
+        supports_local_attraction=True,
     ),
 }
 
@@ -54,6 +57,16 @@ def main(argv=None):
         archive or its full-resolution level 1 geometry to refine nearby
         water loads. Without it the inland exclusion remains in force.
 
+        With ``--coastline``, optionally supply ``--local-shoreline`` (WGS84
+        GeoJSON land polygons), ``--local-radius`` (metres, positive and
+        at most 40,000) and ``--tide-gauge`` (a single gauge CSV) together.
+        All area outside the land polygons in the disk is tidal water.
+        Use the header ``time_utc,water_level_m`` for increasing UTC times
+        ending in Z and observed levels in metres spanning at least 365
+        days within final IERS B. Use ``constituent,amplitude_m,greenwich_lag_deg``
+        for water heights in metres and Greenwich lags in degrees.
+        See `eot20_harmonics` for sampling and phase conventions.
+
     Returns
     -------
     None
@@ -63,6 +76,9 @@ def main(argv=None):
         water mass policy and source digests. Regional calculations also
         report the largest distance to a source node in kilometres in the
         header and on standard error.
+        The local replacement applies to height-dependent attraction
+        for the selected diurnal and semidiurnal waves. The BLQ header
+        identifies the waves, radius and response to a metre of water.
 
     Raises
     ------
@@ -81,6 +97,10 @@ def main(argv=None):
     For a regional calculation with a local shoreline archive::
 
         otl --model eot20 EOT20.zip ME.blq --station ME --lat 60.2172 --lon 24.3958 --height 55.6 --coastline gshhg.zip
+
+    Use local land polygons and a gauge record at the harbour::
+
+        otl --model eot20 EOT20.zip AWI.blq --station AWI --lat 54.17790 --lon 7.89176 --height 2.31 --coastline gshhg.zip --local-shoreline land.geojson --tide-gauge hourly.csv --local-radius 2224
     """
     parser = argparse.ArgumentParser(
         description="Calculate ocean tide loading and write gravity BLQ for gabl --ocean-blq.",
@@ -104,6 +124,27 @@ def main(argv=None):
         metavar="FILE",
         help="GSHHG 2.3.7 shapefile ZIP or GSHHS_f_L1.shp for regional integration",
     )
+    parser.add_argument(
+        "--local-shoreline",
+        type=Path,
+        metavar="FILE",
+        help="GeoJSON land polygons covering the local disk (WGS84 lon, lat)",
+    )
+    parser.add_argument(
+        "--tide-gauge",
+        type=Path,
+        metavar="FILE",
+        help=(
+            "CSV with time_utc,water_level_m (UTC times ending in Z, at least "
+            "365 days) or constituent,amplitude_m,greenwich_lag_deg"
+        ),
+    )
+    parser.add_argument(
+        "--local-radius",
+        type=float,
+        metavar="M",
+        help="radius in metres over which the gauge represents the water (0 < M <= 40000)",
+    )
     parser.add_argument("--station", required=True, help="station name")
     parser.add_argument(
         "--lat", required=True, type=float, help="latitude in degrees north"
@@ -125,6 +166,20 @@ def main(argv=None):
         if not model.supports_coastline:
             parser.error(f"--coastline is unavailable for {args.model}")
         options["coastline"] = args.coastline
+
+    local = (args.local_shoreline, args.tide_gauge, args.local_radius)
+    if any(value is not None for value in local):
+        if not model.supports_local_attraction:
+            parser.error(f"Local attraction is unavailable for {args.model}")
+        if args.coastline is None or any(value is None for value in local):
+            parser.error(
+                "Supply --coastline, --local-shoreline, --tide-gauge and --local-radius together"
+            )
+        options.update(
+            local_shoreline=args.local_shoreline,
+            tide_gauge=args.tide_gauge,
+            local_radius_m=args.local_radius,
+        )
 
     if args.output.exists():
         parser.error(f"Output already exists: {args.output}")

@@ -1,6 +1,7 @@
 """Station-centred quadrature and local sampling of complex tide heights."""
 
 from dataclasses import dataclass
+from typing import TYPE_CHECKING
 
 import numpy as np
 import shapely
@@ -13,8 +14,11 @@ from ._convolution import (
     regional_fraction,
 )
 
+if TYPE_CHECKING:
+    from ._local import LocalAttraction
 
-def _water_nodes(land, lat_deg, lon_deg, *, resolution=2):
+
+def _water_nodes(land, lat_deg, lon_deg, *, resolution=2, radius_m=None):
     """Locate wet annular sectors, retaining longitudes across the date line."""
     edges_m = np.r_[0, np.geomspace(0.2, REGIONAL_RADIUS_M, 320 * resolution + 1)]
     edges = edges_m / _RADIUS_M
@@ -37,9 +41,19 @@ def _water_nodes(land, lat_deg, lon_deg, *, resolution=2):
     ring, sector = np.where(~shapely.contains_xy(land, longitude, latitude))
 
     # Exact sector area divided by 4πR², including partial regional weights.
-    area = np.sin(mid) * np.sin(np.diff(edges) / 2) / count
-    area *= regional_fraction(mid * _RADIUS_M)
-    return latitude[ring, sector], longitude[ring, sector], mid[ring], area[ring]
+    taper = regional_fraction(mid * _RADIUS_M)
+    area = np.sin(mid) * np.sin(np.diff(edges) / 2) / count * taper
+
+    # A local disk may end inside a ring. Keep the original midpoint,
+    # wet mask and taper, and split only the spherical area of that ring.
+    inner = None
+    if radius_m is not None:
+        lower = edges[:-1]
+        stop = np.clip(radius_m / _RADIUS_M, lower, edges[1:])
+        partial = np.sin((stop + lower) / 2) * np.sin((stop - lower) / 2)
+        inner = (partial / count * taper)[ring]
+
+    return latitude[ring, sector], longitude[ring, sector], mid[ring], area[ring], inner
 
 
 @dataclass(frozen=True)
@@ -52,6 +66,8 @@ class RegionalWater:
     east: np.ndarray
     locations: np.ndarray
     weights: np.ndarray
+    local: "LocalAttraction | None"
+    inner_height: np.ndarray | None
 
     def integrate(self, heights, wave):
         """Integrate one wave and report the largest sample distance in km.
@@ -60,8 +76,9 @@ class RegionalWater:
         in complex centimetres. Build the nearest-neighbour search per wave
         because the supported cells can differ among constituents.
         """
+        replacement = self.local.effects_uGal.get(wave) if self.local else None
         if not self.weights.size:
-            return 0j, 0.0
+            return replacement or 0j, 0.0
 
         local = heights[:, self.columns]
         wet = local != 0
@@ -81,15 +98,28 @@ class RegionalWater:
         tree = cKDTree(np.column_stack((self.north[i], self.east[j])))
         distance, index = tree.query(self.locations)
 
-        value = self.weights @ local[i, j][index]
+        samples = local[i, j][index]
+        value = self.weights @ samples
+        if replacement is not None:
+            value += replacement - self.inner_height @ samples
+
         max_km = np.deg2rad(distance.max()) * _RADIUS_M / 1000
         return complex(value), float(max_km)
 
 
-def regional_water(land, latitude, longitude, lat_deg, lon_deg, height_m):
+def regional_water(land, latitude, longitude, lat_deg, lon_deg, height_m, local=None):
     """Prepare the wet mesh and the atlas search window for one station."""
-    phi, lam, angle, area = _water_nodes(land, lat_deg, lon_deg)
-    weights = gravity_weights(2 * np.sin(angle / 2), area, height_m)
+    radius = local.radius_m if local else None
+    phi, lam, angle, area, inner = _water_nodes(land, lat_deg, lon_deg, radius_m=radius)
+    chord = 2 * np.sin(angle / 2)
+    weights = gravity_weights(chord, area, height_m)
+
+    inner_height = None
+    if inner is not None:
+        # The common surface attraction and elastic response cancel here.
+        inner_height = gravity_weights(chord, inner, height_m) - gravity_weights(
+            chord, inner, 0
+        )
 
     # Use a common local plane for donor selection and distance reporting.
     # The integration itself uses the spherical areas and distances above.
@@ -103,5 +133,12 @@ def regional_water(land, latitude, longitude, lat_deg, lon_deg, height_m):
     rows = slice(start, stop)
     columns = np.flatnonzero(np.abs(east) < 2.5)
     return RegionalWater(
-        rows, columns, latitude[rows], east[columns], positions, weights
+        rows,
+        columns,
+        latitude[rows],
+        east[columns],
+        positions,
+        weights,
+        local,
+        inner_height,
     )

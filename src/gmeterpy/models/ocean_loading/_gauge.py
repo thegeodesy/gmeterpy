@@ -1,0 +1,172 @@
+"""Water-level harmonics for the height-dependent part of coastal loading."""
+
+import csv
+import warnings
+from cmath import rect
+from hashlib import sha256
+from io import BytesIO, TextIOWrapper
+from itertools import batched
+from math import isfinite, radians
+from pathlib import Path
+
+import numpy as np
+from astropy.time import Time
+from erfa import ErfaWarning
+
+from .._earth_orientation import final_earth_orientation
+from ._harmonics import MAJOR
+from ._prediction import _arguments
+
+# Fit neighbouring lines, long periods and shallow-water terms along with
+# the eight principal waves. Only the principal waves drive local attraction.
+_FIT = (
+    "MM",
+    "MF",
+    "MSF",
+    "MTM",
+    "Q1",
+    "O1",
+    "M1",
+    "P1",
+    "S1",
+    "K1",
+    "J1",
+    "OO1",
+    "2N2",
+    "MU2",
+    "N2",
+    "NU2",
+    "M2",
+    "L2",
+    "T2",
+    "S2",
+    "K2",
+    "MN4",
+    "M4",
+    "MS4",
+    "S4",
+    "M6",
+    "2MS6",
+    "2SM6",
+    "M8",
+    "SA",
+    "SSA",
+)
+
+
+def _constants(rows):
+    """Convert supplied amplitudes and Greenwich lags to complex metres."""
+    heights = {}
+    for row in rows:
+        if len(row) != 3:
+            raise ValueError("Expected three fields per gauge harmonic")
+        name = row[0].strip().upper()
+        if name not in MAJOR or name in heights:
+            raise ValueError(f"Unsupported or duplicate gauge constituent {name!r}")
+
+        amplitude, lag = map(float, row[1:])
+        if not isfinite(amplitude) or amplitude < 0 or not 0 <= lag <= 360:
+            raise ValueError(f"Invalid gauge amplitude or Greenwich lag for {name}")
+        heights[name] = rect(amplitude, -radians(lag))
+
+    if not heights:
+        raise ValueError("Expected at least one gauge harmonic")
+    return heights
+
+
+def _fit_levels(rows):
+    """Fit a mean, linear trend and 31 tide constituents to UTC observations.
+
+    Reduce the augmented least-squares system by QR in blocks. This keeps
+    the design matrix bounded even for multi-year minute records and
+    preserves the singular values used to detect poor sampling.
+    """
+    table = final_earth_orientation()
+    reduced = np.empty((0, 3 + 2 * len(_FIT)))
+    start = last = None
+    count = 0
+
+    for block in batched(rows, 8192):
+        if any(
+            len(row) != 2 or "T" not in row[0] or not row[0].endswith("Z")
+            for row in block
+        ):
+            raise ValueError(
+                "Expected UTC gauge times ending in Z and levels in metres"
+            )
+
+        times, values = zip(*block, strict=True)
+        # ERFA otherwise normalizes a spurious leap second into the next minute.
+        try:
+            with warnings.catch_warnings():
+                warnings.simplefilter("error", ErfaWarning)
+                epochs = Time([t[:-1] for t in times], format="isot", scale="utc")
+        except (ErfaWarning, ValueError) as exc:
+            raise ValueError(f"Invalid UTC gauge timestamp: {exc}") from exc
+
+        levels = np.asarray(values, dtype=float)
+        if not np.isfinite(levels).all():
+            raise ValueError("Expected finite gauge water levels")
+        if (last is not None and epochs[0] <= last) or np.any(
+            epochs[1:] <= epochs[:-1]
+        ):
+            raise ValueError("Gauge times must be strictly increasing")
+
+        table.check_coverage(epochs)
+        if start is None:
+            start = epochs[0]
+        last = epochs[-1]
+        count += len(block)
+
+        phase, factor, greenwich = _arguments(epochs, table, _FIT)
+        waves = factor * np.exp(1j * (np.deg2rad(greenwich) + phase))
+        trend = (epochs.mjd - start.mjd) / 365.25
+        system = np.column_stack(
+            (np.ones(len(block)), trend, waves.real, -waves.imag, levels)
+        )
+        reduced = np.linalg.qr(np.vstack((reduced, system)), mode="r")
+
+    # The annual spacing between S1 and K1 sets the minimum record length.
+    if start is None or last.mjd - start.mjd < 365:
+        raise ValueError("Gauge observations must span at least 365 days")
+
+    # A long record alone cannot prevent aliasing. Reject any design
+    # with a singular value below one thousandth of the largest.
+    design = reduced[:, :-1]
+    solution, _, rank, _ = np.linalg.lstsq(design, reduced[:, -1], rcond=1e-3)
+    if rank < design.shape[1]:
+        raise ValueError("Gauge sampling cannot separate the fitted constituents")
+
+    real, imag = np.split(solution[2:], 2)
+    coefficients = dict(zip(_FIT, real + 1j * imag, strict=True))
+    description = (
+        f"31-wave gauge fit with final IERS B and FES nodal factors, "
+        f"{count} levels from {start.isot} to {last.isot} UTC"
+    )
+    return (
+        {name: coefficients[name] for name in MAJOR},
+        description,
+        table.source_sha256,
+    )
+
+
+def gauge_heights(source):
+    """Read one gauge CSV and identify the exact inputs to its harmonics."""
+    raw = Path(source).read_bytes()
+    sources = (("tide_gauge.csv", sha256(raw).hexdigest()),)
+    with TextIOWrapper(BytesIO(raw), encoding="utf-8-sig", newline="") as stream:
+        rows = csv.reader(stream, strict=True)
+        try:
+            header = next(rows, None)
+            if header == ["constituent", "amplitude_m", "greenwich_lag_deg"]:
+                return _constants(rows), "gauge harmonics", sources
+            if header == ["time_utc", "water_level_m"]:
+                heights, method, digest = _fit_levels(rows)
+                return heights, method, (*sources, ("iers_b", digest))
+        except csv.Error as exc:
+            raise ValueError(f"Invalid tide gauge CSV: {exc}") from exc
+
+    raise ValueError(
+        "Expected gauge CSV header time_utc,water_level_m or "
+        "constituent,amplitude_m,greenwich_lag_deg"
+    )
