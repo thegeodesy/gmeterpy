@@ -72,6 +72,7 @@ def _parse_args(argv):
 
 PyGTide and offline polar motion require the WGS84 ellipsoidal height.
 BLQ gravity uses the sensor height above the water reference.
+Use otl to prepare a gravity BLQ file from a local ocean tide model.
 Each model uses final IERS B by default. Rapid permits observed IERS A
 values. Predicted also permits forecasts.""",
     )

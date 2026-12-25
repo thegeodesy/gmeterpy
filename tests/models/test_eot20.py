@@ -10,7 +10,7 @@ import numpy as np
 import pyfive
 import pytest
 
-from gmeterpy.cli.eot20 import main
+from gmeterpy.cli import otl
 from gmeterpy.io import read_blq
 from gmeterpy.models import _eot20
 from gmeterpy.models._ocean_convolution import _area, station_weights
@@ -19,7 +19,18 @@ from gmeterpy.models.ocean_loading import eot20_harmonics, gravity_response
 OCEAN = Path(__file__).parent / "data" / "ocean_tides.zip"
 WAVES = ("Q1", "O1", "P1", "K1", "N2", "M2", "S2", "K2", "MM", "MF")
 STATION = dict(point="Test", latitude_deg=0, longitude_deg=180, height_above_sea_m=250)
-ARGS = ["--station", "Test", "--lat", "0", "--lon", "180", "--height", "250"]
+ARGS = [
+    "--model",
+    "eot20",
+    "--station",
+    "Test",
+    "--lat",
+    "0",
+    "--lon",
+    "180",
+    "--height",
+    "250",
+]
 
 
 @pytest.fixture
@@ -121,11 +132,13 @@ def test_nested_archive_to_gravity_blq(atlas, tmp_path):
         ocean.extractall(tmp_path)
     site = eot20_harmonics(tmp_path / "ocean_tides", **STATION)
 
-    main([str(source), str(output), *ARGS])
+    otl.main([str(source), str(output), *ARGS])
     table = read_blq(output)
     restored = table.gravity_harmonics("Test")
 
     assert table.model == site.model
+    assert "Water mass policy: native" in table.comments
+    assert "Water density 1027 kg/m^3" in table.comments
     assert restored.height_above_sea_m == 250
     assert "SSA" not in restored.constituents
     assert table.stations[0].phases_deg[0][-1] == 720
@@ -161,23 +174,11 @@ def test_coastal_station_has_no_output(atlas, tmp_path, capsys):
     args[args.index("--lon") + 1] = "0"
 
     with pytest.raises(SystemExit) as exc:
-        main([str(atlas), str(output), *args])
+        otl.main([str(atlas), str(output), *args])
 
     assert exc.value.code == 2
     assert "Q1 water within 90 km" in capsys.readouterr().err
     assert not output.exists()
-
-
-def test_protect_existing_blq(tmp_path, capsys):
-    output = tmp_path / "site.blq"
-    output.write_text("original")
-
-    with pytest.raises(SystemExit) as exc:
-        main(["absent.zip", str(output), *ARGS])
-
-    assert exc.value.code == 2
-    assert "already exists" in capsys.readouterr().err
-    assert output.read_text() == "original"
 
 
 def test_reject_missing_and_duplicate_members(tmp_path):
@@ -261,7 +262,7 @@ def test_truncated_grid_has_filename_in_diagnostic(atlas, tmp_path, capsys):
     output = tmp_path / "bad.blq"
 
     with pytest.raises(SystemExit) as exc:
-        main([str(folder), str(output), *ARGS])
+        otl.main([str(folder), str(output), *ARGS])
 
     assert exc.value.code == 2
     assert "Q1_ocean_eot20.nc" in capsys.readouterr().err

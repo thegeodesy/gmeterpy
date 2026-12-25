@@ -55,10 +55,10 @@ dev = [
 ]
 
 [project.scripts]
-eot20-blq = "gmeterpy.cli.eot20:main"
 gabl = "gmeterpy.cli.gabl:main"
 gphone = "gmeterpy.cli.gphone:main"
 loop = "gmeterpy.cli.loop:main"
+otl = "gmeterpy.cli.otl:main"
 scx2 = "gmeterpy.cli.scx2:main"
 vgfit = "gmeterpy.cli.vgfit:main"
 
