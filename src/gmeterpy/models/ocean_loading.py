@@ -11,8 +11,14 @@ from astropy import units as u
 from astropy.time import Time
 
 from ._earth_orientation import select_earth_orientation
+from ._ocean_response import OceanLoadingResponse, gravity_response
 
-__all__ = ["OceanLoadingHarmonics", "ocean_loading"]
+__all__ = [
+    "OceanLoadingHarmonics",
+    "OceanLoadingResponse",
+    "gravity_response",
+    "ocean_loading",
+]
 
 _WAVES = {"Q1", "O1", "P1", "K1", "N2", "M2", "S2", "K2", "MM", "MF", "SSA"}
 
