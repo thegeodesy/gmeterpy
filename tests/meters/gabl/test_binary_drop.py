@@ -162,6 +162,55 @@ def test_noisy_series(tmp_path):
     assert abs(result.g_result - GRAVITY * 1e8) < 3 * result.err
 
 
+@pytest.mark.parametrize(
+    ("field", "value", "message"),
+    [
+        ("LocateName", "Other", "station name"),
+        ("Latitude", "49", "latitude"),
+        ("Longitude", "16", "longitude"),
+        ("Altitude", "251", "elevation"),
+    ],
+)
+def test_mixed_sessions_fail_before_truncating_drops(tmp_path, field, value, message):
+    write_series(tmp_path / "first")
+    write_series(tmp_path / "second")
+    header = tmp_path / "second" / "seance.ini"
+    lines = header.read_text().splitlines()
+    header.write_text(
+        "\n".join(
+            f"{field}={value}" if line.startswith(f"{field}=") else line
+            for line in lines
+        )
+    )
+    project = GABLProject.load(tmp_path)
+    raw = project.get_drops(accepted=False)
+
+    with pytest.raises(ValueError, match=message):
+        project.proc_drops(before=3)
+
+    assert project.data.empty
+    assert project.get_drops(accepted=False) == raw
+    assert all(len(drop.time) == 5702 for drop in raw)
+
+
+def test_explicit_station_overrides_apply_before_consistency_check(tmp_path):
+    write_series(tmp_path / "first")
+    write_series(tmp_path / "second")
+    header = tmp_path / "second" / "seance.ini"
+    header.write_text(
+        header.read_text()
+        .replace("Synthetic", "Other")
+        .replace("Latitude=48", "Latitude=49")
+    )
+
+    project = GABLProject.load(tmp_path, add_to_meta={"station": "A", "lat": 48.5})
+    project.proc_drops()
+
+    assert project.data.seance.nunique() == 2
+    assert project.data.station.unique().tolist() == ["A"]
+    np.testing.assert_array_equal(project.data.lat, 48.5)
+
+
 @pytest.fixture
 def reports(monkeypatch):
     """Keep the full-precision project alongside the CLI's rounded reports."""

@@ -79,6 +79,32 @@ mean_time = processing.mean_time
 group_wmean = processing.group_wmean
 
 
+def _check_station(data):
+    """Check the effective station after any session metadata overrides."""
+    if data.empty:
+        return
+
+    for key, label in (("station", "name"), ("sid", "identifier")):
+        if key in data and data[key].nunique(dropna=False) > 1:
+            raise ValueError(f"Expected one GABL station {label} for all drops")
+
+    for key, label in (
+        ("lat", "latitude"),
+        ("lon", "longitude"),
+        ("height", "elevation"),
+    ):
+        if key not in data:
+            continue
+
+        values = data[key]
+        if (
+            values.isna().any()
+            or values.nunique() != 1
+            or not np.isfinite(values.iloc[0])
+        ):
+            raise ValueError(f"Expected one finite GABL station {label} for all drops")
+
+
 class GABLProject(Readings):
     def __init__(self, drops=None, *args, **kwargs):
 
@@ -162,12 +188,26 @@ class GABLProject(Readings):
             fitted gravity ``g`` and corrected gravity ``g_result`` in µGal.
             Use `set_correction` to select further models before filtering.
 
+        Raises
+        ------
+        ValueError
+            If the drops disagree on station name, identifier, latitude,
+            longitude or recorded elevation, or a coordinate is missing
+            or nonfinite. This check uses the values after any overrides
+            passed to `load` and runs before truncating any trajectory.
+
         Notes
         -----
         The observation index must represent UTC after the instrument
         clock offset has been applied. A drop retains its identity through
         grouping even when several observations have the same timestamp.
         """
+        headers = pd.DataFrame.from_records(
+            [drop._meta for drop in self._drops],
+            columns=["station", "sid", "lat", "lon", "height"],
+        )
+        _check_station(headers)
+
         data = []
         for nn, drop in tqdm(enumerate(self._drops), total=len(self._drops)):
             drop.truncate(before, after)
@@ -178,17 +218,6 @@ class GABLProject(Readings):
         data = pd.DataFrame(data)
         data["_drop_index"] = data.index
         data["accepted"] = data["accepted"].astype(bool)
-        if (
-            np.any(
-                [
-                    data.lat.unique().size,
-                    data.lon.unique().size,
-                    data.height.unique().size,
-                ]
-            )
-            > 1
-        ):
-            raise ValueError("Station coordinates are not the same for drops")
         data["jd"] = data.set_index("time").index.to_julian_date()
         data.rename(columns={"g0": "g"}, inplace=True)
         self._data = data.sort_values("time", kind="stable").set_index("time")
@@ -229,6 +258,7 @@ class GABLProject(Readings):
             changed.update(poles)
 
         super()._recalculate(changed)
+        _check_station(self.data)
 
     def _inputs(self, name):
         inputs = super()._inputs(name)
@@ -241,8 +271,6 @@ class GABLProject(Readings):
         """Require the prepared solution to follow the current GABL drop geometry."""
         if name != "c_ocean":
             raise ValueError("Register ocean loading as c_ocean")
-        if "station" in self.data and self.data["station"].nunique(dropna=False) != 1:
-            raise ValueError("Expected one GABL station for ocean loading")
 
         # Bind recorded values by column so that edits trigger a new station
         # check and reordered drops use the correct epochs.
@@ -356,6 +384,8 @@ class GABLProject(Readings):
 
     def _reporting_data(self):
         """Express the active pole coordinates in the report's arcseconds."""
+        # A reviewed drop table can also be supplied without a trajectory fit.
+        _check_station(self.data)
         data = self._data.copy(deep=False)
         for key in ("xp", "yp"):
             if self.units.get(key, u.arcsec) != u.arcsec:
@@ -384,6 +414,9 @@ class GABLProject(Readings):
         RuntimeError
             If corrections changed the gravity used for the last screening.
             Call `filter` again before computing means.
+        ValueError
+            If the station fields in the drop table are inconsistent or
+            a supplied station coordinate is nonfinite.
         """
         if self._needs_filter:
             raise RuntimeError("Corrected gravity changed. Run filter() again first.")
