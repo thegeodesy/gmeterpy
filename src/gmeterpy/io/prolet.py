@@ -29,7 +29,7 @@ def _prolet_source(samples):
     return record
 
 
-def prolet(fname, which="both", *, ocean_loading=None):
+def read_prolet(fname, which="both", *, ocean_loading=None):
     """Read one PROLET effect as an additive gravity correction.
 
     Parameters
@@ -93,9 +93,9 @@ def prolet(fname, which="both", *, ocean_loading=None):
     >>> with TemporaryDirectory() as directory:
     ...     path = Path(directory) / "tide.dat"
     ...     _ = path.write_text("20200101 000000 120 100 20\\n")
-    ...     body = prolet(path, "solid", ocean_loading="embedded")
+    ...     body = read_prolet(path, "solid", ocean_loading="embedded")
     ...     body.item()
-    ...     prolet(path, which="ocean").item()
+    ...     read_prolet(path, which="ocean").item()
     -10.0
     -2.0
     """

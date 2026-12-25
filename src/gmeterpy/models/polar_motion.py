@@ -1,14 +1,87 @@
 """Terrestrial pole coordinates and their separate gravity correction."""
 
+import warnings
+
 import numpy as np
 from astropy import units as u
 from astropy.time import Time
+from astropy.utils import iers
 
 from gmeterpy.constants import omega
 
 from ._earth_orientation import select_earth_orientation
 
-__all__ = ["get_polar_motion", "polar_motion_correction"]
+__all__ = ["get_polar_motion", "get_polar_motion_auto", "polar_motion_correction"]
+
+
+_AUTO_STATUS = {
+    iers.FROM_IERS_B: "IERS_B",
+    iers.FROM_IERS_A: "IERS_A",
+    iers.FROM_IERS_A_PREDICTION: "IERS_A",
+    iers.TIME_BEFORE_IERS_RANGE: "OUT_OF_RANGE",
+    iers.TIME_BEYOND_IERS_RANGE: "OUT_OF_RANGE",
+}
+
+
+_NOT_FROM_IERS_B = """\
+Some pole coordinates are not from IERS Bulletin B and are not final.
+They will change in the future. This may affect precision depending on the time
+elapsed since the latest release of the IERS Bulletin B.
+
+Please check your dates, update IERS tables or redo calculations
+when the Bulletin B will be released on your dates.
+"""
+
+
+def get_polar_motion_auto(time, return_status=False):
+    """Look up pole coordinates using Astropy's automatic IERS table.
+
+    This preserves the lookup used by existing GABL reductions. For an
+    offline calculation restricted to final coordinates, use
+    `gmeterpy.models.polar_motion.get_polar_motion`.
+
+    Parameters
+    ----------
+    time : astropy.time.Time or array_like
+        Observation epochs. Numeric inputs are Julian dates in UTC.
+    return_status : bool, optional
+        Include the source of each coordinate pair. Default is False.
+
+    Returns
+    -------
+    xp, yp : astropy.units.Quantity
+        Terrestrial pole coordinates in arcseconds, shaped like the input.
+    status : list of str, optional
+        Flat list in observation order when requested. The legacy labels
+        are `"IERS_B"` for final values, `"IERS_A"` for rapid or predicted
+        values and `"OUT_OF_RANGE"` for the nearest endpoint outside coverage.
+
+    Warns
+    -----
+    UserWarning
+        If any coordinate pair lacks final IERS B status. Astropy may
+        download updated tables when its automatic downloads are enabled.
+
+    Examples
+    --------
+    >>> from astropy.time import Time
+    >>> from astropy.utils import iers
+    >>> from gmeterpy.models import get_polar_motion_auto
+    >>> epoch = Time("2020-06-01", scale="utc")
+    >>> with iers.conf.set_temp("auto_download", False):
+    ...     xp, yp, status = get_polar_motion_auto(epoch, return_status=True)
+    >>> str(xp.unit), str(yp.unit), status
+    ('arcsec', 'arcsec', ['IERS_B'])
+    """
+    xp, yp, status = iers.IERS_Auto.open().pm_xy(time, return_status=True)
+
+    if np.any(status != iers.FROM_IERS_B):
+        warnings.warn(_NOT_FROM_IERS_B, stacklevel=2)
+
+    if return_status:
+        return xp, yp, [_AUTO_STATUS.get(code, code) for code in status.ravel()]
+
+    return xp, yp
 
 
 def get_polar_motion(time, return_status=False, *, earth_orientation="final"):

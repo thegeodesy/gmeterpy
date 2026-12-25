@@ -4,8 +4,8 @@ import pandas as pd
 import pytest
 from astropy import units as u
 
-from gmeterpy.core.readings import Readings
-from gmeterpy.meters.gabl.core import GABLProject
+from gmeterpy.core import Readings
+from gmeterpy.meters.gabl import GABLProject
 from gmeterpy.meters.gphone import gphone
 from gmeterpy.meters.scintrex import ScintrexCG5, ScintrexCG6
 

@@ -7,7 +7,7 @@ from astropy.time import Time
 from astropy.utils import iers
 from astropy.utils.masked import Masked
 
-from gmeterpy import corrections
+from gmeterpy import models
 from gmeterpy.models._earth_orientation import final_earth_orientation
 from gmeterpy.models.polar_motion import get_polar_motion, polar_motion_correction
 from gmeterpy.models.tides import solid_earth_tide
@@ -77,8 +77,8 @@ def test_invalid_time(time):
         get_polar_motion(time)
 
 
-def test_legacy_correction_and_sign():
-    assert corrections.polar_motion_correction is polar_motion_correction
+def test_model_export_and_correction_sign():
+    assert models.polar_motion_correction is polar_motion_correction
     angles = [1, 0] * u.arcsec, [0, 1] * u.arcsec
 
     result = polar_motion_correction(*angles, 45 * u.deg, [0, 90] * u.deg)

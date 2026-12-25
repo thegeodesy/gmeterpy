@@ -4,8 +4,6 @@ import numpy as np
 from astropy import units as u
 from astropy.time import Time
 
-from . import _pygtide
-
 __all__ = ["solid_earth_tide"]
 
 
@@ -184,6 +182,8 @@ def solid_earth_tide(
         or not np.isfinite(time.jd).all()
     ):
         raise ValueError("Expected an unmasked UTC scalar or nonempty vector")
+
+    from . import _pygtide
 
     values, metadata = _pygtide.predict(
         time.reshape(-1).copy(),

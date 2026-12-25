@@ -10,7 +10,7 @@ short table stands in for the result of ``project.proc_drops()``.
 
 >>> import pandas as pd
 >>> from astropy import units as u
->>> from gmeterpy.meters.gabl.core import GABLProject
+>>> from gmeterpy.meters.gabl import GABLProject
 >>> from gmeterpy.meters.gabl import corrections
 >>> epochs = pd.date_range("2020-06-01", periods=2, freq="30s")
 >>> rows = pd.DataFrame({"g": [981000003., 981000000.], "lat": 48., "lon": 15.},
@@ -225,7 +225,7 @@ def ocean_loading(
 
     Examples
     --------
-    >>> from gmeterpy.meters.gabl.core import GABLProject
+    >>> from gmeterpy.meters.gabl import GABLProject
     >>> from gmeterpy.meters.gabl.corrections import ocean_loading
     >>> from gmeterpy.models.ocean_loading import OceanLoadingHarmonics
     >>> import pandas as pd

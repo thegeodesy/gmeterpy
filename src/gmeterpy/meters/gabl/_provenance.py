@@ -9,7 +9,7 @@ from tempfile import NamedTemporaryFile
 import pandas as pd
 
 from gmeterpy import __version__
-from gmeterpy.corrections.tides.prolet import _prolet_source
+from gmeterpy.io.prolet import _prolet_source
 
 from . import corrections
 

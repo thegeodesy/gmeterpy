@@ -15,9 +15,8 @@ from astropy.utils import iers
 
 from gmeterpy.cli import gabl, otl
 from gmeterpy.io import read_blq
-from gmeterpy.meters.freefall.drop import FreeFallDrop
-from gmeterpy.meters.gabl import corrections
-from gmeterpy.meters.gabl.core import GABLProject
+from gmeterpy.meters.freefall import FreeFallDrop
+from gmeterpy.meters.gabl import GABLProject, corrections
 from gmeterpy.meters.gabl.parser import load_from_path, read_binary_drop
 from gmeterpy.models.ocean_loading import _eot20, eot20_harmonics, ocean_loading
 
@@ -265,7 +264,7 @@ def test_cli_correction_sources(
         assert pole == "legacy"
         return np.full(len(jd), 0.1) * u.arcsec, np.full(len(jd), 0.2) * u.arcsec
 
-    monkeypatch.setattr(gabl, "get_polar_motion", legacy_lookup)
+    monkeypatch.setattr(gabl, "get_polar_motion_auto", legacy_lookup)
 
     args = ["data"]
     if use_file:

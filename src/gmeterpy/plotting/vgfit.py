@@ -3,7 +3,7 @@ import itertools
 import matplotlib.pylab as plt
 import numpy as np
 
-from gmeterpy.corrections.vgrad import polynomial_vgg_correction_uncertainty
+from gmeterpy.models.vgrad import polynomial_vgg_correction_uncertainty
 
 
 def plot_ties(df, gp, errorbar=False, xerr=None, ax=None):

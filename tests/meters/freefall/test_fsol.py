@@ -7,7 +7,7 @@ import numpy as np
 import pytest
 
 import gmeterpy.units as u
-from gmeterpy.meters.freefall.fsol import finite_speed_of_light_correction
+from gmeterpy.meters.freefall import finite_speed_of_light_correction
 
 
 def test_finite_speed_of_light_correction():

@@ -8,16 +8,15 @@ from tqdm import tqdm
 
 import gmeterpy.units as u
 from gmeterpy.analysis import sigma_clip_mask
-from gmeterpy.core.readings import Readings
-from gmeterpy.corrections import atmospheric_pressure_correction
-from gmeterpy.corrections.tides.prolet import _prolet_source
-from gmeterpy.meters.freefall.fsol import finite_speed_of_light_correction
+from gmeterpy.core import Readings
+from gmeterpy.io.prolet import _prolet_source
+from gmeterpy.meters.freefall import finite_speed_of_light_correction
 from gmeterpy.meters.gabl import corrections, processing
 from gmeterpy.meters.gabl._provenance import write_ocean_report
 from gmeterpy.meters.gabl.parser import load_from_path
+from gmeterpy.models.atmosphere import atmospheric_pressure_correction
 from gmeterpy.models.ocean_loading import ocean_loading
 from gmeterpy.models.polar_motion import polar_motion_correction
-from gmeterpy.plotting.absolute import plot_residuals
 
 _formatters = {
     "doy": "{:.0f}".format,
@@ -415,7 +414,7 @@ class GABLProject(Readings):
         Examples
         --------
         >>> import pandas as pd
-        >>> from gmeterpy.meters.gabl.core import GABLProject
+        >>> from gmeterpy.meters.gabl import GABLProject
         >>> times = pd.date_range("2025-01-01", periods=2, freq="min")
         >>> samples = pd.Series([-2., -4.], index=times)
         >>> drops = pd.DataFrame({"g": [100.]}, index=[times[0] + pd.Timedelta("15s")])
@@ -622,6 +621,8 @@ class GABLProject(Readings):
         return out
 
     def plot_residuals(self, by=None):
+        from gmeterpy.plotting.absolute import plot_residuals
+
         if by is None:
             by = ["azimuth", "seance", "series"]
         plots = []

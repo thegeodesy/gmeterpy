@@ -10,8 +10,7 @@ from astropy.coordinates import EarthLocation
 from astropy.time import Time
 from astropy.utils import iers
 
-from gmeterpy.meters.gabl import corrections
-from gmeterpy.meters.gabl.core import GABLProject
+from gmeterpy.meters.gabl import GABLProject, corrections
 from gmeterpy.models.ocean_loading import OceanLoadingHarmonics, ocean_loading
 from gmeterpy.models.polar_motion import get_polar_motion, polar_motion_correction
 from gmeterpy.models.tides import solid_earth_tide

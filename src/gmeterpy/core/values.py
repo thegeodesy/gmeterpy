@@ -3,7 +3,7 @@
 import numpy as np
 import pandas as pd
 
-from gmeterpy.core.dmatrices import dmatrix_gravity_values
+from gmeterpy.analysis.dmatrices import dmatrix_gravity_values
 
 
 class GravityValues:

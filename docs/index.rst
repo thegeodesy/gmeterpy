@@ -27,6 +27,71 @@ other configurations without a matching wheel, install C and Fortran
 compilers before running pip. On Ubuntu the packages are
 ``build-essential`` and ``gfortran``.
 
+Python imports
+--------------
+
+Use ``gmeterpy.meters`` for instrument readers and processing,
+``gmeterpy.core`` for observations and networks, and ``gmeterpy.io`` for
+shared file formats. Physical models live in ``gmeterpy.models`` and
+fitting, adjustment and statistics in ``gmeterpy.analysis``.
+
+For example, fit a gravity profile to heights in metres and relative
+gravity in µGal, then predict the change from 0.5 m to 1 m.
+
+.. doctest::
+
+   >>> import gmeterpy as gm
+   >>> import numpy as np
+   >>> import pandas as pd
+   >>> data = pd.DataFrame({"level": [0.0, 0.5, 1.0], "g": [0.0, -150.0, -300.0]})
+   >>> fit = gm.analysis.fit_gravity(data, deg=1)
+   >>> profile = np.poly1d([fit.params["a"], 0.0])
+   >>> change = gm.models.polynomial_vgg_correction(0.5, 1.0, profile)
+   >>> round(float(change), 2)
+   -150.0
+
+Updating existing scripts
+~~~~~~~~~~~~~~~~~~~~~~~~~
+
+The development version removes ``gmeterpy.corrections`` and
+``gmeterpy.stats``. Update imports using the table below. Both columns
+omit the ``gmeterpy.`` prefix. Command names and options are unchanged.
+
+.. list-table::
+   :header-rows: 1
+
+   * - Previous import
+     - Current import
+   * - ``stats`` functions
+     - ``analysis`` (same names)
+   * - ``core.adjustment`` and ``core.dmatrices``
+     - ``analysis.adjustment`` and ``analysis.dmatrices``
+   * - ``core.gvalues.GravityValues``
+     - ``core.GravityValues``
+   * - ``corrections.atmosphere``
+     - ``models.atmosphere``
+   * - ``corrections.get_polar_motion``
+     - ``models.get_polar_motion_auto``
+   * - ``corrections.polar_motion_correction``
+     - ``models.polar_motion_correction``
+   * - ``corrections.tides.tamura``
+     - ``models.tides.tamura``
+   * - ``corrections.tides.prolet.prolet``
+     - ``io.read_prolet``
+   * - ``meters.tsoft.read_tsf``
+     - ``io.read_tsf``
+   * - ``corrections.vgrad`` fitting functions
+     - ``analysis.vgrad``
+   * - ``corrections.vgrad`` polynomial corrections
+     - ``models.vgrad``
+   * - ``corrections.generate_report``
+     - ``cli.vgfit.generate_report``
+
+Use ``gm.models.get_polar_motion_auto`` to retain Astropy's automatic
+table selection. The separate ``gm.models.get_polar_motion`` lookup uses
+final IERS B coordinates by default. GABL still accepts signed corrections
+through ``GABLProject.set_correction``.
+
 Model data
 ----------
 
@@ -323,18 +388,18 @@ producer confirms that BODY includes loading.
 
 .. code-block:: python
 
-   from gmeterpy.corrections.tides.prolet import prolet
-   from gmeterpy.meters.gabl.core import GABLProject
+   from gmeterpy.io import read_prolet
+   from gmeterpy.meters.gabl import GABLProject
 
    project = GABLProject.load("DATA")
    project.proc_drops()
-   body = prolet("tide.dat", which="solid", ocean_loading="embedded")
+   body = read_prolet("tide.dat", which="solid", ocean_loading="embedded")
    project.set_correction("c_tide", body)
 
 GABL rejects a separate ``c_ocean`` with embedded or undeclared BODY
-and with the combined ``prolet("tide.dat")`` series. For replay, register
-``prolet("tide.dat", "solid", ocean_loading="replay")`` as ``c_tide`` and
-``prolet("tide.dat", "ocean")`` as ``c_ocean``. Both series must come from
+and with the combined ``read_prolet("tide.dat")`` series. For replay, register
+``read_prolet("tide.dat", "solid", ocean_loading="replay")`` as ``c_tide`` and
+``read_prolet("tide.dat", "ocean")`` as ``c_ocean``. Both series must come from
 the same file and remain unedited. The PROLET samples must cover every
 UTC drop time, including rejected drops. A drop can fall exactly on the
 first or last sample. GABL checks coverage again on refresh.
