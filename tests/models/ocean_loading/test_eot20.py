@@ -1,0 +1,268 @@
+"""Artificial ocean loads with known positions, amplitudes and phases."""
+
+from hashlib import sha256
+from io import BytesIO
+from math import fsum
+from pathlib import Path
+from zipfile import ZIP_DEFLATED, ZipFile
+
+import numpy as np
+import pyfive
+import pytest
+
+from gmeterpy.cli import otl
+from gmeterpy.io import read_blq
+from gmeterpy.models.ocean_loading import _eot20, eot20_harmonics, gravity_response
+from gmeterpy.models.ocean_loading._convolution import _area, station_weights
+
+OCEAN = Path(__file__).parent / "data" / "ocean_tides.zip"
+WAVES = ("Q1", "O1", "P1", "K1", "N2", "M2", "S2", "K2", "MM", "MF")
+STATION = dict(point="Test", latitude_deg=0, longitude_deg=180, height_above_sea_m=250)
+ARGS = [
+    "--model",
+    "eot20",
+    "--station",
+    "Test",
+    "--lat",
+    "0",
+    "--lon",
+    "180",
+    "--height",
+    "250",
+]
+
+
+@pytest.fixture
+def atlas(monkeypatch):
+    # The synthetic archive has the provider layout on a coarser grid.
+    monkeypatch.setattr(_eot20, "_LAT", np.linspace(-90, 90, 5))
+    monkeypatch.setattr(_eot20, "_LON", np.linspace(0, 360, 9))
+    return OCEAN
+
+
+def test_antipodal_loads_at_sensor_height(atlas):
+    # At the antipode P_n(-1) = (-1)^n. Sum the even and odd coefficients
+    # separately, then add the constant tail at a chord length of two.
+    response = gravity_response(16384)
+    factors = response.elastic_factor
+    terms = factors - factors[-1]
+    terms[8192:] *= np.cos(np.linspace(0, np.pi / 2, 8193)) ** 2
+    elastic = fsum(terms[::2]) - fsum(terms[1::2]) + factors[-1] / 2
+
+    # Each Greenwich half-cell spans 22.5° in longitude. The combined
+    # height is 3 - 4i cm for Q1, increasing by this amount for each wave.
+    area_fraction = np.sin(np.pi / 8) / 8
+    heights = (3 - 4j) * np.arange(1, 11)
+    radius = 6_371_000
+    mass = heights * 0.01 * 1027 * 4 * np.pi * radius**2 * area_fraction
+    attraction = 1e8 * 6.67428e-11 * mass / (2 * radius + 250) ** 2
+    deformation = heights * area_fraction * 0.43068002958866636 * elastic
+
+    site = eot20_harmonics(atlas, **STATION, recorded_elevation_m=252)
+
+    assert site.model == "EOT20 v1.0.0"
+    assert site.mass_policy == "native"
+    assert site.recorded_elevation_m == 252
+    assert site.constituents == WAVES
+    np.testing.assert_allclose(
+        site.coefficients_uGal, attraction + deformation, atol=2e-11, rtol=0
+    )
+    with ZipFile(atlas) as ocean:
+        hashes = {
+            Path(n).name: sha256(ocean.read(n)).hexdigest() for n in ocean.namelist()
+        }
+    assert dict(site.source_sha256) == {**dict(response.source_sha256), **hashes}
+
+
+def test_area_caps_and_seam():
+    latitude = np.deg2rad(np.linspace(-90, 90, 1441))
+    longitude = np.deg2rad(np.linspace(0, 360, 2881))
+
+    area = _area(latitude, longitude)
+
+    assert area.sum() == pytest.approx(1, abs=1e-12)
+    np.testing.assert_allclose(area[:, 0] + area[:, -1], area[:, 1])
+    cap = (1 - np.cos(np.deg2rad(0.0625))) / 2
+    np.testing.assert_allclose(area[[0, -1]].sum(axis=1), cap, atol=1e-15)
+
+
+def test_exclusion_across_greenwich_and_dry_station():
+    lat = np.array([-0.125, 0, 0.125])
+    lon = np.linspace(0, 360, 2881)
+
+    weights, excluded, _ = station_weights(lat, lon, 0, 0, 0, 90_000)
+
+    assert np.isfinite(weights).all()
+    assert not weights[excluded].any()
+    # 0.75° is inside the cap and 0.875° is outside, on either side.
+    np.testing.assert_array_equal(excluded[1, :8], [True] * 7 + [False])
+    np.testing.assert_array_equal(excluded[1], excluded[1, ::-1])
+
+
+def test_elevated_attraction_just_outside_the_exclusion():
+    # Changing only sensor height cancels the surface deformation. Compute
+    # the vertical pull directly from the source-to-sensor vector.
+    latitude = np.array([-0.125, 0, 0.125])
+    longitude = np.linspace(0, 360, 2881)
+    angle = np.deg2rad(0.875)
+    radius = 6_371_000
+    area = radius**2 * np.deg2rad(0.125) * 2 * np.sin(np.deg2rad(0.0625))
+    mass = area * 0.01 * 1027
+
+    def vertical_pull(height):
+        down = radius + height - radius * np.cos(angle)
+        east = radius * np.sin(angle)
+        return 1e8 * 6.67428e-11 * mass * down / np.hypot(down, east) ** 3
+
+    surface, _, _ = station_weights(latitude, longitude, 0, 0, 0, 90_000)
+    elevated, _, _ = station_weights(latitude, longitude, 0, 0, 500, 90_000)
+
+    expected = vertical_pull(500) - vertical_pull(0)
+    assert elevated[1, 7] - surface[1, 7] == pytest.approx(expected, rel=1e-10)
+
+
+def test_nested_archive_to_gravity_blq(atlas, tmp_path):
+    source = tmp_path / "EOT20.zip"
+    output = tmp_path / "site.blq"
+    with ZipFile(source, "w", compression=ZIP_DEFLATED) as archive:
+        archive.writestr("load_tides.zip", b"not ocean heights")
+        archive.write(atlas, "ocean_tides.zip")
+    with ZipFile(atlas) as ocean:
+        ocean.extractall(tmp_path)
+    site = eot20_harmonics(tmp_path / "ocean_tides", **STATION)
+
+    otl.main([str(source), str(output), *ARGS])
+    table = read_blq(output)
+    restored = table.gravity_harmonics("Test")
+
+    assert table.model == site.model
+    assert "Water mass policy: native" in table.comments
+    assert "Water density 1027 kg/m^3" in table.comments
+    assert restored.height_above_sea_m == 250
+    assert "SSA" not in restored.constituents
+    assert table.stations[0].phases_deg[0][-1] == 720
+    assert all(f"SHA256 {n} {h}" in table.comments for n, h in site.source_sha256)
+    by_wave = dict(zip(restored.constituents, restored.coefficients_uGal, strict=True))
+    np.testing.assert_allclose(
+        [by_wave[w] for w in WAVES], site.coefficients_uGal, atol=1e-14, rtol=0
+    )
+
+
+@pytest.mark.parametrize(
+    ("key", "value", "error"),
+    [
+        ("point", "", "station name"),
+        ("point", "A\nB", "station name"),
+        ("point", "A, West", "station name"),
+        ("point", "A LON/LAT: X", "station name"),
+        ("point", "$$ A", "station name"),
+        ("latitude_deg", -66.01, "66°"),
+        ("longitude_deg", 181, "bounds"),
+        ("height_above_sea_m", -1, "nonnegative"),
+        ("recorded_elevation_m", np.nan, "finite"),
+    ],
+)
+def test_reject_geometry_before_reading(key, value, error):
+    with pytest.raises(ValueError, match=error):
+        eot20_harmonics("absent.zip", **{**STATION, key: value})
+
+
+def test_coastal_station_has_no_output(atlas, tmp_path, capsys):
+    output = tmp_path / "coastal.blq"
+    args = [*ARGS]
+    args[args.index("--lon") + 1] = "0"
+
+    with pytest.raises(SystemExit) as exc:
+        otl.main([str(atlas), str(output), *args])
+
+    assert exc.value.code == 2
+    assert "Q1 water within 90 km" in capsys.readouterr().err
+    assert not output.exists()
+
+
+def test_reject_missing_and_duplicate_members(tmp_path):
+    source = tmp_path / "EOT20.zip"
+    with ZipFile(source, "w") as archive:
+        archive.writestr("load_tides.zip", b"")
+
+    with pytest.raises(ValueError, match="exactly one ocean_tides/Q1"):
+        eot20_harmonics(source, **STATION)
+    with pytest.raises(FileNotFoundError, match=r"Q1_ocean_eot20\.nc"):
+        eot20_harmonics(tmp_path, **STATION)
+
+    with ZipFile(source, "a") as archive:
+        archive.writestr("ocean_tides.zip", b"")
+        with pytest.warns(UserWarning, match="Duplicate"):
+            archive.writestr("ocean_tides.zip", b"")
+
+    with pytest.raises(ValueError, match=r"Duplicate ocean_tides\.zip"):
+        eot20_harmonics(source, **STATION)
+
+
+def test_reject_non_native_resolution():
+    with pytest.raises(ValueError, match="lat grid"):
+        eot20_harmonics(OCEAN, **STATION)
+
+
+@pytest.mark.parametrize(
+    ("field", "attribute", "value", "error"),
+    [
+        (None, "title", "EOT20, load tide component", "ocean tide heights"),
+        (None, "product_version", 2, "ocean tide heights"),
+        ("lon", "units", "degrees_west", "lon grid"),
+        ("real", "units", "m", "Q1 real field"),
+        ("imag", "scale_factor", 1.5, "Q1 imag field"),
+        ("amplitude", "_FillValue", -9999, "Q1 amplitude field"),
+        (
+            "phase",
+            "long_name",
+            "Ocean tide phase component at S2 frequency",
+            "Q1 phase field",
+        ),
+    ],
+)
+def test_reject_incompatible_grid_metadata(atlas, field, attribute, value, error):
+    with ZipFile(atlas) as archive:
+        raw = archive.read("ocean_tides/Q1_ocean_eot20.nc")
+
+    with pyfive.File(BytesIO(raw)) as grid:
+        target = grid if field is None else grid[field]
+        target.attrs[attribute] = value
+
+        with pytest.raises(ValueError, match=error):
+            _eot20._fields(grid, "Q1")
+
+
+@pytest.mark.parametrize(
+    ("height", "lag", "error"),
+    [
+        (0, 0, "Empty"),
+        (np.nan, 0, "Non-finite"),
+        (1j, 90, "Greenwich lag"),
+        (-1j, 90, "MF water within 90 km"),
+    ],
+)
+def test_check_each_wave_on_its_own_support(monkeypatch, height, lag, error):
+    fields = [
+        np.array([[v]]) for v in (np.real(height), -np.imag(height), abs(height), lag)
+    ]
+    monkeypatch.setattr(_eot20, "_fields", lambda *_: fields)
+    monkeypatch.setattr(_eot20, "_LAT", np.array([0.0]))
+
+    with pytest.raises(ValueError, match=error):
+        _eot20._integrate(None, "MF", np.zeros((1, 1)), np.ones((1, 1), dtype=bool))
+
+
+def test_truncated_grid_has_filename_in_diagnostic(atlas, tmp_path, capsys):
+    with ZipFile(atlas) as archive:
+        archive.extractall(tmp_path)
+    folder = tmp_path / "ocean_tides"
+    (folder / "Q1_ocean_eot20.nc").write_bytes(b"\x89HDF\r\n\x1a\n")
+    output = tmp_path / "bad.blq"
+
+    with pytest.raises(SystemExit) as exc:
+        otl.main([str(folder), str(output), *ARGS])
+
+    assert exc.value.code == 2
+    assert "Q1_ocean_eot20.nc" in capsys.readouterr().err
+    assert not output.exists()

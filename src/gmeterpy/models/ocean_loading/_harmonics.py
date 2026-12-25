@@ -1,0 +1,144 @@
+"""Station geometry and complex ocean loading gravity coefficients."""
+
+from cmath import isfinite
+from dataclasses import dataclass
+from numbers import Complex, Real
+
+_WAVES = {"Q1", "O1", "P1", "K1", "N2", "M2", "S2", "K2", "MM", "MF", "SSA"}
+
+
+@dataclass(frozen=True, kw_only=True)
+class OceanLoadingHarmonics:
+    """Prepared gravity response to ocean tides at one instrument location.
+
+    Each complex coefficient describes the downward gravity effect of a
+    single constituent at the sensor. It includes both the attraction of
+    the water and the response of the loaded Earth. A change of location,
+    height or loading model requires a new set of coefficients. The same
+    set can be used for observations at different epochs.
+
+    Parameters
+    ----------
+    point : str
+        Station identifier used when preparing the loading solution.
+    latitude_deg, longitude_deg : float
+        WGS84 geodetic latitude in degrees north (±90) and longitude in
+        degrees east (±180).
+    height_above_sea_m : float
+        Sensor elevation in metres above the water reference used for
+        the attraction calculation. This can differ from ellipsoidal height.
+    model, method : str
+        Ocean atlas including its release, and the integration method
+        including the Earth response used to prepare the coefficients.
+    mass_policy : str
+        Treatment of the water mass, for example "native" for unmodified
+        atlas heights or "wet" for subtraction of the wet-area mean.
+    constituents : tuple of str
+        Distinct names in coefficient order. Select one or more of Q1, O1,
+        P1, K1, N2, M2, S2, K2, MM, MF and SSA. Use SSA for the solar
+        semiannual constituent Ssa. Its coefficient can include seasonal
+        effects depending on the atlas. Long-period terms are evaluated
+        only when supplied.
+    coefficients_uGal : tuple of complex
+        One finite gravity coefficient per constituent, in µGal. For
+        amplitude A and Greenwich phase lag g, use A exp(−i g). Equivalently,
+        the coefficient is C − i S for cosine and sine terms C and S.
+        Ocean elevations and displacement coefficients cannot be used here.
+    recorded_elevation_m : float, optional
+        Elevation expected in the instrument record, in metres. When
+        omitted the expected elevation is ``height_above_sea_m``.
+    source_sha256 : tuple of (str, str), optional
+        Source names and SHA-256 digests recorded during preparation or
+        import. For gravity BLQ, the digest covers the whole input file.
+
+    Raises
+    ------
+    ValueError
+        If the station description, coordinates, harmonics or digests
+        are incomplete or inconsistent.
+
+    Examples
+    --------
+    Construct a synthetic station with two gravity harmonics.
+
+    >>> from gmeterpy.models.ocean_loading import OceanLoadingHarmonics
+    >>> station = OceanLoadingHarmonics(
+    ...     point="A", latitude_deg=48, longitude_deg=15, height_above_sea_m=250,
+    ...     model="Synthetic", method="Example", mass_policy="native",
+    ...     constituents=("M2", "K1"), coefficients_uGal=(1.25 - 0.75j, -0.4 + 0.2j),
+    ... )
+    """
+
+    point: str
+    latitude_deg: float
+    longitude_deg: float
+    height_above_sea_m: float
+    model: str
+    method: str
+    mass_policy: str
+    constituents: tuple[str, ...]
+    coefficients_uGal: tuple[complex, ...]
+    recorded_elevation_m: float | None = None
+    source_sha256: tuple[tuple[str, str], ...] = ()
+
+    def __post_init__(self):
+        for label in (self.point, self.model, self.method, self.mass_policy):
+            if not isinstance(label, str) or not label.strip():
+                raise ValueError("Expected station, atlas, method and mass policy")
+
+        _check_geometry(
+            self.latitude_deg,
+            self.longitude_deg,
+            self.height_above_sea_m,
+            self.recorded_elevation_m,
+        )
+
+        names = self.constituents
+        if (
+            not isinstance(names, tuple)
+            or not names
+            or not all(isinstance(name, str) and name in _WAVES for name in names)
+            or len(names) != len(set(names))
+        ):
+            raise ValueError("Expected distinct, supported ocean constituents")
+        values = self.coefficients_uGal
+        if (
+            not isinstance(values, tuple)
+            or len(values) != len(names)
+            or not all(_finite(z, Complex) for z in values)
+        ):
+            raise ValueError("Expected one finite gravity coefficient per constituent")
+
+        if not isinstance(self.source_sha256, tuple) or any(
+            not isinstance(pair, tuple) or len(pair) != 2 for pair in self.source_sha256
+        ):
+            raise ValueError("Expected pairs of source names and SHA-256 digests")
+        for source, digest in self.source_sha256:
+            if not isinstance(source, str) or not source.strip():
+                raise ValueError("Expected a source name")
+            _check_digest(digest)
+        if len(dict(self.source_sha256)) != len(self.source_sha256):
+            raise ValueError("Duplicate source name")
+
+
+def _finite(value, kind):
+    return isinstance(value, kind) and not isinstance(value, bool) and isfinite(value)
+
+
+def _check_geometry(latitude, longitude, height, recorded_elevation):
+    geometry = (latitude, longitude, height)
+    if recorded_elevation is not None:
+        geometry += (recorded_elevation,)
+    if not all(_finite(value, Real) for value in geometry):
+        raise ValueError("Expected finite station coordinates and elevations")
+    if abs(latitude) > 90 or abs(longitude) > 180:
+        raise ValueError("Station latitude or longitude outside WGS84 bounds")
+
+
+def _check_digest(value):
+    if (
+        not isinstance(value, str)
+        or len(value) != 64
+        or any(c not in "0123456789abcdef" for c in value)
+    ):
+        raise ValueError("Expected a SHA-256 digest")

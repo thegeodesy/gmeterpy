@@ -73,7 +73,7 @@ def main():
             check=True,
         )
         if args.project == "gmeterpy":
-            for command in ["gabl", "gphone", "loop", "scx2", "vgfit"]:
+            for command in ["gabl", "gphone", "loop", "otl", "scx2", "vgfit"]:
                 subprocess.run(
                     [str(python.parent / command), "--help"],
                     cwd=work,

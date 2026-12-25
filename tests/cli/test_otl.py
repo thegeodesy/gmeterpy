@@ -1,0 +1,72 @@
+"""Station arguments and gravity BLQ output shared by ocean tide models."""
+
+import pytest
+
+from gmeterpy.cli import otl
+from gmeterpy.io import read_blq
+from gmeterpy.models.ocean_loading import OceanLoadingHarmonics
+
+STATION = ["--station", "Test", "--lat", "70", "--lon", "-12", "--height", "125"]
+
+
+def test_selected_model_controls_coverage_constituents_and_provenance(
+    tmp_path, monkeypatch
+):
+    source = tmp_path / "atlas"
+    output = tmp_path / "site.blq"
+
+    def harmonics(path, **station):
+        assert path == source
+        return OceanLoadingHarmonics(
+            **station,
+            model="Synthetic",
+            method="Example",
+            mass_policy="wet",
+            constituents=("SSA",),
+            coefficients_uGal=(1 - 2j,),
+        )
+
+    example = otl._Model(harmonics, "Synthetic example", ("Example source",))
+    monkeypatch.setitem(otl._MODELS, "example", example)
+
+    otl.main(["--model", "EXAMPLE", str(source), str(output), *STATION])
+    table = read_blq(output)
+    site = table.gravity_harmonics("Test")
+
+    assert (site.latitude_deg, site.longitude_deg, site.height_above_sea_m) == (
+        70,
+        -12,
+        125,
+    )
+    assert site.model == "Synthetic"
+    assert site.constituents == ("SSA",)
+    assert site.coefficients_uGal == pytest.approx((1 - 2j,))
+    assert "Example source" in table.comments
+    assert "Water mass policy: wet" in table.comments
+    assert not any(
+        "Water density" in line or "10.17882/79489" in line for line in table.comments
+    )
+
+
+@pytest.mark.parametrize("selection", [[], ["--model", "unknown"]])
+def test_require_a_supported_model(tmp_path, capsys, selection):
+    output = tmp_path / "site.blq"
+
+    with pytest.raises(SystemExit) as exc:
+        otl.main([*selection, "absent.zip", str(output), *STATION])
+
+    assert exc.value.code == 2
+    assert "--model" in capsys.readouterr().err
+    assert not output.exists()
+
+
+def test_protect_existing_blq(tmp_path, capsys):
+    output = tmp_path / "site.blq"
+    output.write_text("original")
+
+    with pytest.raises(SystemExit) as exc:
+        otl.main(["--model", "eot20", "absent.zip", str(output), *STATION])
+
+    assert exc.value.code == 2
+    assert "already exists" in capsys.readouterr().err
+    assert output.read_text() == "original"
