@@ -284,19 +284,46 @@ contribute to the time series.
 .. code-block:: sh
 
    gabl DATA --tide-model pygtide --polar-model iers --ellipsoidal-height 280 \
-       --ocean-blq site.blq --ocean-admittance full
+       --ocean-blq site.blq
 
 Choose the WGS84 ellipsoidal height of the actual observation point.
 Keep the sensor height above the water reference in the BLQ file.
-The same three choices are available in Python and as
-``ocean_admittance`` in the GABL project file.
 
-* ``off`` (default) uses the supplied constituents with FES nodal modulation.
+**GABL now defaults to automatic interpolation.** The command above
+and the GABL Python correction use the waves present at the selected
+station. The eight principal waves are Q1, O1, P1, K1, N2, M2, S2 and K2.
+
+.. list-table::
+   :header-rows: 1
+
+   * - Supplied waves
+     - Mode selected by ``auto``
+     - Lines predicted
+   * - All eight plus at least one of Mm, Mf or Ssa
+     - ``full``
+     - 342
+   * - All eight without long periods
+     - ``short``
+     - 263
+   * - Any principal wave missing
+     - ``off``
+     - Supplied waves only
+
+This can change drop rejection and final gravity. To reproduce an earlier
+GABL calculation with supplied waves only, use ``--ocean-admittance off``
+or ``ocean_admittance = off`` in ``[ProjectParams]``. Explicit requests for
+interpolation fail if the required waves are absent. PROLET Ocean values
+are already tabulated and do not use this selection.
+
+* ``off`` uses the supplied constituents with FES nodal modulation.
 * ``short`` uses Q1, O1, P1, K1, N2, M2, S2 and K2 to predict 263 lines.
   Supplied Mm, Mf and Ssa retain their FES modulation.
 * ``full`` also expands the long periods to 79 lines, for 342 in total.
   Supply at least one of Mm, Mf or Ssa. With only the eight principal
   waves, use ``short``.
+
+The standalone Python predictor keeps its supplied-wave default.
+Pass ``admittance="auto"`` to apply the GABL convention.
 
 .. code-block:: python
 
@@ -306,9 +333,10 @@ The same three choices are available in Python and as
 
    station = read_blq("site.blq").gravity_harmonics()
    times = Time(["2020-06-01T12:00:00", "2020-06-02T00:00:00"], scale="utc")
-   short = ocean_loading(times, station, admittance="short")
-   full = ocean_loading(times, station, admittance="full")
-   print(full - short)  # Change in the additive correction in µGal
+   supplied = ocean_loading(times, station)
+   automatic = ocean_loading(times, station, admittance="auto")
+   print(automatic.info.meta["admittance"])
+   print(automatic - supplied)  # Change in the additive correction in µGal
 
 The calculation interpolates complex gravity admittance separately
 in each band (see `Wziontek et al., §3.3 <https://doi.org/10.1007/s00190-020-01438-9>`_).
@@ -349,7 +377,9 @@ For example, check that the final gravity belongs to the same occupation.
 
 For ``blq`` and in-memory ``harmonics``, the report includes station
 coordinates, heights, atlas, integration method, mass policy, supplied
-waves, admittance, line count and whether Ssa was inferred. Each entry
+waves, line count and whether Ssa was inferred. ``requested_admittance``
+records the setting, including ``auto``. The ``admittance`` field records
+the mode actually used (``off``, ``short`` or ``full``). Each entry
 of ``coefficients_uGal`` gives the real and imaginary parts of the
 downward gravity effect in ``constituents`` order. The signed correction
 in ``drops.txt`` is added once before rejection.

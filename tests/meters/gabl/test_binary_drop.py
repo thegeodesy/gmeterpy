@@ -285,6 +285,7 @@ $$ Site A, GRAV lon/lat: 15 48 250
   1 2 3 4 5 6 7 8 9 10 0
   12 34 56 78 91 112 134 156 178 194 720
 """
+BLQ_EIGHT = BLQ_TEN.replace("9 10 0", "0 0 0").replace("178 194 720", "720 720 720")
 
 
 @pytest.mark.parametrize("body", ["prolet", "pygtide"])
@@ -338,7 +339,7 @@ def test_cli_predicts_blq_gravity_at_each_drop(tmp_path, capsys, reports, body):
     provider, options = project.corrections["c_ocean"]
     assert provider is corrections.ocean_loading
     assert options["earth_orientation"] == ("rapid" if body == "prolet" else "final")
-    assert options["admittance"] == "off"
+    assert options["admittance"] == "auto"
     assert rows.index[0] == datetime(2025, 1, 1, 10, 30)
     np.testing.assert_array_equal(rows.height, 250)
 
@@ -368,6 +369,9 @@ def test_cli_predicts_blq_gravity_at_each_drop(tmp_path, capsys, reports, body):
     assert report["point"] == "Site A"
     assert report["mass_policy"] == "wet"
     assert report["constituents"] == ["S2"]
+    assert report["requested_admittance"] == "auto"
+    assert report["admittance"] == "off"
+    assert "Automatic ocean admittance selected off." in output
     assert report["earth_orientation_policy"] == options["earth_orientation"]
     assert report["earth_orientation"]["status"] == "final"
     assert report["body_tide"]["source"] == body
@@ -379,33 +383,43 @@ def test_cli_predicts_blq_gravity_at_each_drop(tmp_path, capsys, reports, body):
         assert project.corrections["c_tide"][0] is corrections.solid_earth_tide
 
 
-@pytest.mark.parametrize(("mode", "count"), [("short", 265), ("full", 342)])
-def test_cli_expands_blq_once_per_drop(tmp_path, capsys, reports, mode, count):
+@pytest.mark.parametrize(
+    ("waves", "requested", "mode", "count"),
+    [
+        (BLQ_EIGHT, None, "short", 263),
+        (BLQ_TEN, "short", "short", 265),
+        (BLQ_TEN, "full", "full", 342),
+    ],
+    ids=["auto-eight", "explicit-short", "explicit-full"],
+)
+def test_cli_expands_blq_once_per_drop(
+    tmp_path, capsys, reports, waves, requested, mode, count
+):
     data = tmp_path / "data"
     write_series(data)
     blq = tmp_path / "station.blq"
-    blq.write_text(BLQ_HEADER + BLQ_TEN)
+    blq.write_text(BLQ_HEADER + waves)
     station = read_blq(blq).gravity_harmonics()
     tide = tmp_path / "tide.dat"
     tide.write_text("20250101 120000 120 100 20\n20250101 121500 120 100 20\n")
 
-    gabl.main(
-        [
-            str(data),
-            "--tide",
-            str(tide),
-            "--ocean-blq",
-            str(blq),
-            "--ocean-admittance",
-            mode,
-            "--ocean-iers",
-            "rapid",
-            "--polar-model",
-            "iers",
-            "--ellipsoidal-height",
-            "280",
-        ]
-    )
+    args = [
+        str(data),
+        "--tide",
+        str(tide),
+        "--ocean-blq",
+        str(blq),
+        "--ocean-iers",
+        "rapid",
+        "--polar-model",
+        "iers",
+        "--ellipsoidal-height",
+        "280",
+    ]
+    if requested is not None:
+        args += ["--ocean-admittance", requested]
+
+    gabl.main(args)
 
     (project,) = reports
     expected = ocean_loading(project.time, station, admittance=mode)
@@ -416,7 +430,11 @@ def test_cli_expands_blq_once_per_drop(tmp_path, capsys, reports, mode, count):
     assert project.corrections["c_ocean"][1]["earth_orientation"] == "rapid"
     assert project.quantity("c_ocean").info.meta["line_count"] == count
 
+    report = json.loads((data / "ocean_loading.json").read_text(encoding="utf-8"))
+    assert report["requested_admittance"] == (requested or "auto")
+    assert report["admittance"] == mode
     output = capsys.readouterr().err
+    assert ("Automatic ocean admittance" in output) == (requested is None)
     assert f"Ocean admittance {mode}, {count} lines, HW1995" in output
     assert ("Ssa inferred" in output) == (mode == "full")
 
@@ -498,16 +516,16 @@ def _check_ocean_occupation(data, project, gravity, ocean, accepted):
 
 
 @pytest.mark.parametrize(
-    ("mode", "lines", "endpoints"),
+    ("requested", "mode", "lines", "endpoints"),
     [
-        ("off", 10, [3.402205193, 2.963370627]),
-        ("short", 265, [3.449894661, 2.772822017]),
-        ("full", 342, [4.761694171, 4.153387921]),
+        ("off", "off", 10, [3.402205193, 2.963370627]),
+        ("short", "short", 265, [3.449894661, 2.772822017]),
+        (None, "full", 342, [4.761694171, 4.153387921]),
     ],
-    ids=["supplied", "short", "full"],
+    ids=["supplied", "short", "auto-full"],
 )
 def test_cli_eot20_to_gabl_occupation(
-    tmp_path, reports, eot20_station, mode, lines, endpoints
+    tmp_path, reports, eot20_station, requested, mode, lines, endpoints
 ):
     station, blq = eot20_station
     data = tmp_path / "data"
@@ -542,8 +560,8 @@ def test_cli_eot20_to_gabl_occupation(
         "--timezone",
         "1.5",
     ]
-    if mode != "off":
-        args += ["--ocean-admittance", mode]
+    if requested is not None:
+        args += ["--ocean-admittance", requested]
 
     gabl.main(args)
 
@@ -559,6 +577,7 @@ def test_cli_eot20_to_gabl_occupation(
     assert (meta["height_above_sea_m"], meta["recorded_elevation_m"]) == (249.7, 250)
     assert (meta["model"], meta["mass_policy"]) == ("EOT20 v1.0.0", "native")
     assert meta["earth_orientation"]["source"] == "IERS B"
+    assert meta["requested_admittance"] == (requested or "auto")
     assert (meta["admittance"], meta["line_count"]) == (mode, lines)
     assert meta["source_sha256"]["blq"] == sha256(blq.read_bytes()).hexdigest()
 
@@ -618,11 +637,7 @@ def test_cli_eot20_to_gabl_occupation(
         (BLQ_SITE, [], "Recorded elevation differs"),
         (BLQ_SITE.replace("15 48", "15 49"), [], "coordinates differ"),
         (BLQ_SITE, ["--ocean-admittance", "short"], "Missing waves"),
-        (
-            BLQ_TEN.replace("9 10 0", "0 0 0").replace("178 194 720", "720 720 720"),
-            ["--ocean-admittance", "full"],
-            "MM, MF or SSA",
-        ),
+        (BLQ_EIGHT, ["--ocean-admittance", "full"], "MM, MF or SSA"),
     ],
 )
 def test_cli_blq_errors_leave_reports_untouched(

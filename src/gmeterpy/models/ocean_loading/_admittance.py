@@ -10,25 +10,32 @@ import numpy as np
 
 from ._harmonics import MAJOR
 
-ADMITTANCE_MODES = ("off", "short", "full")
+ADMITTANCE_MODES = ("auto", "off", "short", "full")
 _TABLE = "hw1995_tab.txt"
 
 
-def check_admittance(constituents, mode):
-    """Reject incomplete bands before fitting drops or reading the catalogue."""
+def resolve_admittance(constituents, mode):
+    """Choose supported bands for auto and enforce explicit modes strictly."""
     if not isinstance(mode, str) or mode not in ADMITTANCE_MODES:
-        raise ValueError("Expected admittance 'off', 'short' or 'full'")
+        raise ValueError("Expected admittance 'auto', 'off', 'short' or 'full'")
     if mode == "off":
-        return
+        return mode
 
     missing = [name for name in MAJOR if name not in constituents]
+    has_long_period = any(name in constituents for name in ("MM", "MF", "SSA"))
+    if mode == "auto":
+        if missing:
+            return "off"
+        return "full" if has_long_period else "short"
+
     if missing:
         raise ValueError(f"Missing waves for tidal admittance: {', '.join(missing)}")
-    if mode == "full" and len(constituents) == len(MAJOR):
+    if mode == "full" and not has_long_period:
         raise ValueError(
             "Full admittance requires at least one of MM, MF or SSA. "
             "Use short admittance for the eight principal waves."
         )
+    return mode
 
 
 def _angles(ut1, tt):

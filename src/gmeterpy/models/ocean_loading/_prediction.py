@@ -69,7 +69,7 @@ def ocean_loading(time, harmonics, *, earth_orientation="final", admittance="off
         with 'rapid' and additionally forecasts with 'predicted'. Both UTC
         midnights bracketing each epoch must be covered by the installed
         tables. Final values take precedence wherever available.
-    admittance : {'off', 'short', 'full'}, optional
+    admittance : {'off', 'auto', 'short', 'full'}, optional
         Use only the supplied waves with FES nodal modulation by default.
         Both expansion modes require Q1, O1, P1, K1, N2, M2, S2 and K2.
         With 'short', expand these eight waves to 154 diurnal and 109
@@ -77,13 +77,18 @@ def ocean_loading(time, harmonics, *, earth_orientation="final", admittance="off
         original FES modulation. With 'full', also expand the long periods
         to 79 lines, giving 342 in total. This requires at least one of
         Mm, Mf or Ssa. An explicit zero is a supplied response.
+        Select 'auto' to follow the GABL convention. Use 'full' when
+        all eight principal waves and a long period are available,
+        'short' with the eight alone and 'off' if any are missing.
+        Explicit 'short' and 'full' requests reject insufficient inputs.
 
     Returns
     -------
     astropy.units.Quantity
         Signed correction in µGal in the shape and order of `time`.
         Its ``info.meta`` records station geometry, loading conventions,
-        supplied coefficients, prediction mode, total line count, Earth
+        supplied coefficients, the requested mode (``requested_admittance``),
+        the mode used (``admittance``), total line count, Earth
         orientation policy, the IERS data actually used and source
         credits. Expanded predictions identify the potential catalogue,
         its SHA-256 digest and whether Ssa was inferred. Preparation
@@ -169,6 +174,8 @@ def ocean_loading(time, harmonics, *, earth_orientation="final", admittance="off
     265
     >>> ocean_loading(epochs, site, admittance="full").info.meta["line_count"]
     342
+    >>> ocean_loading(epochs, site, admittance="auto").info.meta["admittance"]
+    'full'
     """
     if not isinstance(harmonics, OceanLoadingHarmonics):
         raise TypeError("Expected OceanLoadingHarmonics for one station")
@@ -182,7 +189,8 @@ def ocean_loading(time, harmonics, *, earth_orientation="final", admittance="off
     ):
         raise ValueError("Expected an unmasked UTC scalar or nonempty vector")
 
-    _admittance.check_admittance(harmonics.constituents, admittance)
+    requested_admittance = admittance
+    admittance = _admittance.resolve_admittance(harmonics.constituents, admittance)
     epochs = time.reshape(-1)
     table = select_earth_orientation(epochs, earth_orientation, component="ut1")
     ut1, delta = _time_scales(epochs, table)
@@ -232,6 +240,7 @@ def ocean_loading(time, harmonics, *, earth_orientation="final", admittance="off
         ),
         "phase": "Greenwich",
         "nodal": nodal,
+        "requested_admittance": requested_admittance,
         "admittance": admittance,
         "ssa_inferred": admittance == "full" and "SSA" not in waves,
         "line_count": line_count,

@@ -16,7 +16,10 @@ from gmeterpy.corrections.tides.prolet import prolet
 from gmeterpy.io import read_blq
 from gmeterpy.meters.gabl import corrections
 from gmeterpy.meters.gabl.core import GABLProject
-from gmeterpy.models.ocean_loading._admittance import ADMITTANCE_MODES, check_admittance
+from gmeterpy.models.ocean_loading._admittance import (
+    ADMITTANCE_MODES,
+    resolve_admittance,
+)
 
 _GROUPS = {
     "series": ["azimuth", "seance", "series"],
@@ -140,9 +143,10 @@ values. Predicted also permits forecasts.""",
     models.add_argument(
         "--ocean-admittance",
         choices=_CHOICES["ocean_admittance"],
-        help="use supplied BLQ waves (default off), expand eight principal waves "
-        "to 263 lines and retain supplied long periods (short), or expand all "
-        "bands to 342 lines (full, requires Mm, Mf or Ssa)",
+        help="auto (default) uses full with all eight principal waves and "
+        "at least one of Mm, Mf or Ssa, short with just the eight, and off "
+        "otherwise. Choose off for supplied waves only, short for 263 lines "
+        "plus supplied long periods, or full for 342 lines",
     )
     models.add_argument(
         "--ocean-station",
@@ -258,6 +262,8 @@ def _validate_args(parser, args):
             )
         if not args.ocean_blq.is_file():
             parser.error(f"BLQ file not found: {args.ocean_blq}")
+        if args.ocean_admittance is None:
+            args.ocean_admittance = "auto"
 
     height = args.ellipsoidal_height
     if args.tide_model == "pygtide" or args.polar_model == "iers":
@@ -304,7 +310,7 @@ def _blq_harmonics(args):
         height_above_sea_m=args.ocean_height,
         recorded_elevation_m=args.ocean_recorded_elevation,
     )
-    check_admittance(harmonics.constituents, args.ocean_admittance or "off")
+    resolve_admittance(harmonics.constituents, args.ocean_admittance)
     return harmonics
 
 
@@ -327,6 +333,11 @@ def _report_sources(project):
                 file=sys.stderr,
             )
             print(f"BLQ SHA-256 {metadata['source_sha256']['blq']}", file=sys.stderr)
+            if metadata["requested_admittance"] == "auto":
+                print(
+                    f"Automatic ocean admittance selected {metadata['admittance']}.",
+                    file=sys.stderr,
+                )
             if metadata["admittance"] != "off":
                 print(
                     f"Ocean admittance {metadata['admittance']}, "
@@ -395,7 +406,7 @@ def _process(args):
             elevation="height",
             harmonics=harmonics,
             earth_orientation=args.ocean_iers or "final",
-            admittance=args.ocean_admittance or "off",
+            admittance=args.ocean_admittance,
         )
     elif args.tide is not None:
         project.set_correction("c_ocean", _file_term(project, args.tide, "ocean"))
@@ -473,10 +484,17 @@ def main(argv=None):
     ``--ocean-recorded-elevation`` when the GABL elevation differs.
     Neither option changes the elevation used to correct pressure.
 
-    The default uses only the supplied waves. With ``--ocean-admittance short``,
-    interpolate the eight principal diurnal and semidiurnal waves to
-    263 lines, retaining any supplied long periods. The ``full`` mode also
-    interpolates 79 long-period lines from at least one of Mm, Mf and Ssa.
+    For BLQ, ``--ocean-admittance auto`` is the default. With all eight
+    principal waves and at least one of Mm, Mf or Ssa it selects ``full``.
+    With the eight alone it selects ``short``. Missing any principal wave
+    selects ``off``. Use ``--ocean-admittance off`` to reproduce the previous
+    supplied-wave calculation. The report records both the requested
+    and the effective mode. Explicit expansion requests require sufficient
+    input waves.
+
+    The ``short`` mode interpolates the eight principal diurnal and
+    semidiurnal waves to 263 lines and retains supplied long periods.
+    The ``full`` mode also interpolates 79 long-period lines.
     This can infer seasonal and 18.6-year signals. In both modes expanded
     bands contain explicit nodal satellites. Missing BLQ waves have phase
     720, while a supplied zero amplitude is an interpolation constraint.

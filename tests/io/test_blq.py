@@ -484,11 +484,18 @@ def test_no_download_or_unknown_height_when_using_gabl(tmp_path, monkeypatch):
     )
     times = Time(["2020-01-01", "2016-12-31T23:59:60"])
 
-    correction = gabl_ocean(times, -64 * u.deg, -50 * u.deg, 8.3 * u.m, solution)
+    # Zero amplitudes with defined phases are supplied waves. This
+    # gravity+tilt table supports the full expansion, including Ssa.
+    args = (times, -64 * u.deg, -50 * u.deg, 8.3 * u.m, solution)
+    correction = gabl_ocean(*args)
+    supplied = gabl_ocean(*args, admittance="off")
 
     np.testing.assert_array_equal(
-        correction.value, ocean_loading(times, solution).value
+        correction, ocean_loading(times, solution, admittance="full")
     )
+    np.testing.assert_array_equal(supplied, ocean_loading(times, solution))
+    assert correction.info.meta["admittance"] == "full"
+    assert not correction.info.meta["ssa_inferred"]
     assert correction.info.meta["point"] == "A"
     with pytest.raises(ValueError, match="elevation"):
         gabl_ocean(times, -64 * u.deg, -50 * u.deg, 8 * u.m, solution)
