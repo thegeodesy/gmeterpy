@@ -110,6 +110,35 @@ All models support the same regional coastlines and local gauge options.
 The BLQ file records the model and can be used offline with
 ``gabl --ocean-blq``.
 
+Ocean mass conservation
+~~~~~~~~~~~~~~~~~~~~~~~
+
+By default, ``otl`` uses the published ocean heights (``--mass-policy native``).
+To assume a closed ocean of constant density, select ``wet`` when preparing
+the station coefficients.
+
+.. code-block:: sh
+
+   otl --model eot20 EOT20.zip 110A-wet.blq --station 110A \
+       --lat 55.855 --lon 37.516 --height 153 --mass-policy wet
+
+In Python, pass ``mass_policy="wet"`` to any of the four atlas functions.
+For each constituent, gMeterPy subtracts the area-weighted mean of the
+complex heights from every wet cell. The real and imaginary parts of
+the adjusted heights each integrate to zero over that wave's original
+ocean mask. Each RE14 wave uses its own grid. This assumption can remove
+a real mass signal if water enters or leaves the ocean.
+
+Both spatial convolution and spherical harmonic integration use the
+adjusted heights. The same mean is removed from regional atlas samples.
+Local gauge heights are preserved. Changing the coastline or replacing
+loads with gauge data can change the integrated mass after this step.
+
+The ``Water mass policy:`` comment in a gravity BLQ file records the
+choice. GABL reports it and uses the supplied coefficients directly.
+Files without this comment have policy ``unspecified``. To change the
+policy, recalculate the station coefficients from the atlas.
+
 Spherical harmonic loading
 ~~~~~~~~~~~~~~~~~~~~~~~~~~
 

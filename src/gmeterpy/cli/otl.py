@@ -114,6 +114,10 @@ def main(argv=None):
         and 1,079 for any combination with RE14. The height adjustment,
         regional integration and local attraction remain spatial.
 
+        Keep native atlas heights by default. Use ``--mass-policy wet``
+        to subtract each wave's complex mean over the full wet area of
+        its source grid. Gauge heights remain unchanged.
+
         With ``--coastline``, optionally supply ``--local-shoreline`` (WGS84
         GeoJSON land polygons), ``--local-radius`` (metres, positive and
         at most 40,000) and ``--tide-gauge`` (a single gauge CSV) together.
@@ -201,6 +205,15 @@ def main(argv=None):
     )
     parser.add_argument("source", type=Path, help="local model archive or directory")
     parser.add_argument("output", type=Path, help="new gravity BLQ file")
+    parser.add_argument(
+        "--mass-policy",
+        choices=("native", "wet"),
+        default="native",
+        help=(
+            "retain atlas heights (native, default) or subtract each wave's "
+            "area-weighted complex mean over the source ocean (wet)"
+        ),
+    )
     parser.add_argument(
         "--spherical-harmonics",
         type=int,
@@ -307,6 +320,7 @@ def main(argv=None):
             latitude_deg=args.lat,
             longitude_deg=args.lon,
             height_above_sea_m=args.height,
+            mass_policy=args.mass_policy,
             **options,
         )
 
@@ -314,7 +328,6 @@ def main(argv=None):
         comments = (
             *comments,
             *table.comments,
-            f"Water mass policy: {site.mass_policy}",
             "Sensor height above sea in m",
         )
         if site.max_extrapolation_km is not None:

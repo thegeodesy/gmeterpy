@@ -13,7 +13,11 @@ import pytest
 from gmeterpy.cli import otl
 from gmeterpy.io import read_blq
 from gmeterpy.models.ocean_loading import _eot20, eot20_harmonics, gravity_response
-from gmeterpy.models.ocean_loading._convolution import _area, station_weights
+from gmeterpy.models.ocean_loading._convolution import (
+    _area,
+    gravity_weights,
+    station_weights,
+)
 
 OCEAN = Path(__file__).parent / "data" / "ocean_tides.zip"
 WAVES = ("Q1", "O1", "P1", "K1", "N2", "M2", "S2", "K2", "MM", "MF")
@@ -74,6 +78,43 @@ def test_antipodal_loads_at_sensor_height(atlas):
     assert dict(site.source_sha256) == {**dict(response.source_sha256), **hashes}
 
 
+def test_complex_wet_mean_spans_strips_and_uses_spherical_areas(atlas, monkeypatch):
+    # The equatorial cell straddles the Greenwich seam. Its area is
+    # twice that of the cell at 60° N in the next latitude strip.
+    monkeypatch.setattr(_eot20, "_LAT", np.linspace(-90, 90, 181))
+    heights = np.zeros((181, 9), dtype=complex)
+    heights[90, [0, -1]] = 3 - 4j
+    heights[150, 2] = 2j
+    fields = heights.real, -heights.imag, abs(heights), -np.angle(heights, deg=True)
+    monkeypatch.setattr(_eot20, "_fields", lambda *_: fields)
+
+    # The complex mean is 2 - 2i cm. Only the two wet cells contribute.
+    area = np.sin(np.deg2rad(0.5)) / 8
+    expected = (1 - 2j) * gravity_weights(2.0, area, 0)
+    expected += (-2 + 4j) * gravity_weights(np.sqrt(2), area / 2, 0)
+
+    # The two loads have opposite area integrals. At separations of
+    # 180° and 90°, the differences in P1 and P2 are -1 and 3/2.
+    response = gravity_response(2).total.value
+    spectral = area * (1 - 2j) * (-3 * response[1] + 7.5 * response[2])
+    station = dict(STATION, height_above_sea_m=0)
+
+    spatial = eot20_harmonics(atlas, **station, mass_policy="wet")
+    degree_zero = eot20_harmonics(
+        atlas, **station, mass_policy="wet", spherical_harmonic_degree=0
+    )
+    degree_two = eot20_harmonics(
+        atlas, **station, mass_policy="wet", spherical_harmonic_degree=2
+    )
+
+    assert spatial.mass_policy == degree_zero.mass_policy == "wet"
+    np.testing.assert_allclose(spatial.coefficients_uGal, expected, atol=1e-14, rtol=0)
+    np.testing.assert_allclose(degree_zero.coefficients_uGal, 0, atol=1e-14, rtol=0)
+    np.testing.assert_allclose(
+        degree_two.coefficients_uGal, spectral, atol=1e-14, rtol=0
+    )
+
+
 def test_area_caps_and_seam():
     latitude = np.deg2rad(np.linspace(-90, 90, 1441))
     longitude = np.deg2rad(np.linspace(0, 360, 2881))
@@ -130,13 +171,15 @@ def test_nested_archive_to_gravity_blq(atlas, tmp_path):
     with ZipFile(atlas) as ocean:
         ocean.extractall(tmp_path)
     site = eot20_harmonics(tmp_path / "ocean_tides", **STATION)
+    assert site == eot20_harmonics(source, **STATION, mass_policy="native")
 
     otl.main([str(source), str(output), *ARGS])
     table = read_blq(output)
     restored = table.gravity_harmonics("Test")
 
     assert table.model == site.model
-    assert "Water mass policy: native" in table.comments
+    assert table.comments.count("Water mass policy: native") == 1
+    assert restored.mass_policy == "native"
     assert "Water density 1027 kg/m^3" in table.comments
     assert restored.height_above_sea_m == 250
     assert "SSA" not in restored.constituents
@@ -211,9 +254,16 @@ def test_reject_geometry_before_reading(key, value, error):
         eot20_harmonics("absent.zip", **{**STATION, key: value})
 
 
-def test_coastal_station_has_no_output(atlas, tmp_path, capsys):
+@pytest.mark.parametrize("policy", ["global", "unspecified", None, True, ["wet"]])
+def test_reject_unknown_mass_policy_before_reading(policy):
+    with pytest.raises(ValueError, match="mass_policy"):
+        eot20_harmonics("absent.zip", **STATION, mass_policy=policy)
+
+
+@pytest.mark.parametrize("policy", ["native", "wet"])
+def test_coastal_station_has_no_output(atlas, tmp_path, capsys, policy):
     output = tmp_path / "coastal.blq"
-    args = [*ARGS]
+    args = [*ARGS, "--mass-policy", policy]
     args[args.index("--lon") + 1] = "0"
 
     with pytest.raises(SystemExit) as exc:

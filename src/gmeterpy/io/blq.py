@@ -12,6 +12,7 @@ from typing import NamedTuple
 from gmeterpy.models.ocean_loading import OceanLoadingHarmonics
 
 _METHOD_PREFIX = "Integration method: "
+_MASS_PREFIX = "Water mass policy:"
 _WAVES = ("M2", "S2", "N2", "K2", "K1", "O1", "P1", "Q1", "MF", "MM", "SSA")
 
 
@@ -269,18 +270,22 @@ class BLQTable:
             Header lines marked ``Credit:`` provide source attribution.
             An ``Integration method:`` comment identifies the original
             calculation. Without it the method is reported as BLQ gravity.
+            A ``Water mass policy:`` comment in the header or at the
+            selected station gives the policy used to prepare the waves.
+            Without a declaration the policy is ``"unspecified"``.
 
         Raises
         ------
         ValueError
             If there is no gravity component, the station is ambiguous or
             absent, its height is missing or conflicting, or no wave is valid.
+            Also raised for empty or conflicting water mass declarations.
 
         Notes
         -----
         Check the WGS84 station position and the reference of the reported
-        height against the loading calculation. The BLQ header does not
-        standardize the water mass policy. Keep the original for provenance.
+        height against the loading calculation. The mass policy is
+        descriptive metadata. Reading a file never adjusts its waves.
         BLQ coordinates may be rounded. The GABL provider still requires
         the station geometry to agree with the observation record.
         """
@@ -332,7 +337,7 @@ class BLQTable:
                 ),
                 "BLQ gravity",
             ),
-            mass_policy="unspecified",
+            mass_policy=_mass_policy(self.comments + site.comments),
             constituents=tuple(coefficients),
             coefficients_uGal=tuple(coefficients.values()),
             source_sha256=(("blq", self.source_sha256),) if self.source_sha256 else (),
@@ -361,7 +366,9 @@ class BLQTable:
             separate field for instrument elevation or integration inputs.
             The header retains source credits and records the calculation
             method, including the cutoff of a finite spherical harmonic
-            sum, in a single ``Integration method:`` comment.
+            sum, in an ``Integration method:`` comment. A separate
+            ``Water mass policy:`` comment preserves the treatment of
+            ocean mass without changing the standard BLQ rows.
 
         Raises
         ------
@@ -369,6 +376,19 @@ class BLQTable:
             If the argument is not a station gravity solution.
         ValueError
             If a label or comment contains a reserved BLQ field.
+
+        Examples
+        --------
+        >>> from gmeterpy.io import BLQTable
+        >>> from gmeterpy.models.ocean_loading import OceanLoadingHarmonics
+        >>> site = OceanLoadingHarmonics(
+        ...     point="A", latitude_deg=48, longitude_deg=15, height_above_sea_m=250,
+        ...     model="Synthetic", method="Example", mass_policy="wet",
+        ...     constituents=("M2",), coefficients_uGal=(1.25 - 0.75j,),
+        ... )
+        >>> table = BLQTable.from_gravity(site)
+        >>> table.gravity_harmonics().mass_policy
+        'wet'
         """
         if not isinstance(harmonics, OceanLoadingHarmonics):
             raise TypeError("Expected OceanLoadingHarmonics for one station")
@@ -403,6 +423,7 @@ class BLQTable:
             comments=(
                 *(f"Credit: {line}" for line in harmonics.attribution),
                 _METHOD_PREFIX + " ".join(harmonics.method.split()),
+                _MASS_PREFIX + " " + " ".join(harmonics.mass_policy.split()),
             ),
         )
 
@@ -443,6 +464,17 @@ def _check_scale(notes, units):
                 unit = units[index].casefold().replace("μ", "u").replace(" ", "")
                 if unit in tilt_scales and not math.isclose(scale, tilt_scales[unit]):
                     raise ValueError("BLQ station scale conflicts with tilt units")
+
+
+def _mass_policy(notes):
+    policies = {
+        line.removeprefix(_MASS_PREFIX).strip()
+        for line in notes
+        if line.startswith(_MASS_PREFIX)
+    }
+    if "" in policies or len(policies) > 1:
+        raise ValueError("Empty or conflicting BLQ water mass policy")
+    return next(iter(policies), "unspecified")
 
 
 def _site_model(notes):
@@ -513,7 +545,7 @@ def _header(lines):
             "TANGENTL NS",
         ):
             labels.append("RADIAL" if line == "GRAVITY" else line)
-        elif raw.startswith(_METHOD_PREFIX):
+        elif raw.startswith((_METHOD_PREFIX, _MASS_PREFIX)):
             # The calculation description can mention the downward
             # gravity response. BLQ amplitudes are still upward positive.
             comments.append(raw)

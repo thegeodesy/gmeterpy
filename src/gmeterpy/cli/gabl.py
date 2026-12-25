@@ -321,6 +321,7 @@ def _report_sources(project):
                 f"c_ocean uses BLQ station {metadata['point']!r}, "
                 f"model {metadata['model']}, sensor height "
                 f"{metadata['height_above_sea_m']:g} m, "
+                f"water mass policy {metadata['mass_policy']}, "
                 f"waves {', '.join(metadata['constituents'])}.",
                 file=sys.stderr,
             )
@@ -443,7 +444,8 @@ def main(argv=None):
         Writes the standard GABL reports and any requested residual plots.
         Reports use UTC and express gravity and corrections in µGal.
         For a BLQ prediction, standard error identifies the station, model,
-        sensor height, supplied waves, file digest and IERS status.
+        sensor height, water mass policy, supplied waves, file digest
+        and IERS status.
 
     Raises
     ------

@@ -32,8 +32,11 @@ class OceanLoadingHarmonics:
         Ocean atlas including its release, and the integration method
         including the Earth response used to prepare the coefficients.
     mass_policy : str
-        Treatment of the water mass, for example "native" for unmodified
-        atlas heights or "wet" for subtraction of the wet-area mean.
+        Treatment of the water mass during integration. The atlas readers
+        use "native" for published heights and "wet" for subtraction of
+        each wave's complex wet-area mean. A BLQ file without a declared
+        policy gives "unspecified". Prediction uses the supplied gravity
+        coefficients directly for every policy.
     constituents : tuple of str
         Distinct names in coefficient order. Select one or more of Q1, O1,
         P1, K1, N2, M2, S2, K2, MM, MF and SSA. Use SSA for the solar

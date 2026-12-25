@@ -11,7 +11,7 @@ from zipfile import Path as ZipPath
 
 import numpy as np
 
-from ._atlas import Grid, attribute, integrate_station
+from ._atlas import Grid, HeightIntegral, attribute, integrate_station
 from ._harmonics import MAJOR
 
 WAVES = (*MAJOR, "MM", "MF")
@@ -102,10 +102,10 @@ def _fields(grid, wave):
     return fields
 
 
-def _integrate(grid, wave, weights, excluded, regional=None):
+def _integrate(grid, wave, weights, excluded, regional=None, *, cell_area=None):
     """Accumulate the complex response in latitude strips to bound memory."""
     real, imag, amplitude, phase = _fields(grid, wave)
-    total = 0j
+    integral = HeightIntegral(weights, cell_area)
     has_water = False
     for start in range(0, _LAT.size, 96):
         rows = slice(start, start + 96)
@@ -130,16 +130,18 @@ def _integrate(grid, wave, weights, excluded, regional=None):
                 f"EOT20 {wave} water within 90 km requires coastal refinement"
             )
         has_water |= np.any(height)
-        total += np.einsum("ij,ij->", weights[rows], height)
+        integral.add(rows, height)
 
     if not has_water:
         raise ValueError(f"Empty EOT20 {wave} ocean grid")
+
+    total, mean = integral.result()
     if regional is None:
-        return complex(total), None
+        return total, None
 
     rows = regional.rows
     heights = real[rows, :] - 1j * imag[rows, :]
-    local, distance = regional.integrate(heights, wave)
+    local, distance = regional.integrate(heights, wave, mean=mean)
     return complex(total + local), distance
 
 
@@ -169,6 +171,7 @@ def eot20_harmonics(
     tide_gauge=None,
     local_radius_m=None,
     spherical_harmonic_degree=None,
+    mass_policy="native",
 ):
     """Calculate ten ocean loading gravity harmonics from EOT20 ocean heights.
 
@@ -241,6 +244,12 @@ def eot20_harmonics(
         to the global sea-level response. The height adjustment and
         regional and local terms remain spatial. Check convergence
         across degrees, especially near abrupt changes in ocean height.
+    mass_policy : {"native", "wet"}, optional
+        Keep the published heights by default. With ``"wet"``, subtract
+        each constituent's area-weighted complex mean over the wet nodes
+        of its source grid.
+        The same offset applies to regional atlas samples. Local gauge
+        heights are unchanged. See the notes below for the assumptions.
 
     Returns
     -------
@@ -259,7 +268,7 @@ def eot20_harmonics(
     TypeError
         If `spherical_harmonic_degree` is supplied and is not an integer.
     ValueError
-        If the degree is outside the supported range. Also raised if
+        If the mass policy or degree is unsupported. Also raised if
         the station, grids or shoreline are invalid, the site is outside
         the supported area, regional water lacks height data, or a nonzero
         ocean node lies within 90 km and no coastline was supplied.
@@ -326,8 +335,14 @@ def eot20_harmonics(
     Earth response
     ~~~~~~~~~~~~~~
 
-    Both methods retain native water heights and their mean. They use
-    spherical cell areas on a 6,371 km sphere with half weights at both
+    Both methods use the original EOT20 mask for each constituent. With
+    ``mass_policy="wet"``, the area-weighted sum of complex water heights
+    vanishes on that mask before regional refinement. This assumes a
+    closed ocean and constant water density. The mean also shifts the
+    sampled regional heights, even when a wet height becomes zero. A
+    refined coastline or a gauge can change the final mass integral.
+
+    Cell areas use a 6,371 km sphere with half weights at both
     copies of the Greenwich meridian. Direct attraction uses the sensor
     height. The elastic term uses the surface Wang PREM response from
     `gravity_response` (CE frame, water density 1,027 kg/m³). Seasonal Sa
@@ -377,15 +392,16 @@ def eot20_harmonics(
     ... )
     >>> write_blq("A.blq", BLQTable.from_gravity(site))  # doctest: +SKIP
 
-    Calculate an inland station with a finite spherical harmonic sum.
+    Conserve mass on the ocean grid and integrate the adjusted heights
+    with a finite spherical harmonic sum.
 
     >>> site = eot20_harmonics(  # doctest: +SKIP
     ...     "EOT20.zip", point="110A", latitude_deg=55.855,
     ...     longitude_deg=37.516, height_above_sea_m=153,
-    ...     spherical_harmonic_degree=1120,
+    ...     spherical_harmonic_degree=1120, mass_policy="wet",
     ... )
-    >>> len(site.constituents)  # doctest: +SKIP
-    10
+    >>> site.mass_policy, len(site.constituents)  # doctest: +SKIP
+    ('wet', 10)
 
     Prepare regional harmonics and check how far the atlas was extrapolated.
 
@@ -437,4 +453,5 @@ def eot20_harmonics(
         tide_gauge=tide_gauge,
         local_radius_m=local_radius_m,
         spherical_harmonic_degree=spherical_harmonic_degree,
+        mass_policy=mass_policy,
     )

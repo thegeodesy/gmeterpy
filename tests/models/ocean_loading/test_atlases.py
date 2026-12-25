@@ -130,6 +130,26 @@ def test_each_grid_uses_its_native_antipodal_area(archives, name, calculate):
     )
 
 
+@pytest.mark.parametrize(
+    ("name", "calculate"), [("got5.5", got55_harmonics), ("dtu23", dtu23_harmonics)]
+)
+def test_wet_mean_includes_supported_zeros_on_both_grids(archives, name, calculate):
+    # Equal wet areas at Greenwich and 90° E carry -10i and 0 cm for
+    # the first wave. Removing the mean leaves -5i and +5i cm.
+    widths = np.deg2rad([45] * 8 + [30] * 3)
+    areas = np.sin(widths / 2) * widths / (2 * np.pi)
+    west = gravity_weights(2.0, areas, 250)
+    east = gravity_weights(np.sqrt(2), areas, 250)
+    expected = -5j * np.arange(1, 12) * (west - east)
+
+    site = calculate(
+        archives[name], **SITE, long_period=archives["re14"], mass_policy="wet"
+    )
+
+    assert site.mass_policy == "wet"
+    np.testing.assert_allclose(site.coefficients_uGal, expected, rtol=0, atol=1e-14)
+
+
 @pytest.mark.parametrize("name", ["got5.5", "dtu23"])
 @pytest.mark.parametrize("include_long_period", [False, True])
 @pytest.mark.parametrize("degree", [None, 3])

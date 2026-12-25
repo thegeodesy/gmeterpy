@@ -23,6 +23,7 @@ from gmeterpy.models.ocean_loading import (
     ocean_loading,
 )
 from gmeterpy.models.ocean_loading._convolution import gravity_weights, station_weights
+from gmeterpy.models.ocean_loading._local import local_attraction
 from gmeterpy.models.ocean_loading._regional import _water_nodes, regional_water
 
 ATLAS = Path(__file__).parent / "data" / "ocean_tides.zip"
@@ -300,12 +301,22 @@ def test_spherical_harmonics_keep_regional_and_gauge_effects(
 
     spatial = eot20_harmonics(atlas, **station, **local)
     spectral = eot20_harmonics(atlas, **station, **local, spherical_harmonic_degree=0)
+    balanced = eot20_harmonics(
+        atlas, **station, **local, spherical_harmonic_degree=0, mass_policy="wet"
+    )
 
     assert spatial.coefficients_uGal == spectral.coefficients_uGal
     assert spatial.source_sha256 == spectral.source_sha256
     assert spatial.max_extrapolation_km == spectral.max_extrapolation_km
     assert "degree and order 0" in spectral.method
     assert "Local height attraction" in spectral.method
+
+    # Removing the single donor's mean leaves a wet node of zero
+    # height. Only the independent M2 gauge attraction should remain.
+    gauge_effect = local_attraction(survey, gauge, 2000, 0, 0.099, 25).effects_uGal
+    expected = [gauge_effect.get(wave, 0j) for wave in balanced.constituents]
+    assert balanced.max_extrapolation_km == spatial.max_extrapolation_km
+    np.testing.assert_allclose(balanced.coefficients_uGal, expected, atol=1e-12, rtol=0)
 
 
 def test_local_water_with_dry_regional_mesh(shoreline, atlas, tmp_path):
