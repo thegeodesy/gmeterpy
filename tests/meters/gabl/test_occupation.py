@@ -5,8 +5,10 @@ from datetime import datetime, timedelta
 import numpy as np
 import pandas as pd
 import pytest
+from astropy import units as u
 
 from gmeterpy.meters.freefall.drop import FreeFallDrop
+from gmeterpy.meters.gabl import corrections
 from gmeterpy.meters.gabl.core import GABLProject
 
 START = datetime(2025, 1, 1, 12)
@@ -143,6 +145,46 @@ def test_drop_flags_follow_individual_fits_at_repeated_epochs():
     project.del_correction("c_tide")
     project.filter()
     assert len(project.get_drops(seance="north_1")) == 11
+
+
+def test_modelled_occupation_and_report(tmp_path, monkeypatch):
+    project, _, _ = make_occupation(we_shift=0)
+    project.add_quantity_column("xp", 120 * u.mas)
+    project.set_correction("c_ocean", -2.0)
+    station = dict(
+        time="time", latitude="lat", longitude="lon", ellipsoidal_height=280 * u.m
+    )
+
+    project.set_correction("c_tide", corrections.solid_earth_tide, **station)
+    project.set_correction("c_polar", corrections.polar_motion, **station)
+    project.filter().mean()
+    project._set.proc()
+
+    rows = project.data
+    expected = rows.g - 2.0 + rows.c_tide + rows.c_polar
+    np.testing.assert_array_equal(rows.g_result, expected)
+    means = project._set._data
+    groups = rows.loc[rows.accepted].groupby(["seance", "azimuth", "series"])
+    for key in ("g_result", "c_tide", "c_ocean", "c_polar", "xp", "yp"):
+        pd.testing.assert_series_equal(means[key].sort_index(), groups[key].mean())
+
+    final = project._set._final.iloc[0]
+    assert final.accepted == len(project.get_drops())
+    assert final.accepted + final.rejected == len(rows)
+    assert np.isfinite(final.g_result)
+
+    monkeypatch.chdir(tmp_path)
+    with pd.option_context("display.float_format", None):
+        project.report()
+    report = (tmp_path / "drops.txt").read_text()
+    assert {"c_ocean", "c_tide", "c_polar"} <= set(report.splitlines()[0].split())
+    assert f"{rows.xp.iloc[0]:.4f}" in report
+    assert f"{rows.yp.iloc[0]:.4f}" in report
+
+    project.del_correction("c_polar")
+    project.filter().mean()
+    np.testing.assert_allclose(project._set._data.xp, 0.120)
+    np.testing.assert_array_equal(project.data.xp, 120)
 
 
 @pytest.mark.parametrize(

@@ -1,0 +1,262 @@
+"""GABL corrections at the UTC epochs of individual drops."""
+
+import numpy as np
+import pandas as pd
+import pytest
+from astropy import units as u
+from astropy.coordinates import EarthLocation
+from astropy.time import Time
+from astropy.utils import iers
+
+from gmeterpy.meters.gabl import corrections
+from gmeterpy.meters.gabl.core import GABLProject
+from gmeterpy.models.polar_motion import get_polar_motion, polar_motion_correction
+from gmeterpy.models.tides import solid_earth_tide
+
+STATION = dict(
+    time="time", latitude="lat", longitude="lon", ellipsoidal_height=280 * u.m
+)
+
+
+@pytest.fixture
+def project():
+    epochs = pd.to_datetime(
+        [
+            "2020-06-02 00:00:00.125",
+            "2020-06-01 23:59:59.875",
+            "2020-06-02 00:00:00.125",
+        ],
+        utc=True,
+    ).tz_convert("Europe/Vienna")
+    data = pd.DataFrame(
+        {
+            "g": [981000003.0, 981000001.0, 981000002.0],
+            "lat": 48.0,
+            "lon": 15.0,
+            "height": 250.0,
+            "xp": 0.1,
+            "yp": 0.2,
+            "c_tide": 100.0,
+            "c_ocean": [-2.0, 0.0, 2.0],
+            "c_polar": 3.0,
+        },
+        index=epochs,
+    )
+    return GABLProject(data=data)
+
+
+def test_tide_matches_model_at_utc_epochs_and_keeps_other_terms(project):
+    original = project.data.copy()
+    utc = Time(
+        [
+            "2020-06-02T00:00:00.125",
+            "2020-06-01T23:59:59.875",
+            "2020-06-02T00:00:00.125",
+        ]
+    )
+    expected = solid_earth_tide(utc, 48 * u.deg, 15 * u.deg, 280 * u.m)
+
+    project.set_correction("c_tide", corrections.solid_earth_tide, **STATION)
+
+    retained = ["g", "height", "c_ocean", "c_polar", "xp", "yp"]
+    pd.testing.assert_frame_equal(project.data[retained], original[retained])
+    np.testing.assert_allclose(project.data.c_tide, expected.value, atol=1e-10, rtol=0)
+    np.testing.assert_array_equal(
+        project.data.g_result,
+        original.g + expected.value + original.c_ocean + original.c_polar,
+    )
+    assert project.quantity("c_tide").info.meta == expected.info.meta
+
+
+def test_pole_replaces_instrument_term_using_station_geometry(project):
+    original = project.data.copy()
+    xp, yp = get_polar_motion(project.time)
+    station = EarthLocation.from_geodetic(15 * u.deg, 48 * u.deg, 280 * u.m)
+    x, y, z = station.to_geocentric()
+    radius = np.sqrt(x**2 + y**2 + z**2)
+    latitude = np.arcsin(z / radius)
+    expected = polar_motion_correction(xp, yp, latitude, station.lon, radius)
+
+    project.set_correction("c_polar", corrections.polar_motion, **STATION)
+
+    retained = ["g", "lat", "lon", "height", "c_tide", "c_ocean"]
+    pd.testing.assert_frame_equal(project.data[retained], original[retained])
+    for name, angle in (("xp", xp), ("yp", yp)):
+        np.testing.assert_array_equal(project.quantity(name), angle)
+        assert project.quantity(name).info.meta == angle.info.meta
+    np.testing.assert_allclose(project.data.c_polar, expected.value, atol=1e-12, rtol=0)
+    np.testing.assert_array_equal(
+        project.data.g_result,
+        original.g + original.c_tide + original.c_ocean + expected.value,
+    )
+
+    meta = project.quantity("c_polar").info.meta
+    assert meta["earth_orientation"]["status"] == "final"
+    assert meta["inputs_sha256"] == xp.info.meta["inputs_sha256"]
+    assert meta["ellipsoidal_height_m"] == 280
+    assert meta["radius_m"] == pytest.approx(radius.to_value(u.m), abs=1e-8)
+    assert meta["geocentric_latitude_deg"] == pytest.approx(
+        latitude.to_value(u.deg), abs=1e-12
+    )
+
+
+def test_refresh_poles_updates_dependent_terms_atomically(project, monkeypatch):
+    def dependent(xp):
+        if np.any(xp > 0.9 * u.arcsec):
+            raise ValueError("unexpected pole")
+        return xp.to_value(u.arcsec) * u.uGal
+
+    project.set_correction("c_other", dependent, xp="xp")
+    project.set_correction("c_polar", corrections.polar_motion, **STATION)
+    np.testing.assert_array_equal(project.data.c_other, project.data.xp)
+    before = project.data.copy()
+    meta = project.quantity("xp").info.meta
+    original = get_polar_motion
+
+    def revised(time, **kwargs):
+        xp, yp = original(time, **kwargs)
+        xp[:] = 1 * u.arcsec
+        xp.info.meta["revision"] = True
+        return xp, yp
+
+    monkeypatch.setattr(corrections, "get_polar_motion", revised)
+    with pytest.raises(ValueError, match="unexpected pole"):
+        project.refresh_corrections("c_polar")
+    pd.testing.assert_frame_equal(project.data, before)
+    assert project.quantity("xp").info.meta == meta
+
+    project.del_correction("c_other")
+    project.refresh_corrections("c_polar")
+    np.testing.assert_array_equal(project.data.xp, 1)
+    assert project.quantity("xp").info.meta["revision"]
+    assert not project.data.c_polar.equals(before.c_polar)
+
+
+@pytest.mark.parametrize(
+    ("name", "model"),
+    [("c_tide", corrections.solid_earth_tide), ("c_polar", corrections.polar_motion)],
+)
+def test_model_rejects_invalid_inputs_without_changing_project(project, name, model):
+    original = project.data.copy()
+    for key, invalid in (
+        ("time", project.time.tt),
+        ("latitude", [48, 48] * u.deg),
+        ("latitude", (48 + 1j) * u.deg),
+        ("latitude", [48, 49, 48] * u.deg),
+        ("longitude", 181 * u.deg),
+        ("ellipsoidal_height", "height"),
+        ("ellipsoidal_height", np.nan * u.m),
+        ("earth_orientation", "automatic"),
+    ):
+        with pytest.raises(ValueError):
+            project.set_correction(name, model, **{**STATION, key: invalid})
+
+    with pytest.raises(TypeError, match="ellipsoidal_height"):
+        project.set_correction(
+            name, model, time="time", latitude="lat", longitude="lon"
+        )
+    with pytest.raises(ValueError, match=name):
+        project.set_correction("c_extra", model, **STATION)
+
+    pd.testing.assert_frame_equal(project.data, original)
+    assert project.corrections[name] == (name, {})
+
+
+def test_wrapping_pole_lookup_cannot_add_another_term(project):
+    original = project.data.copy()
+
+    def wrapper(**kwargs):
+        return corrections.polar_motion(**kwargs)
+
+    with pytest.raises(ValueError, match="directly as c_polar"):
+        project.set_correction("c_other", wrapper, **STATION)
+
+    pd.testing.assert_frame_equal(project.data, original)
+
+
+def test_coordinate_edits_refresh_both_providers(project):
+    project.set_correction("c_tide", corrections.solid_earth_tide, **STATION)
+    project.set_correction("c_polar", corrections.polar_motion, **STATION)
+    original = project.data.copy()
+
+    project.add_quantity_column("lon", np.pi / 6 * u.rad)
+
+    for name in ("c_tide", "c_polar"):
+        assert project.quantity(name).info.meta["longitude_deg"] == pytest.approx(30)
+        assert not project.data[name].equals(original[name])
+    pd.testing.assert_series_equal(project.data.c_ocean, original.c_ocean)
+
+    before = project.data.copy()
+    with pytest.raises(ValueError, match="latitude"):
+        project.add_quantity_column("lat", [48, 48, 49] * u.deg)
+    pd.testing.assert_frame_equal(project.data, before)
+
+
+@pytest.mark.parametrize("remove", [True, False], ids=["remove", "replace"])
+def test_switching_back_restores_inputs_in_drop_order(project, remove):
+    xp = [110, 120, 130] * u.mas
+    xp.info.meta = {"source": "measured"}
+    project.add_quantity_column("xp", xp)
+    source, kwargs = GABLProject().corrections["c_polar"]
+    project.set_correction("c_polar", source, **kwargs)
+    project.set_correction("c_check", lambda x: x.to_value(u.arcsec) * u.uGal, x="xp")
+    expected = project.data.sort_index(kind="stable")
+
+    project.set_correction("c_polar", corrections.polar_motion, **STATION)
+    project.data = project.data.sort_index(kind="stable")
+    with pytest.raises(ValueError, match="xp and yp"):
+        project.add_quantity_column("xp", 0.1 * u.arcsec)
+    project.refresh_corrections()
+
+    if remove:
+        project.del_correction("c_polar")
+        assert "c_polar" not in project.columns
+    else:
+        project.set_correction("c_polar", source, **kwargs)
+        pd.testing.assert_series_equal(project.data.c_polar, expected.c_polar)
+
+    assert project.quantity("xp").unit == u.mas
+    assert project.quantity("xp").info.meta == xp.info.meta
+    for name in ("xp", "yp", "c_check"):
+        pd.testing.assert_series_equal(project.data[name], expected[name])
+
+
+def test_poles_without_instrument_inputs(project):
+    project.data = project.data.drop(columns=["xp", "yp"])
+    project.set_correction("c_polar", corrections.polar_motion, **STATION)
+    project.del_correction("c_polar")
+
+    assert "xp" not in project.data
+    assert "yp" not in project.data
+
+
+def test_forecasts_require_separate_opt_ins(project):
+    # Use the last complete UTC day in the installed Bulletin A.
+    bulletin = iers.IERS_A.read(iers.IERS_A_FILE)
+    start = Time(bulletin["MJD"][-2].value, format="mjd").datetime
+    project.data.index = pd.date_range(start, periods=3, freq="min")
+    original = project.data.copy()
+
+    with pytest.raises(ValueError, match="final IERS B"):
+        project.set_correction("c_polar", corrections.polar_motion, **STATION)
+    pd.testing.assert_frame_equal(project.data, original)
+
+    project.set_correction(
+        "c_polar", corrections.polar_motion, earth_orientation="predicted", **STATION
+    )
+    before = project.data.copy()
+    with pytest.raises(ValueError, match="final IERS B"):
+        project.set_correction("c_tide", corrections.solid_earth_tide, **STATION)
+    with pytest.raises(ValueError, match="rapid"):
+        project.set_correction(
+            "c_tide", corrections.solid_earth_tide, earth_orientation="rapid", **STATION
+        )
+    pd.testing.assert_frame_equal(project.data, before)
+
+    project.set_correction(
+        "c_tide", corrections.solid_earth_tide, earth_orientation="predicted", **STATION
+    )
+    for name in ("c_tide", "c_polar", "xp", "yp"):
+        meta = project.quantity(name).info.meta
+        assert meta["earth_orientation"]["status"] == "predicted"
+        assert "iers_a" in meta["inputs_sha256"]

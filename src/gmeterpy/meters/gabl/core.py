@@ -11,7 +11,7 @@ from gmeterpy.analysis import sigma_clip_mask
 from gmeterpy.core.readings import Readings
 from gmeterpy.corrections import atmospheric_pressure_correction
 from gmeterpy.meters.freefall.fsol import finite_speed_of_light_correction
-from gmeterpy.meters.gabl import processing
+from gmeterpy.meters.gabl import corrections, processing
 from gmeterpy.meters.gabl.parser import load_from_path
 from gmeterpy.models.polar_motion import polar_motion_correction
 from gmeterpy.plotting.absolute import plot_residuals
@@ -171,11 +171,73 @@ class GABLProject(Readings):
         self._data["series"] = self._data["series"].astype(int)
         self._data["nn"] = self._data["nn"].astype(int)
 
+    def _uses_iers_poles(self):
+        source, _ = self._corrections.get("c_polar", (None, {}))
+        return source is corrections.polar_motion
+
+    def _recalculate(self, changed):
+        poles = {"xp", "yp"}
+        if self._uses_iers_poles():
+            if poles & (changed | self._corrections.keys()):
+                raise ValueError("The IERS model supplies both xp and yp")
+
+            # Retain the original pole values as columns so they follow
+            # their drops through grouping, sorting and repeated epochs.
+            if not self._had_iers_poles:
+                for key in poles.intersection(self._data):
+                    self._store_quantity("_input_" + key, self.quantity(key))
+        elif self._had_iers_poles:
+            for key in poles:
+                saved = "_input_" + key
+                self._data.pop(key)
+                self._column_meta.pop(key)
+                self.units.pop(key)
+                if saved in self._data:
+                    self._data[key] = self._data.pop(saved)
+                    self._column_meta[key] = self._column_meta.pop(saved)
+                    self.units[key] = self.units.pop(saved)
+            changed.update(poles)
+
+        super()._recalculate(changed)
+
+    def _inputs(self, name):
+        inputs = super()._inputs(name)
+        # Models reading either reported pole must run after the IERS lookup.
+        if inputs & {"xp", "yp"} and self._uses_iers_poles():
+            inputs.add("c_polar")
+        return inputs
+
+    def _evaluate_model(self, name, source, kwargs):
+        if source is corrections.solid_earth_tide and name != "c_tide":
+            raise ValueError("Register the solid Earth tide as c_tide")
+        if source is corrections.polar_motion and name != "c_polar":
+            raise ValueError("Register polar motion as c_polar")
+
+        result = super()._evaluate_model(name, source, kwargs)
+        if isinstance(result, corrections.PolarMotion):
+            if source is not corrections.polar_motion:
+                raise ValueError(
+                    "Register the polar_motion provider directly as c_polar"
+                )
+            self._store_quantity("xp", result.xp)
+            self._store_quantity("yp", result.yp)
+            return result.correction
+        return result
+
     @contextmanager
     def _correction_edit(self):
         """Discard derived results only after a successful correction edit."""
         with super()._correction_edit() as edited:
+            edited._had_iers_poles = (
+                self._uses_iers_poles() and "c_polar" in self._column_meta
+            )
             yield edited
+
+            # Removing a term normally needs only a new sum. Removing the
+            # IERS term also changes the input pair for any dependent models.
+            if edited._had_iers_poles and "c_polar" not in edited.corrections:
+                edited._recalculate({"xp", "yp"})
+
             screened = "_sigma_rejected" in self._data
             rescreen = screened and not self._data.g_result.equals(
                 edited._data.g_result
@@ -238,6 +300,14 @@ class GABLProject(Readings):
         self._set = None
         return self
 
+    def _reporting_data(self):
+        """Express the active pole coordinates in the report's arcseconds."""
+        data = self._data.copy(deep=False)
+        for key in ("xp", "yp"):
+            if self.units.get(key, u.arcsec) != u.arcsec:
+                data[key] = self.quantity(key).to_value(u.arcsec)
+        return data
+
     def mean(self, by=None, corrections=True):
         """Summarise accepted drops using their current corrected gravity.
 
@@ -265,7 +335,9 @@ class GABLProject(Readings):
             raise RuntimeError("Corrected gravity changed. Run filter() again first.")
 
         corrs = self.corrections if corrections else ()
-        self._set = GABLSet(processing.aggregate_drops(self._data, by, corrs))
+        self._set = GABLSet(
+            processing.aggregate_drops(self._reporting_data(), by, corrs)
+        )
         return self
 
     def get_residuals(self, by=None):
@@ -323,7 +395,7 @@ class GABLProject(Readings):
         if self._set is None or self._set._final is None:
             raise RuntimeError("Calculate means and process the occupation first.")
 
-        data = self._data.copy().reset_index(drop=True)
+        data = self._reporting_data().reset_index(drop=True)
         corrs = sorted(self.corrections.keys())
 
         cols = [
