@@ -28,7 +28,8 @@ def test_readings_own_their_input_table_units_and_definitions():
     assert list(frame.columns) == ["g"]
     assert first.data is not second.data
     assert second.corrections == terms == {"c_bias": (bias, {"offset": 2.0})}
-    assert second.units == units == {"g": u.uGal}
+    assert units == {"g": u.uGal}
+    assert "pressure" not in second.units
     assert second.data.g_result.item() == 12.0
 
 

@@ -1,9 +1,12 @@
 #!/usr/bin/env python
 
 import copy
+from contextlib import contextmanager
+from graphlib import TopologicalSorter
 
 import numpy as np
 import pandas as pd
+from astropy.time import Time
 
 import gmeterpy.units as u
 
@@ -11,16 +14,35 @@ __all__ = ["Readings"]
 
 
 class Readings:
-    """Class to store and manipulate gravity readings."""
+    """Gravity observations with named, additive corrections.
+
+    Each row represents one observation. The uncorrected value is stored
+    in ``g``. The sum of that value and the active signed corrections is
+    stored in ``g_result``. Rows may repeat an epoch or occur out of order.
+
+    Parameters
+    ----------
+    data : pandas.DataFrame, optional
+        Observations indexed by time with a numeric gravity column ``g``.
+        The table is copied. Omit it to start with an empty collection.
+    meta : dict, optional
+        Metadata describing this collection of observations.
+    units : dict, optional
+        Mapping of column names to Astropy units. Specify the unit of
+        ``g`` when supplying corrections in another unit.
+    corrections : dict, optional
+        Map each correction name to a pair of a source and its keyword
+        arguments, as accepted by `set_correction`. By default, columns
+        containing ``c_`` supply signed corrections. Pass an empty mapping
+        to leave them inactive.
+    **kwargs
+        Additional reader options. The ``proc`` mapping retains processing
+        settings for the instrument.
+    """
 
     def __init__(self, data=None, meta=None, units=None, corrections=None, **kwargs):
-
         self._data = pd.DataFrame() if data is None else data.copy()
-
-        if meta is None:
-            self._meta = {}
-        else:
-            self._meta = meta
+        self._meta = {} if meta is None else copy.deepcopy(meta)
 
         if corrections is None:
             self._corrections = {
@@ -30,8 +52,8 @@ class Readings:
             self._corrections = copy.deepcopy(corrections)
 
         self._proc = kwargs.pop("proc", {})
-
         self.units = {} if units is None else units.copy()
+        self._column_meta = {}
 
         if not self._data.empty:
             self._update_g_result()
@@ -51,6 +73,12 @@ class Readings:
 
     @property
     def corrections(self):
+        """Return the active source and keyword arguments for each correction.
+
+        Positional vectors are represented by their stored column name
+        after assignment. Use `set_correction` and `del_correction` to
+        change the active terms and update corrected gravity together.
+        """
         return self._corrections
 
     @property
@@ -63,37 +91,111 @@ class Readings:
         """Return index of the data."""
         return self._data.index
 
+    @property
+    def time(self):
+        """Return observation epochs in row order, preserving fractional seconds.
+
+        Returns
+        -------
+        astropy.time.Time
+            One UTC time per row, including repetitions. A timezone-aware
+            index is converted to UTC. A naive index must already represent
+            UTC, with any instrument clock offset applied on import.
+
+        Raises
+        ------
+        ValueError
+            If the index is not a DatetimeIndex or contains missing times.
+
+        Notes
+        -----
+        The conversion uses the timestamps directly. A single floating-point
+        Julian date can lose precision near a day boundary. Pandas timestamps
+        cannot represent a UTC leap-second instant.
+        """
+        index = self.index
+        if not isinstance(index, pd.DatetimeIndex) or index.hasnans:
+            raise ValueError("Expected a DatetimeIndex without missing epochs")
+
+        if index.tz is not None:
+            index = index.tz_convert(None)
+
+        return Time(index.to_numpy(), format="datetime64", scale="utc")
+
     def copy(self):
         return copy.deepcopy(self)
 
     def quantity(self, column, **kwargs):
-        """Return a `~astropy.units.Quantity` for the given column.
+        """Read a column with its unit and any recorded model metadata.
 
         Parameters
         ----------
         column : str
-            The column name to return as Quantity.
+            Name of an observation, auxiliary input or correction column.
+        **kwargs
+            Unused. Accepted for compatibility with existing calls.
 
+        Returns
+        -------
+        astropy.units.Quantity
+            Independent values in the current row order. The quantity's
+            ``info.meta`` contains a copy of the metadata supplied with the
+            column, such as the model version and input file checksums.
+
+        Raises
+        ------
+        KeyError
+            If the column is missing or has no assigned unit.
         """
-        # TODO: multiple columns
-        # TODO: add error handling (no units)
-        values = self._data[column].values
-        unit = self.units[column]
-        return u.Quantity(values, unit)
+        result = u.Quantity(self._data[column].to_numpy(), self.units[column])
+        result.info.meta = copy.deepcopy(self._column_meta.get(column))
+        return result
 
     def add_quantity_column(self, column, quantity):
-        """Add values and units from `~astropy.units.Quantity`.
+        """Store a measured input and refresh corrections that depend on it.
 
         Parameters
         ----------
         column : str
-            The column name to store values.
-        quantity : `~astropy.units.Quantity`
-            The column name to store values.
+            Name of the input column to add or replace. Use
+            `set_correction` to replace an active correction.
+        quantity : astropy.units.Quantity
+            Scalar to broadcast or one value per row in the current order.
+            The values, unit and metadata are stored together. When replacing
+            ``g``, its existing unit is retained so numeric corrections keep
+            their original scale.
 
+        Returns
+        -------
+        None
+            The readings are updated in place after the dependent models
+            have evaluated successfully.
+
+        Raises
+        ------
+        ValueError
+            If the column is an active correction or the result, the values
+            are masked or do not fit the table, or a model rejects the input.
+        astropy.units.UnitConversionError
+            If new observations cannot be converted to the gravity unit.
         """
-        self._data[column] = quantity.value
-        self.units[column] = quantity.unit
+        if column == "g_result" or column in self._corrections:
+            raise ValueError(f"Cannot overwrite {column} as a model input")
+
+        unit = self.units.get("g") if column == "g" else None
+        with self._correction_edit() as edited:
+            edited._store_quantity(column, quantity, unit)
+            if "g" in edited.data:
+                edited._recalculate({column})
+
+    def _store_quantity(self, column, quantity, unit=None):
+        if np.any(getattr(quantity, "mask", False)):
+            raise ValueError(f"Masked values in {column}")
+        if unit is None:
+            unit = quantity.unit
+        self._data[column] = quantity.to_value(unit)
+        self.units[column] = unit
+        self._column_meta[column] = copy.deepcopy(quantity.info.meta)
 
     def mask(self, column, minv, maxv):
         cc = self._data[column]
@@ -108,11 +210,26 @@ class Readings:
         return self
 
     def split(self, *args, **kwargs):
-        splitted = []
-        for _n, group in self._data.groupby(*args, **kwargs):
-            group_n = self.__class__(group.copy(), meta=self.meta)
-            splitted.append(group_n)
-        return splitted
+        """Group rows without reinterpreting their stored correction columns.
+
+        Parameters
+        ----------
+        *args, **kwargs
+            Grouping arguments passed to `pandas.DataFrame.groupby`.
+
+        Returns
+        -------
+        list of Readings
+            Independent groups in pandas group order, each retaining the
+            active correction definitions, units and source metadata.
+            Grouping does not evaluate any model.
+        """
+        # Reconstructing a reader can reopen a file or reactivate a column
+        # deliberately retained by del_correction(drop=False).
+        return [
+            copy.deepcopy(self, {id(self._data): group.copy()})
+            for _, group in self._data.groupby(*args, **kwargs)
+        ]
 
     def truncate(self, by=None, before=0, after=0):
         data = self._data.reset_index()
@@ -128,44 +245,265 @@ class Readings:
 
         return self
 
-    # start corrections
+    @contextmanager
+    def _correction_edit(self):
+        """Publish the values and their definitions together after a successful edit."""
+        edited = copy.copy(self)
+        # Staging replaces whole columns, never mutating shared arrays in place.
+        edited._data = self._data.copy(deep=False)
+        edited._corrections = self._corrections.copy()
+        edited.units = self.units.copy()
+        edited._column_meta = self._column_meta.copy()
+
+        yield edited
+
+        self._data = edited._data
+        self._corrections = edited._corrections
+        self.units = edited.units
+        self._column_meta = edited._column_meta
+
     def set_correction(self, name, value=0.0, **kwargs):
-        self._corrections[name] = (value, kwargs)
-        self._update_g_result()
+        """Add or replace one signed correction to the observed gravity.
 
-    def _update_correction(self, name):
-        value, kwargs = copy.deepcopy(self._corrections[name])
-        if callable(value):
-            for key in kwargs:
-                if isinstance(kwargs[key], str) and hasattr(self.data, kwargs[key]):
-                    # kwargs[key] = getattr(self.data, kwargs[key]).copy()
-                    kwargs[key] = self.quantity(kwargs[key])
-            value = value(**kwargs)
+        The corrected value in ``g_result`` is the original ``g`` plus each
+        active correction once. A positive correction increases gravity.
+        Reusing a name replaces its previous contribution. Models that use
+        the changed column are evaluated again in dependency order.
 
-        if isinstance(value, u.Quantity):
-            value = value.to(u.uGal).value
+        Parameters
+        ----------
+        name : str
+            Output column, for example ``"c_tide"``. The observation and
+            result columns ``g`` and ``g_result`` are reserved.
+        value : scalar, array_like, Quantity, pandas.Series, str or callable, optional
+            A constant (default zero), one value per observation, a column
+            name or a model returning numeric values, a quantity or a Series.
+            A Series with unique sample times is interpolated at the
+            observation epochs. Repeated sample times must match the
+            observation index exactly. Positional vectors are assigned
+            in the current row order and follow their observations through
+            sorting and selection, including at repeated epochs.
 
-        if isinstance(value, (int, float, list, np.ndarray)):
-            self._data[name] = value
-        elif isinstance(value, pd.Series):
-            if isinstance(value.index, pd.DatetimeIndex):
-                self._data[name] = self.interpolate_from_ts(value).values
-            else:
-                self._data[name] = value.values
-        else:
-            self._data[name] = getattr(self._data, value)
+            Numbers have the same unit as ``g``. Quantities are converted to
+            the unit registered for ``g``, falling back to microgals when
+            that unit is unspecified. Retrieve a model's ``info.meta`` with
+            ``quantity(name)``.
+        **kwargs
+            Keyword arguments for a callable. A string naming a column
+            supplies its quantity. The string ``"time"`` supplies the current
+            UTC epochs as an Astropy Time vector. Other values are passed
+            literally, including scalar station coordinates with units.
+            Bind row-dependent inputs by column name so that they follow
+            the readings through reordering or filtering. Literal model
+            arguments remain fixed when the model is refreshed.
+
+        Returns
+        -------
+        None
+            Updates the readings in place. A failure leaves the previous
+            correction definitions, values and metadata intact.
+
+        Raises
+        ------
+        KeyError
+            If an input column or its required unit is missing.
+        ValueError
+            If the output name is reserved, a quantity is masked, the
+            shape is incompatible with the observations, a time series
+            has ambiguous samples or the model dependencies form a cycle.
+        astropy.units.UnitConversionError
+            If a quantity cannot be converted to the gravity unit.
+
+        Examples
+        --------
+        Replace a correction while keeping the original observations.
+
+        >>> import pandas as pd
+        >>> from astropy import units as u
+        >>> from gmeterpy.core.readings import Readings
+        >>> index = pd.date_range("2020-01-01", periods=2, freq="min")
+        >>> rows = Readings(pd.DataFrame({"g": [10., 20.]}, index=index))
+        >>> rows.set_correction("c_bias", 2.0)
+        >>> rows.set_correction("c_bias", [-10, 30] * u.nm / u.s**2)
+        >>> rows.data.g_result.round(6).tolist()
+        [9.0, 23.0]
+
+        Bind a time-dependent model to the UTC observation index.
+
+        >>> def drift(time):
+        ...     return (time - time[0]).to_value(u.min) * u.uGal
+        >>> rows.set_correction("c_drift", drift, time="time")
+        >>> rows.data.g_result.round(6).tolist()
+        [9.0, 24.0]
+        """
+        with self._correction_edit() as edited:
+            source = value if callable(value) else copy.deepcopy(value)
+            edited._corrections[name] = (source, copy.deepcopy(kwargs))
+            edited._recalculate({name})
 
     def del_correction(self, name, drop=True):
-        if drop:
-            del self._data[name]
-        del self._corrections[name]
-        self._update_g_result()
+        """Remove a correction from the sum and optionally delete its values.
+
+        Parameters
+        ----------
+        name : str
+            Active correction to remove.
+        drop : bool, optional
+            Delete the column, unit and metadata by default. Set to False
+            to retain the last values for comparison or as a model input.
+
+        Returns
+        -------
+        None
+            Rebuilds ``g_result`` from ``g`` and the remaining signed terms.
+
+        Raises
+        ------
+        KeyError
+            If the name is not registered.
+        ValueError
+            If deleting the column would remove a required input of
+            another correction.
+        """
+        with self._correction_edit() as edited:
+            del edited._corrections[name]
+            if drop:
+                if any(name in edited._inputs(key) for key in edited.corrections):
+                    raise ValueError(f"Another correction depends on {name}")
+
+                del edited.data[name]
+                edited.units.pop(name, None)
+                edited._column_meta.pop(name, None)
+
+            edited._sum_corrections()
+
+    def refresh_corrections(self, *names):
+        """Re-evaluate selected models and rebuild corrected gravity.
+
+        Use this after editing input columns directly or updating an
+        external data source. Calling `set_correction` or `add_quantity_column`
+        already refreshes affected models. A precomputed vector stays
+        attached to its rows and is never replayed by position.
+
+        Parameters
+        ----------
+        *names : str
+            Active correction names. With no names, refresh all corrections.
+            Models that read a refreshed column are also updated.
+
+        Returns
+        -------
+        None
+            The readings change only if the complete update succeeds.
+
+        Raises
+        ------
+        KeyError
+            If a selected name or required input is missing.
+        ValueError
+            If a model returns an incompatible shape or dependencies
+            form a cycle.
+        """
+        for name in names:
+            if name not in self._corrections:
+                raise KeyError(name)
+
+        with self._correction_edit() as edited:
+            edited._recalculate(set(names or self._corrections))
+
+    def _inputs(self, name):
+        """Return the column names read by a correction, excluding stored values."""
+        source, kwargs = self._corrections[name]
+        if isinstance(source, str) and source != name:
+            return {source}
+        if callable(source):
+            return {arg for arg in kwargs.values() if isinstance(arg, str)}
+        return set()
+
+    def _recalculate(self, changed):
+        inputs = {name: self._inputs(name) for name in self._corrections}
+        for name, columns in inputs.items():
+            if name in ("g", "g_result"):
+                raise ValueError(f"Cannot replace {name} with a correction")
+            if "g_result" in columns:
+                raise ValueError("Using g_result as an input creates a cycle")
+
+        dependencies = {
+            name: columns.intersection(self._corrections)
+            for name, columns in inputs.items()
+        }
+        for name in TopologicalSorter(dependencies).static_order():
+            if name in changed or inputs[name] & changed:
+                self._update_correction(name)
+                changed.add(name)
+
+        self._sum_corrections()
+
+    def _argument(self, value):
+        if isinstance(value, str):
+            if value == "time":
+                return self.time
+            if value in self._data.columns:
+                return self.quantity(value)
+        return copy.deepcopy(value)
+
+    def _update_correction(self, name):
+        source, kwargs = self._corrections[name]
+        value = source
+        if callable(source):
+            value = source(**{key: self._argument(arg) for key, arg in kwargs.items()})
+            if isinstance(value, str) or value is None:
+                raise TypeError("A correction model must return numeric values")
+        elif isinstance(value, str):
+            value = (
+                self.quantity(value)
+                if value in self.units
+                else self._data[value].to_numpy()
+            )
+
+        sampled = False
+        if isinstance(value, pd.Series):
+            if isinstance(value.index, pd.DatetimeIndex):
+                if value.index.is_unique:
+                    sampled = True
+                    value = self.interpolate_from_ts(value)
+                elif not value.index.equals(self.index):
+                    raise ValueError(
+                        "Repeated sample epochs must match the observation rows"
+                    )
+            value = value.to_numpy()
+
+        if np.ndim(value) > 0 and np.shape(value) != (len(self._data),):
+            raise ValueError(f"Expected one {name} value per observation")
+        if np.ma.is_masked(value):
+            raise ValueError(f"Masked values in {name}")
+
+        if isinstance(value, u.Quantity):
+            unit = self.units.get("g", u.uGal)
+            self._store_quantity(name, value, unit)
+        else:
+            self._data[name] = value
+            self._column_meta.pop(name, None)
+            self.units.pop(name, None)
+            if "g" in self.units:
+                self.units[name] = self.units["g"]
+
+        # Only a time series has its own coordinates for re-interpolation.
+        # Store positional values once, using the same mechanism as file columns.
+        if not callable(source) and not sampled and np.ndim(source):
+            self._corrections[name] = (name, {})
+
+    def _sum_corrections(self):
+        # Keep the summation order independent of the model evaluation order.
+        total = self._data["g"].copy()
+        for name in self._corrections:
+            total = total + self._data[name]
+        self._data["g_result"] = total
+        if "g" in self.units:
+            self.units["g_result"] = self.units["g"]
 
     def _update_g_result(self):
-        self._data["g_result"] = self._data.g
-        for key in self._corrections:
-            self._update_correction(key)
-            self._data.g_result += self.data[key]
+        self.refresh_corrections()
 
     def interpolate_from_ts(self, ts):
         idx = pd.Series(index=self._data.index, dtype=np.float64)
