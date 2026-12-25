@@ -1,0 +1,265 @@
+"""Geometric and numerical controls for station-centred coastal integration."""
+
+from dataclasses import replace
+from hashlib import sha256
+from io import BytesIO
+from pathlib import Path
+from zipfile import ZIP_DEFLATED, ZipFile
+
+import numpy as np
+import pytest
+import shapefile
+import shapely
+from astropy.time import Time
+from scipy.integrate import quad
+
+from gmeterpy.cli import otl
+from gmeterpy.io import read_blq
+from gmeterpy.models.ocean_loading import (
+    _coastline,
+    _eot20,
+    eot20_harmonics,
+    ocean_loading,
+)
+from gmeterpy.models.ocean_loading._convolution import gravity_weights, station_weights
+from gmeterpy.models.ocean_loading._regional import _water_nodes, regional_water
+
+ATLAS = Path(__file__).parent / "data" / "ocean_tides.zip"
+STATION = dict(point="Island", latitude_deg=0, longitude_deg=0, height_above_sea_m=25)
+
+
+@pytest.fixture
+def shoreline(tmp_path, monkeypatch):
+    # One square island at Greenwich and another split at the date line.
+    stream = BytesIO()
+    with shapefile.Writer(shp=stream, shapeType=shapefile.POLYGON) as writer:
+        for west, east in [(-0.1, 0.1), (179, 180), (-180, -179)]:
+            writer.poly([[(west, -1), (west, 1), (east, 1), (east, -1), (west, -1)]])
+    data = stream.getvalue()
+    monkeypatch.setattr(_coastline, "_DIGEST", sha256(data).hexdigest())
+
+    path = tmp_path / "GSHHS_f_L1.shp"
+    path.write_bytes(data)
+    archive = tmp_path / "gshhg.zip"
+    with ZipFile(archive, "w", compression=ZIP_DEFLATED) as output:
+        output.writestr("GSHHS_shp/f/GSHHS_f_L1.shp", data)
+    return archive
+
+
+@pytest.fixture
+def atlas(monkeypatch):
+    monkeypatch.setattr(_eot20, "_LAT", np.linspace(-90, 90, 5))
+    monkeypatch.setattr(_eot20, "_LON", np.linspace(0, 360, 9))
+    return ATLAS
+
+
+def test_global_weights_are_complementary_to_the_regional_mesh():
+    lat = np.array([-0.125, 0, 0.125])
+    lon = np.linspace(0, 360, 2881)
+    distance = np.deg2rad(lon[1:8]) * 6_371_000
+    taper = np.clip((distance - 40_000) / 40_000, 0, 1)
+    expected = np.sin(np.pi * taper / 2) ** 2
+
+    full, _, _ = station_weights(lat, lon, 0, 0, 300, 0)
+    far, excluded, _ = station_weights(lat, lon, 0, 0, 300, 90_000, regional=True)
+
+    assert excluded is None
+    assert np.isfinite(far).all()
+    assert far[1, 0] == far[1, -1] == 0
+    np.testing.assert_allclose(far[1, 1:8], full[1, 1:8] * expected, rtol=1e-13)
+
+
+def test_half_ocean_area_converges_to_spherical_integral():
+    # Exactly half of every ring is wet. Integrate its tapered surface
+    # area independently instead of sharing midpoint and azimuth weights.
+    land = shapely.box(-2, -2, 0, 2)
+    radius = 6_371_000
+
+    def strip(distance):
+        area = np.sin(distance / radius) / (4 * radius)
+        if distance <= 40_000:
+            return area
+        return area * np.cos(np.pi * (distance - 40_000) / 80_000) ** 2
+
+    expected, _ = quad(strip, 0, 80_000, points=[40_000], epsabs=1e-15)
+    coarse = _water_nodes(land, 0, 0, resolution=1)[-1]
+    _, longitude, angle, area = _water_nodes(land, 0, 0)
+
+    assert area.size == 641 * 360
+    assert np.all(longitude > 0)
+    assert np.all((angle > 0) & (angle * radius < 80_000))
+    assert abs(area.sum() - expected) < abs(coarse.sum() - expected) / 3
+    assert area.sum() == pytest.approx(expected, rel=4e-5)
+
+
+def test_nearby_attraction_at_sensor_height():
+    # A one-centimetre tide covers half of every ring. Subtracting the
+    # sea-level result cancels the common elastic response.
+    land = shapely.box(-2, -2, 0, 2)
+    radius = 6_371_000
+    height = 500
+
+    def attraction(distance, elevation):
+        angle = distance / radius
+        horizontal = radius * np.sin(angle)
+        vertical = elevation + 2 * radius * np.sin(angle / 2) ** 2
+        mass_per_metre = np.pi * horizontal * 0.01 * 1027
+        separation = np.hypot(horizontal, vertical)
+        return 1e8 * 6.67428e-11 * mass_per_metre * vertical / separation**3
+
+    def difference(distance):
+        fraction = np.clip((distance - 40_000) / 40_000, 0, 1)
+        taper = np.cos(np.pi * fraction / 2) ** 2
+        return taper * (attraction(distance, height) - attraction(distance, 0))
+
+    expected, _ = quad(difference, 0, 80_000, points=[height, 40_000])
+    _, _, angle, area = _water_nodes(land, 0, 0)
+    chord = 2 * np.sin(angle / 2)
+    elevated = gravity_weights(chord, area, height)
+    surface = gravity_weights(chord, area, 0)
+
+    assert (elevated - surface).sum() == pytest.approx(expected, rel=5e-5)
+
+
+def test_two_copies_of_greenwich_and_wave_specific_support():
+    land = shapely.box(-0.1, -1, 0.1, 1)
+    latitude = np.array([-2.5, 0, 2.5])
+    water = regional_water(land, latitude, np.array([0, 180, 360]), 0, 0.1, 25)
+    heights = np.array([[6, 0, -8j]])
+
+    both, gap = water.integrate(heights, "M2")
+    one, _ = water.integrate(np.array([[0, 0, -8j]]), "MF")
+    cancelled, _ = water.integrate(np.array([[1.0, 0.0, -1.0]]), "MM")
+
+    assert water.rows == slice(1, 2)
+    assert both == pytest.approx(water.weights.sum() * (3 - 4j))
+    assert one == pytest.approx(water.weights.sum() * -8j)
+    assert cancelled == 0j
+    assert gap > 0
+    np.testing.assert_array_equal(heights, [[6, 0, -8j]])
+    with pytest.raises(ValueError, match="regional ocean heights for MM"):
+        water.integrate(np.array([[0, 1, 0]]), "MM")
+
+
+def test_extracted_and_zipped_shorelines_span_date_line(shoreline, atlas):
+    geometry = shoreline.with_name("GSHHS_f_L1.shp")
+    east = {**STATION, "longitude_deg": 180}
+    west = {**STATION, "longitude_deg": -180}
+
+    a = eot20_harmonics(atlas, coastline=shoreline, **east)
+    b = eot20_harmonics(atlas, coastline=geometry, **west)
+    inland = eot20_harmonics(atlas, **east)
+
+    assert a.coefficients_uGal == b.coefficients_uGal == inland.coefficients_uGal
+    assert a.source_sha256 == b.source_sha256
+    assert a.max_extrapolation_km == b.max_extrapolation_km == 0
+    assert inland.max_extrapolation_km is None
+
+
+def test_coastline_enables_local_water_and_records_provenance(
+    shoreline, atlas, tmp_path, capsys
+):
+    with pytest.raises(ValueError, match="within 90 km"):
+        eot20_harmonics(atlas, **STATION)
+    output = tmp_path / "site.blq"
+    args = [
+        "--model",
+        "eot20",
+        str(atlas),
+        str(output),
+        "--coastline",
+        str(shoreline),
+        "--station",
+        "Island",
+        "--lat",
+        "0",
+        "--lon",
+        "0",
+        "--height",
+        "25",
+    ]
+
+    site = eot20_harmonics(atlas, coastline=shoreline, **STATION)
+    prediction = ocean_loading(Time("2020-06-01T12:00:00", scale="utc"), site)
+    otl.main(args)
+    table = read_blq(output)
+    restored = table.gravity_harmonics("Island")
+
+    assert 79 < site.max_extrapolation_km < 80
+    assert f"{site.max_extrapolation_km:.3f} km" in capsys.readouterr().err
+    assert prediction.info.meta["max_extrapolation_km"] == site.max_extrapolation_km
+    assert dict(site.source_sha256)["GSHHS_f_L1.shp"] == _coastline._DIGEST
+    assert f"SHA256 GSHHS_f_L1.shp {_coastline._DIGEST}" in table.comments
+    assert (
+        f"Maximum regional extrapolation {site.max_extrapolation_km:.6f} km"
+        in table.comments
+    )
+    assert "GSHHG 2.3.7" in site.method and site.method in table.comments
+    assert abs(site.coefficients_uGal[0]) > 0
+    by_wave = dict(zip(restored.constituents, restored.coefficients_uGal, strict=True))
+    np.testing.assert_allclose(
+        [by_wave[w] for w in site.constituents], site.coefficients_uGal, atol=1e-14
+    )
+    with pytest.raises(ValueError, match="extrapolation distance"):
+        replace(site, max_extrapolation_km=np.nan)
+
+
+def test_mapped_water_without_donors_leaves_no_blq(shoreline, atlas, tmp_path, capsys):
+    # The shore at 179° E has no nearby wet node in the synthetic atlas.
+    output = tmp_path / "missing.blq"
+    args = [
+        "--model",
+        "eot20",
+        str(atlas),
+        str(output),
+        "--coastline",
+        str(shoreline),
+        "--station",
+        "Island",
+        "--lat",
+        "0",
+        "--lon",
+        "179.1",
+        "--height",
+        "25",
+    ]
+
+    with pytest.raises(SystemExit) as exc:
+        otl.main(args)
+
+    assert exc.value.code == 2
+    assert "regional ocean heights for Q1" in capsys.readouterr().err
+    assert not output.exists()
+
+
+@pytest.mark.parametrize("longitude", [0.1, 0.3, 100])
+def test_reject_shoreline_boundary_and_open_water(shoreline, longitude):
+    with pytest.raises(ValueError, match="inside GSHHG land"):
+        _coastline.gshhg_land(shoreline, 0, longitude)
+
+
+@pytest.mark.parametrize(("latitude", "error"), [(-61, "Antarctica"), (67, "66°")])
+def test_coastline_cannot_enable_polar_stations(latitude, error):
+    with pytest.raises(ValueError, match=error):
+        eot20_harmonics(
+            ATLAS, coastline="absent.zip", **{**STATION, "latitude_deg": latitude}
+        )
+
+
+def test_require_full_resolution_geometry(tmp_path):
+    archive = tmp_path / "gshhg.zip"
+    with ZipFile(archive, "w") as output:
+        output.writestr("GSHHS_shp/c/GSHHS_c_L1.shp", b"coarse")
+
+    with pytest.raises(ValueError, match="exactly one"):
+        _coastline.gshhg_land(archive, 0, 0)
+
+    with ZipFile(archive, "a") as output:
+        output.writestr("GSHHS_shp/f/GSHHS_f_L1.shp", b"wrong release")
+
+    with pytest.raises(ValueError, match=r"GSHHG 2\.3\.7"):
+        _coastline.gshhg_land(archive, 0, 0)
+
+    archive.write_bytes(b"invalid zip")
+    with pytest.raises(ValueError, match="Invalid GSHHG archive"):
+        _coastline.gshhg_land(archive, 0, 0)

@@ -114,7 +114,7 @@ def _fields(grid, wave):
     return fields
 
 
-def _integrate(grid, wave, weights, excluded):
+def _integrate(grid, wave, weights, excluded, regional=None):
     """Accumulate the complex response in latitude strips to bound memory."""
     real, imag, amplitude, phase = _fields(grid, wave)
     total = 0j
@@ -137,7 +137,7 @@ def _integrate(grid, wave, weights, excluded):
 
         # A zero quadrature or a zero phase can occur in a valid wet cell.
         # Each constituent has its own support. Check every wave.
-        if np.any(height[excluded[rows]]):
+        if excluded is not None and np.any(height[excluded[rows]]):
             raise ValueError(
                 f"EOT20 {wave} water within 90 km requires coastal refinement"
             )
@@ -146,10 +146,16 @@ def _integrate(grid, wave, weights, excluded):
 
     if not has_water:
         raise ValueError(f"Empty EOT20 {wave} ocean grid")
-    return complex(total)
+    if regional is None:
+        return complex(total), None
+
+    rows = regional.rows
+    heights = real[rows, :] - 1j * imag[rows, :]
+    local, distance = regional.integrate(heights, wave)
+    return complex(total + local), distance
 
 
-def _read_wave(path, wave, weights, excluded):
+def _read_wave(path, wave, weights, excluded, regional):
     """Hash exactly the NetCDF bytes used to compute this constituent."""
     import pyfive
 
@@ -160,7 +166,7 @@ def _read_wave(path, wave, weights, excluded):
 
     try:
         with BytesIO(raw) as buffer, pyfive.File(buffer) as grid:
-            value = _integrate(grid, wave, weights, excluded)
+            value, distance = _integrate(grid, wave, weights, excluded, regional)
     except KeyError as exc:
         raise ValueError(f"Missing EOT20 field in {path.name}: {exc}") from exc
     # The HDF5 decoder also uses assertions for unsupported record headers.
@@ -174,12 +180,23 @@ def _read_wave(path, wave, weights, excluded):
     ) as exc:
         raise ValueError(f"Cannot decode EOT20 grid {path.name}: {exc}") from exc
 
-    return value, (path.name, sha256(raw).hexdigest())
+    return value, distance, (path.name, sha256(raw).hexdigest())
 
 
-def _station_coefficients(source, latitude_deg, longitude_deg, height_m):
+def _station_coefficients(source, latitude_deg, longitude_deg, height_m, coastline):
     """Prepare the ten native gravity waves with their grid and response hashes."""
     from ._convolution import station_weights
+
+    regional = None
+    shoreline = None
+    if coastline is not None:
+        from ._coastline import gshhg_land
+        from ._regional import regional_water
+
+        land, shoreline = gshhg_land(coastline, latitude_deg, longitude_deg)
+        regional = regional_water(
+            land, _LAT, _LON, latitude_deg, longitude_deg, height_m
+        )
 
     with _grids(source) as folder:
         paths = {wave: folder / f"{wave}_ocean_eot20.nc" for wave in WAVES}
@@ -188,15 +205,29 @@ def _station_coefficients(source, latitude_deg, longitude_deg, height_m):
                 raise FileNotFoundError(f"Missing EOT20 ocean tide grid: {path}")
 
         weights, excluded, sources = station_weights(
-            _LAT, _LON, latitude_deg, longitude_deg, height_m, _EXCLUSION_M
+            _LAT,
+            _LON,
+            latitude_deg,
+            longitude_deg,
+            height_m,
+            _EXCLUSION_M,
+            regional=regional is not None,
         )
+        if shoreline is not None:
+            sources += (shoreline,)
+
         values = []
+        distances = []
         for wave, path in paths.items():
-            value, digest = _read_wave(path, wave, weights, excluded)
+            value, distance, digest = _read_wave(
+                path, wave, weights, excluded, regional
+            )
             values.append(value)
+            if distance is not None:
+                distances.append(distance)
             sources += (digest,)
 
-    return tuple(values), sources
+    return tuple(values), sources, max(distances, default=None)
 
 
 def eot20_harmonics(
@@ -207,8 +238,9 @@ def eot20_harmonics(
     longitude_deg,
     height_above_sea_m,
     recorded_elevation_m=None,
+    coastline=None,
 ):
-    """Calculate ten ocean loading gravity harmonics for an inland station.
+    """Calculate ten ocean loading gravity harmonics from EOT20 ocean heights.
 
     Supply the EOT20 ocean height grids once per sensor location. The
     resulting station can be reused at different epochs with `ocean_loading`
@@ -235,6 +267,12 @@ def eot20_harmonics(
         Elevation in the instrument record, in metres. By default the
         GABL provider expects the sensor height. This check is independent
         of the attraction calculation and is not stored in BLQ.
+    coastline : str or path-like, optional
+        Enable regional integration with the local GSHHG 2.3.7 shapefile
+        ZIP [3]_ or the extracted ``GSHHS_f_L1.shp``. The uncompressed
+        full-resolution level 1 geometry is checked by SHA-256. The site
+        must be on land between 60° S and 66° N. The default (None) keeps
+        the inland calculation and its 90 km exclusion.
 
     Returns
     -------
@@ -242,23 +280,37 @@ def eot20_harmonics(
         Downward gravity effects in µGal for Q1, O1, P1, K1, N2, M2, S2,
         K2, Mm and Mf. Each coefficient is A exp(−i g) for amplitude A
         and Greenwich lag g. The result includes SHA-256 digests of the
-        ten grids and the two load Love number tables.
+        ten grids and the two load Love number tables. Regional results
+        also include the shoreline digest and ``max_extrapolation_km``,
+        the greatest sample-to-atlas distance across the ten waves.
 
     Raises
     ------
     ValueError
-        If the station or grids are invalid, the latitude is outside the
-        supported range or a nonzero ocean node lies within 90 km.
+        If the station, grids or shoreline are invalid, the site is outside
+        the supported area, regional water lacks height data, or a nonzero
+        ocean node lies within 90 km and no coastline was supplied.
     OSError
-        If the grids or response tables cannot be read or temporary
+        If the grids, shoreline or response tables cannot be read or temporary
         storage is unavailable.
 
     Notes
     -----
-    Use only at independently known inland sites. The 90 km screen
-    reserves 80 km for unresolved local attraction and 10 km for the
-    half-diagonal of a grid cell. It tests grid support, not shoreline
+    Use the default only at independently known inland sites. The 90 km
+    screen reserves 80 km for unresolved local attraction and 10 km for
+    the half-diagonal of a grid cell. It tests grid support, not shoreline
     distance. The latitude limit follows the EOT20 altimetry domain [2]_.
+
+    With a coastline, 641 concentric rings with 720 sectors per ring
+    replace the global grid inside 40 km. A cosine taper gives the global
+    grid full weight at 80 km. For each constituent, wet sector midpoints
+    take the nearest nonzero complex height in a local latitude/longitude
+    plane scaled by the cosine of station latitude. The search extends
+    2.5° in each scaled direction. Inspect the reported distance, especially
+    near islands or narrow channels where the nearest node may lie across
+    land. The regional mask excludes inland water and omits Antarctica.
+    Harbours and very close shorelines can require surveyed geometry and
+    local water levels that this regional calculation does not resolve.
 
     The convolution retains native water heights and their mean. It uses
     spherical cell areas on a 6,371 km sphere with half weights at both
@@ -273,6 +325,7 @@ def eot20_harmonics(
     ----------
     .. [1] EOT20 data, https://doi.org/10.17882/79489
     .. [2] Hart-Davis et al. (2021), https://doi.org/10.5194/essd-13-3869-2021
+    .. [3] Wessel and Smith, GSHHG, https://www.soest.hawaii.edu/pwessel/gshhg/
 
     Examples
     --------
@@ -286,6 +339,15 @@ def eot20_harmonics(
     ...     height_above_sea_m=250,
     ... )
     >>> write_blq("A.blq", BLQTable.from_gravity(site))  # doctest: +SKIP
+
+    Prepare regional harmonics and check how far the atlas was extrapolated.
+
+    >>> coast = eot20_harmonics(  # doctest: +SKIP
+    ...     "EOT20.zip", point="ME", latitude_deg=60.2172, longitude_deg=24.3958,
+    ...     height_above_sea_m=55.6, coastline="gshhg.zip",
+    ... )
+    >>> round(coast.max_extrapolation_km, 2)  # doctest: +SKIP
+    22.52
     """
     if (
         not isinstance(point, str)
@@ -306,9 +368,17 @@ def eot20_harmonics(
     if height_above_sea_m < 0:
         raise ValueError("Expected a nonnegative sensor height above sea level")
 
-    values, sources = _station_coefficients(
-        source, float(latitude_deg), float(longitude_deg), float(height_above_sea_m)
+    values, sources, distance = _station_coefficients(
+        source,
+        float(latitude_deg),
+        float(longitude_deg),
+        float(height_above_sea_m),
+        coastline,
     )
+    method = "Spherical convolution with Wang PREM and finite-height attraction"
+    if coastline is not None:
+        method += ", GSHHG 2.3.7 full-resolution L1 (40-80 km taper)"
+
     return OceanLoadingHarmonics(
         point=point,
         latitude_deg=latitude_deg,
@@ -316,9 +386,10 @@ def eot20_harmonics(
         height_above_sea_m=height_above_sea_m,
         recorded_elevation_m=recorded_elevation_m,
         model="EOT20 v1.0.0",
-        method="Spherical convolution with Wang PREM and finite-height attraction",
+        method=method,
         mass_policy="native",
         constituents=WAVES,
         coefficients_uGal=values,
         source_sha256=sources,
+        max_extrapolation_km=distance,
     )

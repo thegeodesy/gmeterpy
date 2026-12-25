@@ -141,4 +141,6 @@ def ocean_loading(time, harmonics, *, earth_orientation="final"):
         "earth_orientation": table.metadata,
         "inputs_sha256": table.inputs_sha256,
     }
+    if harmonics.max_extrapolation_km is not None:
+        correction.info.meta["max_extrapolation_km"] = harmonics.max_extrapolation_km
     return correction

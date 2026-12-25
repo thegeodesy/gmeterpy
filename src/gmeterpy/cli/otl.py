@@ -1,6 +1,7 @@
 """Calculate ocean tide loading harmonics for a gravity station."""
 
 import argparse
+import sys
 from collections.abc import Callable
 from dataclasses import dataclass, replace
 from pathlib import Path
@@ -14,6 +15,7 @@ class _Model:
     harmonics: Callable[..., OceanLoadingHarmonics]
     description: str
     comments: tuple[str, ...] = ()
+    supports_coastline: bool = False
 
 
 _MODELS = {
@@ -21,13 +23,15 @@ _MODELS = {
         harmonics=eot20_harmonics,
         description=(
             "Supply EOT20.zip, ocean_tides.zip or the ocean_tides directory. "
-            "Use only at known inland sites within ±66° latitude. A nonzero "
-            "ocean grid node within 90 km requires coastal refinement."
+            "The default is for known inland sites within ±66° latitude. "
+            "For regional integration from 60° S to 66° N supply --coastline. "
+            "Check local geometry at harbours and islands."
         ),
         comments=(
             "Ocean heights from https://doi.org/10.17882/79489",
             "Water density 1027 kg/m^3",
         ),
+        supports_coastline=True,
     ),
 }
 
@@ -46,6 +50,9 @@ def main(argv=None):
         command line. Specify ``--model`` (currently ``eot20``), a local atlas
         path, a new output path, the station name, WGS84 coordinates in
         degrees and sensor height in metres above the water reference.
+        For EOT20, supply ``--coastline`` with the GSHHG 2.3.7 shapefile
+        archive or its full-resolution level 1 geometry to refine nearby
+        water loads. Without it the inland exclusion remains in force.
 
     Returns
     -------
@@ -53,7 +60,9 @@ def main(argv=None):
         The new gravity BLQ file contains upward effects in nm/s² and
         Greenwich lags in degrees. Missing constituents have a phase
         marker of 720°. Header comments identify the integration method,
-        water mass policy and source digests.
+        water mass policy and source digests. Regional calculations also
+        report the largest distance to a source node in kilometres in the
+        header and on standard error.
 
     Raises
     ------
@@ -68,6 +77,10 @@ def main(argv=None):
 
         otl --model eot20 EOT20.zip A.blq --station A --lat 48 --lon 15 --height 250
         gabl DATA --tide-model pygtide --ellipsoidal-height 295 --ocean-blq A.blq
+
+    For a regional calculation with a local shoreline archive::
+
+        otl --model eot20 EOT20.zip ME.blq --station ME --lat 60.2172 --lon 24.3958 --height 55.6 --coastline gshhg.zip
     """
     parser = argparse.ArgumentParser(
         description="Calculate ocean tide loading and write gravity BLQ for gabl --ocean-blq.",
@@ -85,6 +98,12 @@ def main(argv=None):
     )
     parser.add_argument("source", type=Path, help="local model archive or directory")
     parser.add_argument("output", type=Path, help="new gravity BLQ file")
+    parser.add_argument(
+        "--coastline",
+        type=Path,
+        metavar="FILE",
+        help="GSHHG 2.3.7 shapefile ZIP or GSHHS_f_L1.shp for regional integration",
+    )
     parser.add_argument("--station", required=True, help="station name")
     parser.add_argument(
         "--lat", required=True, type=float, help="latitude in degrees north"
@@ -101,6 +120,11 @@ def main(argv=None):
     )
     args = parser.parse_args(argv)
     model = _MODELS[args.model]
+    options = {}
+    if args.coastline is not None:
+        if not model.supports_coastline:
+            parser.error(f"--coastline is unavailable for {args.model}")
+        options["coastline"] = args.coastline
 
     if args.output.exists():
         parser.error(f"Output already exists: {args.output}")
@@ -114,6 +138,7 @@ def main(argv=None):
             latitude_deg=args.lat,
             longitude_deg=args.lon,
             height_above_sea_m=args.height,
+            **options,
         )
 
         comments = (
@@ -121,8 +146,20 @@ def main(argv=None):
             site.method,
             f"Water mass policy: {site.mass_policy}",
             "Sensor height above sea in m",
-            *(f"SHA256 {name} {digest}" for name, digest in site.source_sha256),
+        )
+        if site.max_extrapolation_km is not None:
+            comments += (
+                f"Maximum regional extrapolation {site.max_extrapolation_km:.6f} km",
+            )
+        comments += tuple(
+            f"SHA256 {name} {digest}" for name, digest in site.source_sha256
         )
         write_blq(args.output, replace(BLQTable.from_gravity(site), comments=comments))
     except (OSError, ValueError) as exc:
         parser.error(str(exc))
+
+    if site.max_extrapolation_km is not None:
+        print(
+            f"Maximum regional extrapolation at {site.point}: {site.max_extrapolation_km:.3f} km",
+            file=sys.stderr,
+        )

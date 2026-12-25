@@ -50,6 +50,11 @@ class OceanLoadingHarmonics:
     source_sha256 : tuple of (str, str), optional
         Source names and SHA-256 digests recorded during preparation or
         import. For gravity BLQ, the digest covers the whole input file.
+    max_extrapolation_km : float, optional
+        Largest distance in kilometres from a regional water sample to
+        the atlas node used for its height, across all constituents.
+        Zero indicates an entirely dry regional mesh. The default is
+        None when no regional distances are available.
 
     Raises
     ------
@@ -80,6 +85,7 @@ class OceanLoadingHarmonics:
     coefficients_uGal: tuple[complex, ...]
     recorded_elevation_m: float | None = None
     source_sha256: tuple[tuple[str, str], ...] = ()
+    max_extrapolation_km: float | None = None
 
     def __post_init__(self):
         for label in (self.point, self.model, self.method, self.mass_policy):
@@ -92,6 +98,9 @@ class OceanLoadingHarmonics:
             self.height_above_sea_m,
             self.recorded_elevation_m,
         )
+        distance = self.max_extrapolation_km
+        if distance is not None and (not _finite(distance, Real) or distance < 0):
+            raise ValueError("Expected a finite nonnegative extrapolation distance")
 
         names = self.constituents
         if (
