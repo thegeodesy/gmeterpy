@@ -33,8 +33,16 @@ gMeterPy
 Overview
 --------
 
-*gMeterPy* is an open-source Python library for processing raw gravimeter
-measurements in geodesy and geophysics. The API may change before version 1.0.
+*gMeterPy* is a free and open-source Python library for processing measurement
+data from gravimeters used in gravity field surveys across geodesy, geophysics
+and other Earth and planetary sciences.
+
+Its goal is to process **raw** measurements from the ground up, with as much
+detail as possible, and to support all types of gravimeters,
+corrections, common file formats and processing procedures.
+
+The project is under **active development**.
+APIs may change between minor versions.
 
 Installation
 ------------
