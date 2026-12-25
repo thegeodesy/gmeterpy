@@ -99,6 +99,26 @@ newer final data, update ``astropy-iers-data``. The first calculation starts
 a reusable worker and creates temporary files without changing the installed
 PyGTide package.
 
+Polar motion
+------------
+
+Use the same final IERS B series to obtain pole coordinates. Apply the
+polar motion correction separately if the observations still contain it.
+The latitude in this formula is **geocentric**. For the station above,
+45° geodetic latitude at 100 m corresponds to about 44.80758° geocentric.
+
+.. code:: python
+
+   from gmeterpy.models.polar_motion import get_polar_motion, polar_motion_correction
+
+   xp, yp = get_polar_motion(epochs)
+   pole = polar_motion_correction(xp, yp, lat=44.80758 * u.deg, lon=12 * u.deg)
+   print(pole.round(3))  # [-0.38  -0.386] uGal
+
+The model reads final coordinates offline. The existing
+``gmeterpy.corrections.get_polar_motion`` entry point used by the GABL
+command retains Astropy's automatic lookup and warns about non-final data.
+
 Documentation
 -------------
 
