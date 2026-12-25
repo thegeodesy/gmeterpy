@@ -1,5 +1,5 @@
-"""Readers and writers for prepared gravity models."""
+"""Readers and writers for ocean loading tables."""
 
-from .ocean_loading import read_ocean_loading, write_ocean_loading
+from .blq import BLQStation, BLQTable, read_blq, write_blq
 
-__all__ = ["read_ocean_loading", "write_ocean_loading"]
+__all__ = ["BLQStation", "BLQTable", "read_blq", "write_blq"]
