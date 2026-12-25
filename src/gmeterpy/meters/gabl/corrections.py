@@ -160,7 +160,7 @@ def ocean_loading(
     harmonics,
     *,
     earth_orientation="final",
-    admittance="off",
+    admittance="auto",
 ):
     """Predict the ocean loading correction for one GABL occupation.
 
@@ -190,12 +190,15 @@ def ocean_loading(
     earth_orientation : {'final', 'rapid', 'predicted'}, optional
         Use final IERS B by default. Allow observed IERS A UT1 estimates
         with 'rapid' and additionally forecasts with 'predicted'.
-    admittance : {'off', 'short', 'full'}, optional
-        Predict only supplied waves by default. With 'short', interpolate
-        Q1, O1, P1, K1, N2, M2, S2 and K2 to 263 lines and retain any
-        supplied long periods with FES modulation. With 'full', also
-        expand at least one of Mm, Mf or Ssa to 79 long-period lines.
-        This can infer seasonal and nodal signals. See
+    admittance : {'auto', 'off', 'short', 'full'}, optional
+        GABL defaults to 'auto'. If any of Q1, O1, P1, K1, N2, M2, S2
+        and K2 are missing, use 'off' to predict just the supplied waves.
+        With all eight use 'short' to interpolate to 263 lines. If at
+        least one of Mm, Mf or Ssa is also present, use 'full' to add
+        79 long-period lines. A supplied zero amplitude counts as present.
+        Explicit 'short' retains supplied long periods with FES modulation.
+        Explicit 'short' and 'full' require their respective input waves.
+        Full expansion can infer seasonal and nodal signals. See
         `gmeterpy.models.ocean_loading.ocean_loading` for the interpolation
         and phase conventions. Both modes use the same UTC drop times,
         UT1 for rotation and TT for the ephemeris.
@@ -204,7 +207,8 @@ def ocean_loading(
     -------
     astropy.units.Quantity
         Additive gravity correction in µGal, one per drop in input order.
-        Station and prediction provenance are available in ``info.meta``.
+        Station and prediction provenance are available in ``info.meta``,
+        including ``requested_admittance`` and the resolved ``admittance``.
 
     Raises
     ------
@@ -241,6 +245,8 @@ def ocean_loading(
     ... )
     >>> project.quantity("c_ocean").info.meta["point"]
     'A'
+    >>> project.quantity("c_ocean").info.meta["admittance"]
+    'off'
     """
     if not isinstance(harmonics, loading.OceanLoadingHarmonics):
         raise TypeError("Expected OceanLoadingHarmonics for one station")

@@ -2,11 +2,30 @@
 
 """Read gravity effects tabulated by PROLET."""
 
+from hashlib import sha256
+from io import BytesIO, TextIOWrapper
 from math import isfinite
+from pathlib import Path
 
 import pandas as pd
 
 _COLUMNS = {"both": (2, "body_ocean"), "solid": (3, "body"), "ocean": (4, "ocean")}
+
+
+def _sample_digest(samples):
+    """Detect edits to epochs or values that pandas preserves attrs across."""
+    rows = pd.util.hash_pandas_object(samples, index=True)
+    return sha256(rows.to_numpy().tobytes()).hexdigest()
+
+
+def _prolet_source(samples):
+    """Return file provenance only while the original samples are intact."""
+    record = samples.attrs.get("prolet")
+    if not isinstance(record, dict) or not {"component", "sha256"} <= record.keys():
+        return None
+    if record.get("samples_sha256") != _sample_digest(samples):
+        return None
+    return record
 
 
 def prolet(fname, which="both"):
@@ -30,6 +49,10 @@ def prolet(fname, which="both"):
         One signed correction in µGal per sample, indexed by the file's
         timestamps without any clock conversion. For GABL processing the
         file must use UTC. Add these values once to observed gravity.
+        The ``prolet`` entry in ``Series.attrs`` identifies the selected
+        component and the SHA-256 digest of the original file bytes.
+        GABL checks the sample times and values before attributing the
+        correction to this file. Edited series are reported as supplied.
 
     Raises
     ------
@@ -60,7 +83,9 @@ def prolet(fname, which="both"):
 
     epochs = []
     corrections = []
-    with open(fname) as stream:
+    # Decode and identify the same snapshot, including the original line endings.
+    raw = Path(fname).read_bytes()
+    with TextIOWrapper(BytesIO(raw)) as stream:
         for number, line in enumerate(stream, start=1):
             fields = line.split()
             if len(fields) < 2 or len(fields[0]) != 8 or not fields[0].isdigit():
@@ -91,4 +116,10 @@ def prolet(fname, which="both"):
     if not index.is_unique:
         raise ValueError("Repeated PROLET sample times")
 
-    return pd.Series(corrections, index=index.rename("time"), name=name)
+    samples = pd.Series(corrections, index=index.rename("time"), name=name)
+    samples.attrs["prolet"] = {
+        "component": name,
+        "sha256": sha256(raw).hexdigest(),
+        "samples_sha256": _sample_digest(samples),
+    }
+    return samples

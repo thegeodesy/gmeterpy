@@ -147,6 +147,10 @@ class OceanLoadingHarmonics:
     source_sha256 : tuple of (str, str), optional
         Source names and SHA-256 digests recorded during preparation or
         import. For gravity BLQ, the digest covers the whole input file.
+    declared_sha256 : tuple of (str, str), optional
+        Preparation inputs identified by SHA-256 comments in a BLQ file.
+        These are declarations by the file producer. The original grids
+        and other preparation inputs are not reopened during import.
     max_extrapolation_km : float, optional
         Largest distance in kilometres from a regional or local water
         sample to its atlas node across all constituents. Zero when
@@ -189,6 +193,7 @@ class OceanLoadingHarmonics:
     coefficients_uGal: tuple[complex, ...]
     recorded_elevation_m: float | None = None
     source_sha256: tuple[tuple[str, str], ...] = ()
+    declared_sha256: tuple[tuple[str, str], ...] = ()
     max_extrapolation_km: float | None = None
     attribution: tuple[str, ...] = ()
     diagnostics: tuple[OceanLoadingDiagnostic, ...] = ()
@@ -224,16 +229,17 @@ class OceanLoadingHarmonics:
         ):
             raise ValueError("Expected one finite gravity coefficient per constituent")
 
-        if not isinstance(self.source_sha256, tuple) or any(
-            not isinstance(pair, tuple) or len(pair) != 2 for pair in self.source_sha256
-        ):
-            raise ValueError("Expected pairs of source names and SHA-256 digests")
-        for source, digest in self.source_sha256:
-            if not isinstance(source, str) or not source.strip():
-                raise ValueError("Expected a source name")
-            _check_digest(digest)
-        if len(dict(self.source_sha256)) != len(self.source_sha256):
-            raise ValueError("Duplicate source name")
+        for sources in (self.source_sha256, self.declared_sha256):
+            if not isinstance(sources, tuple) or any(
+                not isinstance(pair, tuple) or len(pair) != 2 for pair in sources
+            ):
+                raise ValueError("Expected pairs of source names and SHA-256 digests")
+            for source, digest in sources:
+                if not isinstance(source, str) or not source.strip():
+                    raise ValueError("Expected a source name")
+                _check_digest(digest)
+            if len(dict(sources)) != len(sources):
+                raise ValueError("Duplicate source name")
 
         if not isinstance(self.attribution, tuple) or any(
             not isinstance(line, str) or not line.strip() or line.splitlines() != [line]

@@ -90,6 +90,28 @@ def test_gravity_direction_lags_order_and_provenance(tmp_path):
     assert result.info.meta["constituents"][-1] == "SSA"
 
 
+@pytest.mark.parametrize("region", ["regional", "regional and local"])
+def test_gravity_preparation_metadata_is_scoped_to_selected_station(tmp_path, region):
+    digest = "a" * 64
+    notes = (
+        f"$$ SHA256 iers_b {digest}\n"
+        f"$$ SHA256 /private/location/file {digest}\n"
+        f"$$ Maximum {region} extrapolation 0.000000 km\n"
+    )
+    table = read_text(tmp_path, COMBINED.replace("$$ A, GRAV", notes + "$$ A, GRAV"))
+
+    site = table.gravity_harmonics("A")
+    assert site.max_extrapolation_km == 0
+    assert dict(site.declared_sha256) == {"iers_b": digest}
+    assert dict(site.source_sha256) == {"blq": table.source_sha256}
+    other = table.gravity_harmonics("B")
+    assert other.max_extrapolation_km is None and not other.declared_sha256
+
+    conflict = replace(table, comments=(f"SHA256 iers_b {'b' * 64}",))
+    with pytest.raises(ValueError, match="Conflicting BLQ input digests"):
+        conflict.gravity_harmonics("A")
+
+
 @pytest.mark.parametrize(
     ("unit", "expected"),
     [
@@ -462,11 +484,18 @@ def test_no_download_or_unknown_height_when_using_gabl(tmp_path, monkeypatch):
     )
     times = Time(["2020-01-01", "2016-12-31T23:59:60"])
 
-    correction = gabl_ocean(times, -64 * u.deg, -50 * u.deg, 8.3 * u.m, solution)
+    # Zero amplitudes with defined phases are supplied waves. This
+    # gravity+tilt table supports the full expansion, including Ssa.
+    args = (times, -64 * u.deg, -50 * u.deg, 8.3 * u.m, solution)
+    correction = gabl_ocean(*args)
+    supplied = gabl_ocean(*args, admittance="off")
 
     np.testing.assert_array_equal(
-        correction.value, ocean_loading(times, solution).value
+        correction, ocean_loading(times, solution, admittance="full")
     )
+    np.testing.assert_array_equal(supplied, ocean_loading(times, solution))
+    assert correction.info.meta["admittance"] == "full"
+    assert not correction.info.meta["ssa_inferred"]
     assert correction.info.meta["point"] == "A"
     with pytest.raises(ValueError, match="elevation"):
         gabl_ocean(times, -64 * u.deg, -50 * u.deg, 8 * u.m, solution)

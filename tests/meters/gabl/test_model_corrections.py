@@ -1,5 +1,7 @@
 """GABL corrections at the UTC epochs of individual drops."""
 
+from dataclasses import replace
+
 import numpy as np
 import pandas as pd
 import pytest
@@ -89,7 +91,7 @@ def test_tide_matches_model_at_utc_epochs_and_keeps_other_terms(project):
 
 def test_station_loading_replaces_only_the_ocean_term_and_follows_drops(project):
     before = project.data.copy()
-    expected = ocean_loading(project.time, OCEAN["harmonics"])
+    expected = ocean_loading(project.time, OCEAN["harmonics"], admittance="auto")
 
     project.set_correction("c_ocean", corrections.ocean_loading, **OCEAN)
 
@@ -105,6 +107,44 @@ def test_station_loading_replaces_only_the_ocean_term_and_follows_drops(project)
     project.data = project.data.iloc[[1, 2, 0]].copy()
     project.refresh_corrections("c_ocean")
     np.testing.assert_array_equal(project.data.c_ocean, expected.value[[1, 2, 0]])
+
+
+@pytest.mark.parametrize(
+    ("waves", "mode", "inferred"),
+    [
+        ("M2 S2 N2 K2 K1 O1 P1 MM MF SSA", "off", False),
+        ("M2 S2 N2 K2 K1 O1 P1 Q1", "short", False),
+        ("M2 S2 N2 K2 K1 O1 P1 Q1 MM", "full", True),
+        ("M2 S2 N2 K2 K1 O1 P1 Q1 MF", "full", True),
+        ("M2 S2 N2 K2 K1 O1 P1 Q1 SSA", "full", False),
+    ],
+)
+def test_gabl_default_follows_available_waves(project, waves, mode, inferred):
+    # The final wave is supplied with zero amplitude. It constrains the
+    # interpolation just like any nonzero coefficient.
+    names = tuple(waves.split())
+    site = replace(
+        OCEAN["harmonics"],
+        constituents=names,
+        coefficients_uGal=(0.1j,) * (len(names) - 1) + (0j,),
+    )
+    inputs = {**OCEAN, "harmonics": site}
+    expected = ocean_loading(project.time, site, admittance=mode)
+
+    project.set_correction("c_ocean", corrections.ocean_loading, **inputs)
+
+    result = project.quantity("c_ocean")
+    assert result.info.meta["requested_admittance"] == "auto"
+    assert result.info.meta["admittance"] == mode
+    assert result.info.meta["ssa_inferred"] == inferred
+    np.testing.assert_array_equal(result, expected)
+
+    project.set_correction(
+        "c_ocean", corrections.ocean_loading, **inputs, admittance="off"
+    )
+    np.testing.assert_array_equal(
+        project.quantity("c_ocean"), ocean_loading(project.time, site)
+    )
 
 
 @pytest.mark.parametrize(

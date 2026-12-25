@@ -12,6 +12,7 @@ from gmeterpy.core.readings import Readings
 from gmeterpy.corrections import atmospheric_pressure_correction
 from gmeterpy.meters.freefall.fsol import finite_speed_of_light_correction
 from gmeterpy.meters.gabl import corrections, processing
+from gmeterpy.meters.gabl._provenance import write_ocean_report
 from gmeterpy.meters.gabl.parser import load_from_path
 from gmeterpy.models.ocean_loading import ocean_loading
 from gmeterpy.models.polar_motion import polar_motion_correction
@@ -100,7 +101,35 @@ class GABLProject(Readings):
 
     @classmethod
     def load(cls, path, **kwargs):
-        return GABLProject(load_from_path(path, **kwargs))
+        """Read binary drops and session metadata for a GABL occupation.
+
+        Parameters
+        ----------
+        path : str or path-like
+            Directory containing the observation sessions. Each session
+            has a ``seance.ini`` file and numbered series of binary drops.
+        **kwargs
+            Options for `load_from_path`. The ``timezone`` offset is instrument
+            time minus UTC in hours (default zero). It is subtracted from
+            each timestamp and retained for the report. The optional
+            ``add_to_meta`` mapping overrides session metadata for all drops.
+
+        Returns
+        -------
+        GABLProject
+            Unfitted drops in UTC order. Call `proc_drops` before selecting
+            corrections. A directory without sessions gives an empty project.
+
+        Raises
+        ------
+        OSError
+            If an observation file cannot be read.
+        ValueError
+            If a session parameter or drop number is invalid.
+        """
+        drops = load_from_path(path, **kwargs)
+        offset = float(kwargs.get("timezone", 0))
+        return cls(drops, meta={"instrument_minus_utc_hours": offset})
 
     def get_drops(self, azimuth=None, seance=None, series=None, accepted=True):
         data = self._drops.copy()
@@ -402,20 +431,35 @@ class GABLProject(Readings):
         self._data = data.set_index("time")
 
     def report(self):
-        """Write the current drop and occupation results to text files.
+        """Write the drop and occupation tables and ocean loading provenance.
 
         Returns
         -------
         None
             Overwrites ``drops.txt``, ``set.txt``, ``azimuths.txt`` and
             ``final.txt`` in the working directory. Session summaries, if
-            available, are written to ``seances.txt``.
+            available, are written to ``seances.txt``. Each run replaces
+            ``ocean_loading.json`` with the source of the current ``c_ocean``
+            correction, UTC observation span and SHA-256 digests of the
+            tables written by this call.
 
         Raises
         ------
         RuntimeError
             If the current drop table has no processed occupation. Compute
             means and process the set again after editing corrections.
+        OSError
+            If the output files cannot be written or read for hashing.
+
+        Notes
+        -----
+        A modelled solution includes the station geometry, downward
+        gravity coefficients in µGal, prediction settings and actual
+        Earth orientation data. A PROLET series retains the file digest
+        and selected component. Other active values are marked supplied.
+        Removing the correction marks it omitted even if its old column
+        was kept. The report reads the active sources without evaluating
+        the models again.
         """
         if self._set is None or self._set._final is None:
             raise RuntimeError("Calculate means and process the occupation first.")
@@ -530,6 +574,8 @@ class GABLProject(Readings):
 
         with open("final.txt", "w") as f:
             f.write(self._set._final[cols[1:]].to_string(formatters=_formatters))
+
+        write_ocean_report(self)
 
 
 class GABLSet:

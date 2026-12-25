@@ -13,6 +13,15 @@ from gmeterpy.models.ocean_loading import OceanLoadingHarmonics
 
 _METHOD_PREFIX = "Integration method: "
 _MASS_PREFIX = "Water mass policy:"
+# Earlier otl files include atlas credits without a Credit prefix.
+_CREDIT_PREFIXES = (
+    "Credit: ",
+    "Ocean heights from https://doi.org/",
+    "Q1 O1 P1 K1 N2 M2 S2 K2 from ",
+    "Mm Mf Ssa from RE14, ",
+    "CC BY-NC 4.0, https://doi.org/",
+    "https://earth.gsfc.nasa.gov/geo/data/ocean-tide-models",
+)
 _WAVES = ("M2", "S2", "N2", "K2", "K1", "O1", "P1", "Q1", "MF", "MM", "SSA")
 
 
@@ -273,13 +282,17 @@ class BLQTable:
             A ``Water mass policy:`` comment in the header or at the
             selected station gives the policy used to prepare the waves.
             Without a declaration the policy is ``"unspecified"``.
+            Recognised preparation hashes and maximum extrapolation
+            distances from ``otl`` are retained. The digest of the BLQ
+            itself is computed separately from the original bytes.
 
         Raises
         ------
         ValueError
             If there is no gravity component, the station is ambiguous or
             absent, its height is missing or conflicting, or no wave is valid.
-            Also raised for empty or conflicting water mass declarations.
+            Also raised for empty or conflicting water mass declarations
+            or conflicting preparation records.
 
         Notes
         -----
@@ -322,6 +335,8 @@ class BLQTable:
         longitude = site.longitude_deg
         if longitude > 180:
             longitude -= 360
+
+        declared, distance = _preparation(self.comments + site.comments)
         return OceanLoadingHarmonics(
             point=site.name,
             latitude_deg=site.latitude_deg,
@@ -341,10 +356,12 @@ class BLQTable:
             constituents=tuple(coefficients),
             coefficients_uGal=tuple(coefficients.values()),
             source_sha256=(("blq", self.source_sha256),) if self.source_sha256 else (),
+            declared_sha256=declared,
+            max_extrapolation_km=distance,
             attribution=tuple(
                 line.removeprefix("Credit: ")
                 for line in self.comments
-                if line.startswith("Credit: ")
+                if line.startswith(_CREDIT_PREFIXES)
             ),
         )
 
@@ -464,6 +481,29 @@ def _check_scale(notes, units):
                 unit = units[index].casefold().replace("μ", "u").replace(" ", "")
                 if unit in tilt_scales and not math.isclose(scale, tilt_scales[unit]):
                     raise ValueError("BLQ station scale conflicts with tilt units")
+
+
+def _preparation(notes):
+    """Read only labelled input digests and distances emitted by otl."""
+    declared = {}
+    distance = None
+    for line in notes:
+        match = re.fullmatch(r"SHA256 ([\w.+-]+) ([0-9a-f]{64})", line)
+        if match:
+            name, digest = match.groups()
+            if declared.setdefault(name, digest) != digest:
+                raise ValueError(f"Conflicting BLQ input digests for {name}")
+
+        match = re.fullmatch(
+            r"Maximum regional(?: and local)? extrapolation (\d+(?:\.\d+)?) km", line
+        )
+        if match:
+            value = float(match[1])
+            if distance is not None and value != distance:
+                raise ValueError("Conflicting BLQ extrapolation distances")
+            distance = value
+
+    return tuple(declared.items()), distance
 
 
 def _mass_policy(notes):

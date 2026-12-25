@@ -284,19 +284,46 @@ contribute to the time series.
 .. code-block:: sh
 
    gabl DATA --tide-model pygtide --polar-model iers --ellipsoidal-height 280 \
-       --ocean-blq site.blq --ocean-admittance full
+       --ocean-blq site.blq
 
 Choose the WGS84 ellipsoidal height of the actual observation point.
 Keep the sensor height above the water reference in the BLQ file.
-The same three choices are available in Python and as
-``ocean_admittance`` in the GABL project file.
 
-* ``off`` (default) uses the supplied constituents with FES nodal modulation.
+**GABL now defaults to automatic interpolation.** The command above
+and the GABL Python correction use the waves present at the selected
+station. The eight principal waves are Q1, O1, P1, K1, N2, M2, S2 and K2.
+
+.. list-table::
+   :header-rows: 1
+
+   * - Supplied waves
+     - Mode selected by ``auto``
+     - Lines predicted
+   * - All eight plus at least one of Mm, Mf or Ssa
+     - ``full``
+     - 342
+   * - All eight without long periods
+     - ``short``
+     - 263
+   * - Any principal wave missing
+     - ``off``
+     - Supplied waves only
+
+This can change drop rejection and final gravity. To reproduce an earlier
+GABL calculation with supplied waves only, use ``--ocean-admittance off``
+or ``ocean_admittance = off`` in ``[ProjectParams]``. Explicit requests for
+interpolation fail if the required waves are absent. PROLET Ocean values
+are already tabulated and do not use this selection.
+
+* ``off`` uses the supplied constituents with FES nodal modulation.
 * ``short`` uses Q1, O1, P1, K1, N2, M2, S2 and K2 to predict 263 lines.
   Supplied Mm, Mf and Ssa retain their FES modulation.
 * ``full`` also expands the long periods to 79 lines, for 342 in total.
   Supply at least one of Mm, Mf or Ssa. With only the eight principal
   waves, use ``short``.
+
+The standalone Python predictor keeps its supplied-wave default.
+Pass ``admittance="auto"`` to apply the GABL convention.
 
 .. code-block:: python
 
@@ -306,9 +333,10 @@ The same three choices are available in Python and as
 
    station = read_blq("site.blq").gravity_harmonics()
    times = Time(["2020-06-01T12:00:00", "2020-06-02T00:00:00"], scale="utc")
-   short = ocean_loading(times, station, admittance="short")
-   full = ocean_loading(times, station, admittance="full")
-   print(full - short)  # Change in the additive correction in µGal
+   supplied = ocean_loading(times, station)
+   automatic = ocean_loading(times, station, admittance="auto")
+   print(automatic.info.meta["admittance"])
+   print(automatic - supplied)  # Change in the additive correction in µGal
 
 The calculation interpolates complex gravity admittance separately
 in each band (see `Wziontek et al., §3.3 <https://doi.org/10.1007/s00190-020-01438-9>`_).
@@ -325,6 +353,49 @@ the sensitivity to that assumption. A BLQ phase of 720° marks an absent
 wave. Only ``full`` mode can infer missing long periods. Both expansion
 modes require all eight principal waves. A zero amplitude with a valid
 phase fixes the response at zero.
+
+Ocean loading in GABL reports
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+Keep ``ocean_loading.json`` with the text tables from each occupation.
+Both ``gabl`` and ``GABLProject.report()`` write it automatically. A new
+run replaces the report even when no ocean correction is applied.
+The ``reports_sha256`` digests identify the exact tables from that run.
+For example, check that the final gravity belongs to the same occupation.
+
+.. code-block:: python
+
+   import json
+   from hashlib import sha256
+   from pathlib import Path
+
+   data = Path("DATA")
+   report = json.loads((data / "ocean_loading.json").read_text(encoding="utf-8"))
+   digest = sha256((data / "final.txt").read_bytes()).hexdigest()
+   assert digest == report["reports_sha256"]["final.txt"]
+   print(report["source"], report["first_drop_utc"], report["last_drop_utc"])
+
+For ``blq`` and in-memory ``harmonics``, the report includes station
+coordinates, heights, atlas, integration method, mass policy, supplied
+waves, line count and whether Ssa was inferred. ``requested_admittance``
+records the setting, including ``auto``. The ``admittance`` field records
+the mode actually used (``off``, ``short`` or ``full``). Each entry
+of ``coefficients_uGal`` gives the real and imaginary parts of the
+downward gravity effect in ``constituents`` order. The signed correction
+in ``drops.txt`` is added once before rejection.
+
+The BLQ digest in ``source_sha256`` covers the file as read.
+``declared_sha256`` lists any preparation hashes reported by the BLQ
+producer. GABL does not reopen those inputs. ``inputs_sha256`` identifies
+the tables used for prediction. Compare ``earth_orientation_policy``
+with ``earth_orientation.status`` to see whether a run allowing rapid
+data used final values throughout.
+
+A ``prolet`` source identifies the file digest and component. Check
+``body_tide`` separately. When combining PROLET BODY with BLQ gravity,
+confirm that BODY excludes ocean loading. GABL labels edited PROLET
+samples and other manually supplied values as ``supplied``. An ``omitted``
+source means that no separate ``c_ocean`` term entered the reduction.
 
 Examples and support
 --------------------

@@ -83,6 +83,11 @@ def test_blq_settings_are_relative_to_the_ini_file(tmp_path):
     )
     assert override.ocean_admittance == "full"
 
+    _, automatic = gabl._parse_args(
+        [str(tmp_path), "-c", str(path), "--ocean-admittance", "auto"]
+    )
+    assert automatic.ocean_admittance == "auto"
+
 
 @pytest.mark.parametrize("key", ["polar_model", "ocean_admittance"])
 def test_unknown_ini_model_is_not_a_fallback(tmp_path, capsys, key):
@@ -113,6 +118,7 @@ def test_unknown_ini_model_is_not_a_fallback(tmp_path, capsys, key):
             "requires --ocean-blq",
         ),
         (["--tide", "tide.dat", "--ocean-iers", "final"], "requires --ocean-blq"),
+        (["--tide", "tide.dat", "--ocean-admittance", "auto"], "requires --ocean-blq"),
         (["--tide", "tide.dat", "--ocean-admittance", "full"], "requires --ocean-blq"),
         (["--tide", "tide.dat", "--ocean-blq", "missing.blq"], "BLQ file not found"),
         (
