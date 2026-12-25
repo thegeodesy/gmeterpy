@@ -7,13 +7,11 @@ from tqdm import tqdm
 import gmeterpy.units as u
 from gmeterpy.analysis import sigma_clip_mask
 from gmeterpy.core.readings import Readings
-from gmeterpy.corrections import (
-    atmospheric_pressure_correction,
-    polar_motion_correction,
-)
+from gmeterpy.corrections import atmospheric_pressure_correction
 from gmeterpy.meters.freefall.fsol import finite_speed_of_light_correction
 from gmeterpy.meters.gabl import processing
 from gmeterpy.meters.gabl.parser import load_from_path
+from gmeterpy.models.polar_motion import polar_motion_correction
 from gmeterpy.plotting.absolute import plot_residuals
 
 _formatters = {

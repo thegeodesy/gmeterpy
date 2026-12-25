@@ -2,16 +2,18 @@
 
 import json
 from concurrent.futures import ThreadPoolExecutor
-from struct import pack
 
 import numpy as np
+import pandas as pd
+import pygtide
 import pytest
 from astropy import units as u
 from astropy.time import Time
 from astropy.utils import iers
 from astropy.utils.masked import Masked
 
-from gmeterpy.models.tides import _pygtide, solid_earth_tide
+from gmeterpy.models._earth_orientation import final_earth_orientation
+from gmeterpy.models.tides import _etpred, _pygtide, solid_earth_tide
 
 STATION = dict(latitude=45 * u.deg, longitude=12 * u.deg, height=100 * u.m)
 EPOCHS = Time(
@@ -44,6 +46,10 @@ def test_signed_correction_and_provenance():
     assert meta["tide_system"] == "zero-tide"
     assert not meta["pole"] and not meta["lod"]
     assert meta["ellipsoidal_height_m"] == 100
+    table = final_earth_orientation()
+    assert meta["earth_orientation"] == table.metadata
+    assert meta["earth_orientation"]["status"] == "final"
+    assert meta["inputs_sha256"]["iers_b"] == table.source_sha256
 
     assert set(meta["inputs_sha256"]) == {
         "ksm03.bin",
@@ -140,49 +146,60 @@ def test_leap_boundary_and_offline_scope():
     )
 
 
-def test_stale_time_file_at_interpolation_endpoint(tmp_path, monkeypatch):
-    data = tmp_path / "commdat"
-    data.mkdir()
-
-    # A header and four midnight records spanning the 2016 leap second.
-    (data / "etpolut1.bin").write_bytes(pack("=ii", 57752, 5).ljust(5 * 32, b"\0"))
-    (data / "etddt.dat").write_text("2015.49589 2457204.50000 68.184\n")
-    monkeypatch.setattr(_pygtide.pygtide, "__file__", str(tmp_path / "__init__.py"))
+def test_stale_time_file_at_interpolation_endpoint():
+    # Simulate an engine file missing the new TT offset on 1 January 2017.
+    table = final_earth_orientation()
+    worker = _pygtide._get_worker(table)
+    (worker.directory / "etddt.dat").write_text("2015.49589 2457204.50000 68.184\n")
 
     with pytest.raises(ValueError, match="TT minus UTC"):
         solid_earth_tide(Time("2016-12-31T23:59:59.5"), **STATION)
 
+    assert not worker.directory.exists()
 
-def test_ut1_coverage(monkeypatch):
-    # The installed IERS B table extends beyond this simulated PyGTide file.
-    monkeypatch.setattr(
-        _pygtide,
-        "_ut1_range",
-        lambda _: (np.datetime64("1962-01-01"), np.datetime64("2020-06-02")),
+
+def test_final_grid_endpoint():
+    table = final_earth_orientation()
+    last = Time(table.days[-1])
+
+    result = solid_earth_tide(last - 1 * u.ns, **STATION)
+
+    assert np.isfinite(result.value)
+    assert result.info.meta["blocks"][0]["hours"] == 24
+    with pytest.raises(ValueError, match="IERS B"):
+        solid_earth_tide(last, **STATION)
+
+
+@pytest.fixture
+def engine_grid(monkeypatch):
+    # Exercise ETERNA error handling directly. Patches in the test process
+    # must not affect the separate interpreter serving solid_earth_tide.
+    monkeypatch.setattr(_etpred, "_engine", lambda: pygtide.pygtide(msg=False))
+    return (
+        (45, 12, 100),
+        np.deg2rad(44.8),
+        pd.Timestamp("2016-06-01", tz="UTC"),
+        1,
+        3600,
     )
 
-    assert np.isfinite(solid_earth_tide(EPOCHS[2], **STATION).value)
 
-    with pytest.raises(ValueError, match=r"UT1 coverage.*2020-06-02"):
-        solid_earth_tide(EPOCHS, **STATION)
-
-
-def test_incomplete_wave_coverage(monkeypatch):
-    original = _pygtide._wave_groups
+def test_incomplete_wave_coverage(monkeypatch, engine_grid):
+    original = _etpred._wave_groups
 
     def omit_first_group(latitude):
         groups, intervals = original(latitude)
         return groups[1:], intervals
 
-    monkeypatch.setattr(_pygtide, "_wave_groups", omit_first_group)
+    monkeypatch.setattr(_etpred, "_wave_groups", omit_first_group)
 
     with pytest.raises(RuntimeError, match="wave groups"):
-        solid_earth_tide(EPOCHS[0], **STATION)
+        _etpred._periodic(*engine_grid)
 
 
 @pytest.mark.parametrize("corrupt", ["time", "signal"])
-def test_invalid_engine_output(monkeypatch, corrupt):
-    engine = _pygtide.pygtide.pygtide
+def test_invalid_engine_output(monkeypatch, engine_grid, corrupt):
+    engine = pygtide.pygtide
     original = engine.results
 
     def invalid_results(self):
@@ -196,7 +213,7 @@ def test_invalid_engine_output(monkeypatch, corrupt):
     monkeypatch.setattr(engine, "results", invalid_results)
 
     with pytest.raises(RuntimeError, match=r"time grid|Incomplete solid Earth"):
-        solid_earth_tide(EPOCHS[0], **STATION)
+        _etpred._periodic(*engine_grid)
 
 
 def test_parallel_stations():

@@ -88,12 +88,36 @@ correction yet. The zero-tide result retains permanent deformation and
 excludes ocean loading, pole tide and length-of-day effects. Calling the
 function leaves existing reductions unchanged.
 
-Predictions use the KSM03 catalogue with a grouped DDW99 response.
-``correction.info.meta`` records the model, data file checksums and wave
-groups. The calculation runs offline and checks both the installed final
-IERS Bulletin B coverage and PyGTide's own time data. With the original
-PyGTide 0.9.7 files, use UTC dates from 1 January 1972 through 22 November
-2024. PyGTide cannot represent an observation during a leap second.
+Predictions use the KSM03 catalogue with a grouped DDW99 response. The
+calculation reads final UT1 values offline from Astropy's installed IERS B
+series. Use UTC dates from 1 January 1972 through the day before the last
+midnight in that series. PyGTide cannot represent a leap-second instant.
+
+Inspect ``correction.info.meta["earth_orientation"]`` for the release and
+coverage. The metadata also record input checksums and wave groups. To get
+newer final data, update ``astropy-iers-data``. The first calculation starts
+a reusable worker and creates temporary files without changing the installed
+PyGTide package.
+
+Polar motion
+------------
+
+Use the same final IERS B series to obtain pole coordinates. Apply the
+polar motion correction separately if the observations still contain it.
+The latitude in this formula is **geocentric**. For the station above,
+45° geodetic latitude at 100 m corresponds to about 44.80758° geocentric.
+
+.. code:: python
+
+   from gmeterpy.models.polar_motion import get_polar_motion, polar_motion_correction
+
+   xp, yp = get_polar_motion(epochs)
+   pole = polar_motion_correction(xp, yp, lat=44.80758 * u.deg, lon=12 * u.deg)
+   print(pole.round(3))  # [-0.38  -0.386] uGal
+
+The model reads final coordinates offline. The existing
+``gmeterpy.corrections.get_polar_motion`` entry point used by the GABL
+command retains Astropy's automatic lookup and warns about non-final data.
 
 Documentation
 -------------
