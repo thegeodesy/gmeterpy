@@ -12,9 +12,8 @@ import pytest
 
 from gmeterpy.cli import otl
 from gmeterpy.io import read_blq
-from gmeterpy.models import _eot20
-from gmeterpy.models._ocean_convolution import _area, station_weights
-from gmeterpy.models.ocean_loading import eot20_harmonics, gravity_response
+from gmeterpy.models.ocean_loading import _eot20, eot20_harmonics, gravity_response
+from gmeterpy.models.ocean_loading._convolution import _area, station_weights
 
 OCEAN = Path(__file__).parent / "data" / "ocean_tides.zip"
 WAVES = ("Q1", "O1", "P1", "K1", "N2", "M2", "S2", "K2", "MM", "MF")

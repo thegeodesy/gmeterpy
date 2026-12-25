@@ -6,7 +6,7 @@ import numpy as np
 from astropy import units as u
 from scipy.interpolate import CubicSpline
 
-from ._ocean_response import gravity_response
+from ._response import gravity_response
 
 _RADIUS_M = 6_371_000.0
 _DEGREE = 16_384

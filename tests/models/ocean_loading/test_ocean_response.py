@@ -10,8 +10,11 @@ from astropy.utils.masked import Masked
 from numpy.polynomial.legendre import legval, legvander
 from scipy.special import roots_legendre
 
-from gmeterpy.models import _ocean_response
-from gmeterpy.models.ocean_loading import OceanLoadingResponse, gravity_response
+from gmeterpy.models.ocean_loading import (
+    OceanLoadingResponse,
+    _response,
+    gravity_response,
+)
 
 
 def test_uniform_shell_at_the_surface():
@@ -144,7 +147,7 @@ def test_reject_nonfinite_load_love_number(monkeypatch):
     def broken_table(name):
         return np.array([0.0, -0.3]), np.array([0.0, np.nan]), (name, "0" * 64)
 
-    monkeypatch.setattr(_ocean_response, "_load_table", broken_table)
+    monkeypatch.setattr(_response, "_load_table", broken_table)
 
     with pytest.raises(ValueError, match="Love numbers"):
         gravity_response(1)
