@@ -11,15 +11,14 @@ from pathlib import Path
 
 from astropy import units as u
 
-from gmeterpy.corrections import get_polar_motion
-from gmeterpy.corrections.tides.prolet import PROLET_OCEAN_MODES, prolet
-from gmeterpy.io import read_blq
-from gmeterpy.meters.gabl import corrections
-from gmeterpy.meters.gabl.core import GABLProject
+from gmeterpy.io import read_blq, read_prolet
+from gmeterpy.io.prolet import PROLET_OCEAN_MODES
+from gmeterpy.meters.gabl import GABLProject, corrections
 from gmeterpy.models.ocean_loading._admittance import (
     ADMITTANCE_MODES,
     resolve_admittance,
 )
+from gmeterpy.models.polar_motion import get_polar_motion_auto
 
 _GROUPS = {
     "series": ["azimuth", "seance", "series"],
@@ -404,7 +403,7 @@ def _process(args):
             earth_orientation=args.tide_iers or "final",
         )
     else:
-        body = prolet(args.tide, "solid", ocean_loading=args.prolet_ocean)
+        body = read_prolet(args.tide, "solid", ocean_loading=args.prolet_ocean)
         project.set_correction("c_tide", body)
 
         if args.prolet_ocean == "replay":
@@ -431,7 +430,7 @@ def _process(args):
             admittance=args.ocean_admittance,
         )
     elif args.tide is not None:
-        project.set_correction("c_ocean", prolet(args.tide, "ocean"))
+        project.set_correction("c_ocean", read_prolet(args.tide, "ocean"))
     else:
         print(
             "Ocean loading omitted. Supply --ocean-blq FILE or --tide FILE.",
@@ -446,7 +445,7 @@ def _process(args):
             earth_orientation=args.polar_iers or "final",
         )
     else:
-        xp, yp = get_polar_motion(project.data.jd.to_numpy())
+        xp, yp = get_polar_motion_auto(project.data.jd.to_numpy())
         project.add_quantity_column("xp", xp)
         project.add_quantity_column("yp", yp)
 

@@ -9,8 +9,8 @@ import pandas as pd
 import statsmodels.api as sm
 from scipy.cluster.vq import kmeans, vq, whiten
 
-from gmeterpy.core.adjustment import AdjustmentResults
-from gmeterpy.core.dmatrices import dmatrix_relative_gravity_readings, dmatrix_ties
+from gmeterpy.analysis.adjustment import AdjustmentResults
+from gmeterpy.analysis.dmatrices import dmatrix_relative_gravity_readings, dmatrix_ties
 from gmeterpy.core.readings import Readings
 
 

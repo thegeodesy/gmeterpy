@@ -8,7 +8,6 @@ on:
       - "src/gmeterpy/__init__.py"
       - "src/gmeterpy/constants.py"
       - "src/gmeterpy/units.py"
-      - "src/gmeterpy/corrections/polar_motion.py"
       - "pyproject.toml"
       - ".github/workflows/**"
       - ".github/scripts/**"

@@ -2,10 +2,8 @@
 
 from typing import ClassVar
 
-from gmeterpy.core.readings import Readings
-
-# from tqdm import tqdm
-from gmeterpy.meters.tsoft import read_tsf
+from gmeterpy.core import Readings
+from gmeterpy.io import read_tsf
 
 _GPHONE_DAT_COLUMNS = [
     "year",

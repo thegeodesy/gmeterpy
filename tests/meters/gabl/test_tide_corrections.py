@@ -5,8 +5,8 @@ import pandas as pd
 import pytest
 
 import gmeterpy.units as u
-from gmeterpy.corrections.tides.prolet import prolet
-from gmeterpy.meters.gabl.core import GABLProject
+from gmeterpy.io import read_prolet
+from gmeterpy.meters.gabl import GABLProject
 
 
 @pytest.fixture
@@ -34,7 +34,7 @@ def test_prolet_must_cover_every_drop(tide_file, drops, component, name, seconds
     before = project.data.copy()
 
     with pytest.raises(ValueError, match="cover all UTC drop times"):
-        project.set_correction(name, prolet(tide_file, component))
+        project.set_correction(name, read_prolet(tide_file, component))
 
     pd.testing.assert_frame_equal(project.data, before)
     assert project.corrections[name] == (1.0, {})
@@ -45,7 +45,7 @@ def test_prolet_interpolates_in_utc_and_rechecks_coverage_on_refresh(tide_file):
     start = pd.Timestamp("2025-01-01 12:00", tz="UTC")
     epochs = start + pd.to_timedelta([60, 0, 15, 15], unit="s")
     drops = pd.DataFrame({"g": 100.0}, index=epochs.tz_convert("Europe/Vienna"))
-    samples = prolet(tide_file, "ocean")
+    samples = read_prolet(tide_file, "ocean")
 
     project = GABLProject(data=drops, corrections={"c_ocean": (samples, {})})
 
@@ -66,7 +66,7 @@ def test_retained_prolet_grid_follows_reordered_drops_and_refresh(tide_file):
     tide_file.write_text("20250101 120000 120 100 20\n20250101 120100 140 100 40\n")
     epochs = pd.date_range("2025-01-01 12:00", periods=3, freq="15s")
     project = GABLProject(data=pd.DataFrame({"g": 100.0}, index=epochs))
-    project.set_correction("c_ocean", prolet(tide_file, "ocean"))
+    project.set_correction("c_ocean", read_prolet(tide_file, "ocean"))
     project.del_correction("c_ocean", drop=False)
     tide_file.unlink()
 
@@ -80,7 +80,7 @@ def test_retained_prolet_grid_follows_reordered_drops_and_refresh(tide_file):
 
 
 def test_prolet_cannot_interpolate_through_missing_samples(tide_file, drops):
-    samples = prolet(tide_file, "ocean").astype("Float64")
+    samples = read_prolet(tide_file, "ocean").astype("Float64")
     samples.iloc[0] = pd.NA
     project = GABLProject(data=drops)
 
@@ -102,8 +102,8 @@ def test_prolet_overlap_is_rejected_atomically(
     tide_file, drops, component, mode, message, ocean_first
 ):
     project = GABLProject(data=drops)
-    body = prolet(tide_file, component, ocean_loading=mode)
-    terms = [("c_tide", body), ("c_ocean", prolet(tide_file, "ocean"))]
+    body = read_prolet(tide_file, component, ocean_loading=mode)
+    terms = [("c_tide", body), ("c_ocean", read_prolet(tide_file, "ocean"))]
     if ocean_first:
         terms.reverse()
     project.set_correction(*terms[0])
@@ -126,7 +126,7 @@ def test_prolet_columns_cannot_be_registered_under_aliases(
     project = GABLProject(data=drops)
 
     with pytest.raises(ValueError, match=expected):
-        project.set_correction("c_extra", prolet(tide_file, component))
+        project.set_correction("c_extra", read_prolet(tide_file, component))
 
     assert not project.corrections
 
@@ -137,7 +137,11 @@ def test_callable_cannot_hide_a_prolet_source(tide_file, drops):
 
     with pytest.raises(ValueError, match="PROLET series directly"):
         project.set_correction(
-            "c_tide", prolet, fname=tide_file, which="solid", ocean_loading="embedded"
+            "c_tide",
+            read_prolet,
+            fname=tide_file,
+            which="solid",
+            ocean_loading="embedded",
         )
 
     assert project.data.g_result.item() == 98
@@ -145,7 +149,7 @@ def test_callable_cannot_hide_a_prolet_source(tide_file, drops):
 
 def test_copied_prolet_values_cannot_hide_their_source(tide_file, drops):
     project = GABLProject(data=drops)
-    body = prolet(tide_file, "solid", ocean_loading="embedded")
+    body = read_prolet(tide_file, "solid", ocean_loading="embedded")
     project.set_correction("c_tide", body)
     copied = project.quantity("c_tide")
     project.del_correction("c_tide", drop=False)
@@ -162,8 +166,8 @@ def test_copied_prolet_values_cannot_hide_their_source(tide_file, drops):
 
 
 def test_historical_replay_requires_original_ocean_column(tide_file, drops):
-    body = prolet(tide_file, "solid", ocean_loading="replay")
-    original = prolet(tide_file, "ocean")
+    body = read_prolet(tide_file, "solid", ocean_loading="replay")
+    original = read_prolet(tide_file, "ocean")
     project = GABLProject(
         data=drops, corrections={"c_tide": (body, {}), "c_ocean": (original, {})}
     )
@@ -174,7 +178,7 @@ def test_historical_replay_requires_original_ocean_column(tide_file, drops):
     tide_file.write_text("new header\n" + tide_file.read_text())
     edited = original.copy()
     edited.iloc[0] += 1
-    for value in (prolet(tide_file, "ocean"), edited, -2.0):
+    for value in (read_prolet(tide_file, "ocean"), edited, -2.0):
         with pytest.raises(ValueError, match="same file"):
             project.set_correction("c_ocean", value)
 
@@ -195,7 +199,7 @@ def test_rebinding_prolet_body_preserves_embedded_loading(
     tide_file, drops, disable, by_name
 ):
     project = GABLProject(data=drops)
-    body = prolet(tide_file, "solid", ocean_loading="embedded")
+    body = read_prolet(tide_file, "solid", ocean_loading="embedded")
     project.set_correction("c_tide", body)
     if disable:
         project.del_correction("c_tide", drop=False)
@@ -214,7 +218,7 @@ def test_rebinding_prolet_body_preserves_embedded_loading(
 
 def test_retained_body_cannot_hide_loading_or_reuse_edited_values(tide_file, drops):
     project = GABLProject(data=drops)
-    project.set_correction("c_tide", prolet(tide_file))
+    project.set_correction("c_tide", read_prolet(tide_file))
     project.del_correction("c_tide", drop=False)
     project.set_correction("c_ocean", -2.0)
 
@@ -242,7 +246,7 @@ def test_replacing_or_removing_a_prolet_term_rechecks_only_active_sources(
 ):
     project = GABLProject(data=drops)
     project.set_correction("c_ocean", -2.0)
-    body = prolet(tide_file, "solid", ocean_loading="separate")
+    body = read_prolet(tide_file, "solid", ocean_loading="separate")
     project.set_correction("c_tide", body)
 
     edited = body.copy()
@@ -252,7 +256,7 @@ def test_replacing_or_removing_a_prolet_term_rechecks_only_active_sources(
     assert project.data.g_result.item() == 88
 
     project.del_correction("c_ocean", drop=False)
-    embedded = prolet(tide_file, "solid", ocean_loading="embedded")
+    embedded = read_prolet(tide_file, "solid", ocean_loading="embedded")
     project.set_correction("c_tide", embedded)
     assert project.data.g_result.item() == 90
     with pytest.raises(ValueError, match="already includes"):

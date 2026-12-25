@@ -3,7 +3,7 @@
 import pandas as pd
 import pytest
 
-from gmeterpy.corrections.tides.prolet import prolet
+from gmeterpy.io import read_prolet
 
 
 def test_prolet_components_cross_midnight(tmp_path):
@@ -18,9 +18,9 @@ def test_prolet_components_cross_midnight(tmp_path):
     )
     times = pd.date_range("2025-01-01 23:59", periods=3, freq="min", name="time")
 
-    combined = prolet(path)
-    body = prolet(path, "solid")
-    ocean = prolet(path, "ocean")
+    combined = read_prolet(path)
+    body = read_prolet(path, "solid")
+    ocean = read_prolet(path, "ocean")
 
     assert combined.index.equals(times)
     assert combined.tolist() == [-11.1, 1.7, -9.0]
@@ -28,7 +28,7 @@ def test_prolet_components_cross_midnight(tmp_path):
     assert ocean.tolist() == [1.0, -1.3, -4.0]
     assert body.attrs["prolet"]["ocean_loading"] == "unknown"
 
-    declared = prolet(path, "solid", ocean_loading="embedded")
+    declared = read_prolet(path, "solid", ocean_loading="embedded")
     pd.testing.assert_series_equal(declared, body)
     assert declared.attrs["prolet"]["ocean_loading"] == "embedded"
 
@@ -39,7 +39,7 @@ def test_prolet_components_cross_midnight(tmp_path):
 )
 def test_invalid_loading_declaration(tmp_path, component, policy):
     with pytest.raises(ValueError, match="ocean_loading"):
-        prolet(tmp_path / "tide.dat", component, ocean_loading=policy)
+        read_prolet(tmp_path / "tide.dat", component, ocean_loading=policy)
 
 
 @pytest.mark.parametrize(
@@ -58,4 +58,4 @@ def test_prolet_rejects_unusable_samples(tmp_path, content, message):
     path.write_text(content)
 
     with pytest.raises(ValueError, match=message):
-        prolet(path, "ocean")
+        read_prolet(path, "ocean")

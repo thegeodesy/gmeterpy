@@ -3,7 +3,7 @@
 import argparse
 import os
 
-from gmeterpy.meters.gphone.gphone import gPhone
+from gmeterpy.meters.gphone import gPhone
 
 
 def main():

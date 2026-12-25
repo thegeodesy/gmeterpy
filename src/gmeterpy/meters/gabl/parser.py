@@ -9,7 +9,7 @@ from datetime import datetime, timedelta
 import numpy as np
 import pandas as pd
 
-from gmeterpy.meters.freefall.drop import FreeFallDrop
+from gmeterpy.meters.freefall import FreeFallDrop
 
 
 def read_binary_drop(fname, dist_ivals=False, full=False, timezone=0):

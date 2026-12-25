@@ -8,12 +8,12 @@ import matplotlib.pylab as plt
 import numpy as np
 import pandas as pd
 
-from gmeterpy.core.relative import RelativeReadings
-from gmeterpy.corrections.atmosphere import atmospheric_pressure_correction
-from gmeterpy.corrections.tides.prolet import prolet
-from gmeterpy.corrections.tides.tamura import tide
+from gmeterpy.analysis import interpolate
+from gmeterpy.core import RelativeReadings
+from gmeterpy.io import read_prolet
+from gmeterpy.models.atmosphere import atmospheric_pressure_correction
+from gmeterpy.models.tides.tamura import tide
 from gmeterpy.plotting.relative import plot_loop_processing
-from gmeterpy.stats import interpolate
 
 
 def main():
@@ -154,7 +154,7 @@ def main():
             )
             readings._data["c_tide"] = np.asarray(c_tide) / 1000
         elif tide_model == "atlantida":
-            c_tide = prolet(tide_file)
+            c_tide = read_prolet(tide_file)
             readings._data["c_tide"] = readings.interpolate_from_ts(c_tide) / 1000
         elif tide_model == "custom":
             tides = pd.read_csv(tide_file, index_col="time", parse_dates=True)

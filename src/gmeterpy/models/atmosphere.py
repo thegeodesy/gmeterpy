@@ -80,7 +80,7 @@ def atmospheric_pressure_correction(
 
     where :math:`p_a` -- actual observed air pressure,
     :math:`p_n` -- normal pressure calculated by
-    `gmeterpy.corrections.atmosphere.normal_pressure` function,
+    `gmeterpy.models.atmosphere.normal_pressure` function,
     0.3 uGal / mBar -- default barometric factor.
 
     The actual value of :math:`p_n` needs to be documented.

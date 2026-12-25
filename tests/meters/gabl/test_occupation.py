@@ -9,10 +9,9 @@ import pandas as pd
 import pytest
 from astropy import units as u
 
-from gmeterpy.corrections.tides.prolet import prolet
-from gmeterpy.meters.freefall.drop import FreeFallDrop
-from gmeterpy.meters.gabl import corrections
-from gmeterpy.meters.gabl.core import GABLProject
+from gmeterpy.io import read_prolet
+from gmeterpy.meters.freefall import FreeFallDrop
+from gmeterpy.meters.gabl import GABLProject, corrections
 from gmeterpy.models.ocean_loading import OceanLoadingHarmonics
 
 START = datetime(2025, 1, 1, 12)
@@ -219,8 +218,8 @@ def test_prolet_report_identifies_original_samples_only(tmp_path, monkeypatch):
     raw = b"20250101 120000 120 100 20\r\n20250101 200000 120 100 20\r\n"
     path = tmp_path / "tide.dat"
     path.write_bytes(raw)
-    samples = prolet(path, "ocean")
-    body = prolet(path, "solid", ocean_loading="separate")
+    samples = read_prolet(path, "ocean")
+    body = read_prolet(path, "solid", ocean_loading="separate")
     path.unlink()
 
     project.set_correction("c_tide", body)

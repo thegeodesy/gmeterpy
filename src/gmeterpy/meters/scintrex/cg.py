@@ -6,7 +6,7 @@ from typing import ClassVar
 import numpy as np
 import pandas as pd
 
-from gmeterpy.core.relative import RelativeReadings
+from gmeterpy.core import RelativeReadings
 
 _CG6_HEADER = {
     "survey": "Survey Name",
