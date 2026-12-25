@@ -36,6 +36,7 @@ def test_prolet_components_cross_midnight(tmp_path):
         ("20250101 000000 20 30 nan", "Nonfinite PROLET ocean"),
         ("20250101 000000 20 30 10\n" * 2, "Repeated PROLET"),
         ("20250101 1:30 20 30 10", "Invalid PROLET time"),
+        ("20250101 235960 20 30 10", "Invalid PROLET time"),
     ],
 )
 def test_prolet_rejects_unusable_samples(tmp_path, content, message):

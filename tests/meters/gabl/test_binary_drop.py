@@ -2,10 +2,16 @@
 
 import struct
 from datetime import datetime
+from pathlib import Path
 
 import numpy as np
+import pandas as pd
+import pytest
+from astropy import units as u
 
+from gmeterpy.cli import gabl
 from gmeterpy.meters.freefall.drop import FreeFallDrop
+from gmeterpy.meters.gabl import corrections
 from gmeterpy.meters.gabl.core import GABLProject
 from gmeterpy.meters.gabl.parser import load_from_path, read_binary_drop
 
@@ -148,3 +154,90 @@ def test_noisy_series(tmp_path):
     assert abs(result.err - accepted.std(ddof=1) / np.sqrt(77)) < 1e-6
     assert abs(result.g_result - GRAVITY * 1e8 - offsets[clean].mean()) < 2
     assert abs(result.g_result - GRAVITY * 1e8) < 3 * result.err
+
+
+@pytest.mark.parametrize(
+    ("tide", "pole", "use_file"),
+    [
+        ("prolet", "legacy", True),
+        ("prolet", "iers", True),
+        ("pygtide", "legacy", True),
+        ("pygtide", "iers", True),
+        ("pygtide", "iers", False),
+    ],
+)
+def test_cli_correction_sources(tmp_path, monkeypatch, capsys, tide, pole, use_file):
+    write_series(tmp_path / "data")
+    monkeypatch.chdir(tmp_path)
+    # Keep the combined column distinct so using it in either term is visible.
+    Path("tide.dat").write_text(
+        "20250101 100000 400 100 20\n20250101 121500 400 100 20\n"
+    )
+
+    def legacy_lookup(jd):
+        assert pole == "legacy"
+        return np.full(len(jd), 0.1) * u.arcsec, np.full(len(jd), 0.2) * u.arcsec
+
+    def capture_report(project):
+        reports.append(project)
+        report(project)
+
+    reports = []
+    report = GABLProject.report
+    monkeypatch.setattr(GABLProject, "report", capture_report)
+    monkeypatch.setattr(gabl, "get_polar_motion", legacy_lookup)
+
+    args = ["data"]
+    if use_file:
+        args += ["--tide", "tide.dat"]
+    if tide == "pygtide":
+        args += ["--tide-model", "pygtide"]
+    if pole == "iers":
+        args += ["--polar-model", "iers"]
+    if tide == "pygtide" or pole == "iers":
+        args += ["--ellipsoidal-height", "280", "--timezone", "1.5"]
+    if tide == "pygtide" and pole == "iers" and use_file:
+        args += ["--tide-iers", "rapid", "--polar-iers", "predicted"]
+
+    with pd.option_context("display.float_format", None):
+        gabl.main(args)
+
+    (project,) = reports
+    rows = project.data
+    assert Path.cwd() == tmp_path
+    assert (tmp_path / "data" / "final.txt").is_file()
+    assert len(rows) == 80
+    assert rows.index[0] == datetime(2025, 1, 1, 12) - pd.Timedelta(
+        hours=1.5 if "--timezone" in args else 0
+    )
+    np.testing.assert_array_equal(rows.height, 250)
+
+    if tide == "prolet":
+        np.testing.assert_array_equal(rows.c_tide, -10)
+    else:
+        assert project.corrections["c_tide"][0] is corrections.solid_earth_tide
+        assert project.quantity("c_tide").info.meta["ellipsoidal_height_m"] == 280
+        policy = "rapid" if "--tide-iers" in args else "final"
+        assert project.corrections["c_tide"][1]["earth_orientation"] == policy
+    if pole == "legacy":
+        np.testing.assert_array_equal(rows.xp, 0.1)
+        np.testing.assert_array_equal(rows.yp, 0.2)
+    else:
+        assert project.corrections["c_polar"][0] is corrections.polar_motion
+        policy = "predicted" if "--polar-iers" in args else "final"
+        assert project.corrections["c_polar"][1]["earth_orientation"] == policy
+        assert (
+            project.quantity("c_polar").info.meta["earth_orientation"]["status"]
+            == "final"
+        )
+
+    assert ("Ocean loading omitted" in capsys.readouterr().err) == (not use_file)
+    assert ("c_ocean" in rows) == use_file
+    if use_file:
+        np.testing.assert_array_equal(rows.c_ocean, -2)
+    expected = (
+        rows.g + rows.c_polar + rows.c_vac + rows.c_atm + rows.c_dop + rows.c_tide
+    )
+    if use_file:
+        expected -= 2
+    np.testing.assert_array_equal(rows.g_result, expected)

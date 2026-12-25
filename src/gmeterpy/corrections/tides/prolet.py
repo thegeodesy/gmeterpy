@@ -70,7 +70,9 @@ def prolet(fname, which="both"):
             # PROLET also uses eight-digit control records around the table.
             if date in {"77777777", "88888888", "99999999"}:
                 continue
-            if not clock.isdigit() or len(clock) > 6:
+            # Pandas can roll a leap second into the next minute. The
+            # observation index cannot represent that instant.
+            if not clock.isdigit() or len(clock) > 6 or int(clock[-2:]) > 59:
                 raise ValueError(f"Invalid PROLET time on line {number}")
 
             try:
