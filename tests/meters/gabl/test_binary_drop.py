@@ -1,5 +1,6 @@
 """Recover gravity from synthetic GABL binary drops."""
 
+import json
 import struct
 from datetime import datetime
 from hashlib import sha256
@@ -247,8 +248,17 @@ def test_cli_correction_sources(
 
     assert ("Ocean loading omitted" in capsys.readouterr().err) == (not use_file)
     assert ("c_ocean" in rows) == use_file
+    report = json.loads(Path("data/ocean_loading.json").read_text(encoding="utf-8"))
+    assert report["body_tide"]["source"] == tide
     if use_file:
         np.testing.assert_array_equal(rows.c_ocean, -2)
+        assert report["source"] == "prolet"
+        assert report["component"] == "ocean"
+        digest = sha256(Path("tide.dat").read_bytes()).hexdigest()
+        assert report["source_sha256"] == {"prolet": digest}
+    else:
+        assert report["source"] == "omitted"
+        assert "source_sha256" not in report
     expected = (
         rows.g + rows.c_polar + rows.c_vac + rows.c_atm + rows.c_dop + rows.c_tide
     )
@@ -353,9 +363,18 @@ def test_cli_predicts_blq_gravity_at_each_drop(tmp_path, capsys, reports, body):
     assert sha256(blq.read_bytes()).hexdigest() in output
     assert "c_ocean uses final IERS data" in output
     assert "Ocean loading omitted" not in output
+    report = json.loads((data / "ocean_loading.json").read_text(encoding="utf-8"))
+    assert report["source"] == "blq"
+    assert report["point"] == "Site A"
+    assert report["mass_policy"] == "wet"
+    assert report["constituents"] == ["S2"]
+    assert report["earth_orientation_policy"] == options["earth_orientation"]
+    assert report["earth_orientation"]["status"] == "final"
+    assert report["body_tide"]["source"] == body
     if body == "prolet":
         np.testing.assert_array_equal(rows.c_tide, -10)
         assert "BODY excludes ocean loading" in output
+        assert report["body_tide"]["component"] == "body"
     else:
         assert project.corrections["c_tide"][0] is corrections.solid_earth_tide
 
@@ -543,6 +562,30 @@ def test_cli_eot20_to_gabl_occupation(
     assert (meta["admittance"], meta["line_count"]) == (mode, lines)
     assert meta["source_sha256"]["blq"] == sha256(blq.read_bytes()).hexdigest()
 
+    # The report separates the imported file, the preparation inputs
+    # declared in its header and the tables used for this prediction.
+    text = (data / "ocean_loading.json").read_text(encoding="utf-8")
+    assert str(tmp_path) not in text
+    report = json.loads(text)
+    assert report["schema_version"] == 1
+    assert report["source"] == "blq"
+    assert report["instrument_minus_utc_hours"] == 1.5
+    assert report["first_drop_utc"] == "2025-01-01T10:30:00Z"
+    assert report["last_drop_utc"] == "2025-01-01T17:45:00Z"
+    assert report["drop_count"] == len(utc)
+    assert report["method"] == station.method
+    assert report["declared_sha256"] == dict(station.source_sha256)
+    assert report["source_sha256"] == {"blq": sha256(blq.read_bytes()).hexdigest()}
+    assert "iers_b" in report["inputs_sha256"]
+    assert ("hw1995_tab.txt" in report["inputs_sha256"]) == (mode != "off")
+    assert report["ssa_inferred"] == (mode == "full")
+    assert report["reports_sha256"] == {
+        name: sha256((data / name).read_bytes()).hexdigest()
+        for name in ("drops.txt", "set.txt", "seances.txt", "azimuths.txt", "final.txt")
+    }
+    for key, value in meta.items():
+        assert report[key] == json.loads(json.dumps(value))
+
     # Compare every drop with the prediction before BLQ conversion. The
     # signed endpoints use the Greenwich cell's (3 - 4i) cm load per wave
     # index, a direct degree-16384 Legendre sum (0.025618573077615 µGal/cm
@@ -598,6 +641,7 @@ def test_cli_blq_errors_leave_reports_untouched(
     assert error.value.code == 2
     assert message in capsys.readouterr().err
     assert not list(data.glob("*.txt"))
+    assert not (data / "ocean_loading.json").exists()
 
 
 def test_cli_blq_preserves_the_station_check_across_sessions(tmp_path, capsys):

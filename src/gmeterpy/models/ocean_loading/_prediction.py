@@ -84,8 +84,11 @@ def ocean_loading(time, harmonics, *, earth_orientation="final", admittance="off
         Signed correction in µGal in the shape and order of `time`.
         Its ``info.meta`` records station geometry, loading conventions,
         supplied coefficients, prediction mode, total line count, Earth
-        orientation data and source credits. Expanded predictions also
-        identify the potential catalogue and its SHA-256 digest.
+        orientation policy, the IERS data actually used and source
+        credits. Expanded predictions identify the potential catalogue,
+        its SHA-256 digest and whether Ssa was inferred. Preparation
+        hashes declared in a BLQ file remain separate from the computed
+        digests of the file and prediction inputs.
 
     Raises
     ------
@@ -212,10 +215,14 @@ def ocean_loading(time, harmonics, *, earth_orientation="final", admittance="off
     correction = values.reshape(time.shape) * u.uGal
     correction.info.meta = {
         "point": harmonics.point,
-        "latitude_deg": harmonics.latitude_deg,
-        "longitude_deg": harmonics.longitude_deg,
-        "height_above_sea_m": harmonics.height_above_sea_m,
-        "recorded_elevation_m": harmonics.recorded_elevation_m,
+        "latitude_deg": float(harmonics.latitude_deg),
+        "longitude_deg": float(harmonics.longitude_deg),
+        "height_above_sea_m": float(harmonics.height_above_sea_m),
+        "recorded_elevation_m": (
+            None
+            if harmonics.recorded_elevation_m is None
+            else float(harmonics.recorded_elevation_m)
+        ),
         "model": harmonics.model,
         "method": harmonics.method,
         "mass_policy": harmonics.mass_policy,
@@ -226,16 +233,22 @@ def ocean_loading(time, harmonics, *, earth_orientation="final", admittance="off
         "phase": "Greenwich",
         "nodal": nodal,
         "admittance": admittance,
+        "ssa_inferred": admittance == "full" and "SSA" not in waves,
         "line_count": line_count,
         "prediction": "pyTMD " + version("pyTMD"),
         "source_sha256": dict(harmonics.source_sha256),
+        "earth_orientation_policy": earth_orientation,
         "earth_orientation": table.metadata,
         "inputs_sha256": inputs,
     }
     if admittance != "off":
         correction.info.meta["potential_catalogue"] = "HW1995"
+    if harmonics.declared_sha256:
+        correction.info.meta["declared_sha256"] = dict(harmonics.declared_sha256)
     if harmonics.max_extrapolation_km is not None:
-        correction.info.meta["max_extrapolation_km"] = harmonics.max_extrapolation_km
+        correction.info.meta["max_extrapolation_km"] = float(
+            harmonics.max_extrapolation_km
+        )
     if harmonics.attribution:
         correction.info.meta["attribution"] = harmonics.attribution
     return correction

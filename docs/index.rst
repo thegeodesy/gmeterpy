@@ -326,6 +326,47 @@ wave. Only ``full`` mode can infer missing long periods. Both expansion
 modes require all eight principal waves. A zero amplitude with a valid
 phase fixes the response at zero.
 
+Ocean loading in GABL reports
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+Keep ``ocean_loading.json`` with the text tables from each occupation.
+Both ``gabl`` and ``GABLProject.report()`` write it automatically. A new
+run replaces the report even when no ocean correction is applied.
+The ``reports_sha256`` digests identify the exact tables from that run.
+For example, check that the final gravity belongs to the same occupation.
+
+.. code-block:: python
+
+   import json
+   from hashlib import sha256
+   from pathlib import Path
+
+   data = Path("DATA")
+   report = json.loads((data / "ocean_loading.json").read_text(encoding="utf-8"))
+   digest = sha256((data / "final.txt").read_bytes()).hexdigest()
+   assert digest == report["reports_sha256"]["final.txt"]
+   print(report["source"], report["first_drop_utc"], report["last_drop_utc"])
+
+For ``blq`` and in-memory ``harmonics``, the report includes station
+coordinates, heights, atlas, integration method, mass policy, supplied
+waves, admittance, line count and whether Ssa was inferred. Each entry
+of ``coefficients_uGal`` gives the real and imaginary parts of the
+downward gravity effect in ``constituents`` order. The signed correction
+in ``drops.txt`` is added once before rejection.
+
+The BLQ digest in ``source_sha256`` covers the file as read.
+``declared_sha256`` lists any preparation hashes reported by the BLQ
+producer. GABL does not reopen those inputs. ``inputs_sha256`` identifies
+the tables used for prediction. Compare ``earth_orientation_policy``
+with ``earth_orientation.status`` to see whether a run allowing rapid
+data used final values throughout.
+
+A ``prolet`` source identifies the file digest and component. Check
+``body_tide`` separately. When combining PROLET BODY with BLQ gravity,
+confirm that BODY excludes ocean loading. Other corrections supplied
+directly are labelled ``supplied``. An ``omitted`` source means that no
+separate ``c_ocean`` term entered the reduction.
+
 Examples and support
 --------------------
 

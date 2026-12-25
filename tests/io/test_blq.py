@@ -90,6 +90,28 @@ def test_gravity_direction_lags_order_and_provenance(tmp_path):
     assert result.info.meta["constituents"][-1] == "SSA"
 
 
+@pytest.mark.parametrize("region", ["regional", "regional and local"])
+def test_gravity_preparation_metadata_is_scoped_to_selected_station(tmp_path, region):
+    digest = "a" * 64
+    notes = (
+        f"$$ SHA256 iers_b {digest}\n"
+        f"$$ SHA256 /private/location/file {digest}\n"
+        f"$$ Maximum {region} extrapolation 0.000000 km\n"
+    )
+    table = read_text(tmp_path, COMBINED.replace("$$ A, GRAV", notes + "$$ A, GRAV"))
+
+    site = table.gravity_harmonics("A")
+    assert site.max_extrapolation_km == 0
+    assert dict(site.declared_sha256) == {"iers_b": digest}
+    assert dict(site.source_sha256) == {"blq": table.source_sha256}
+    other = table.gravity_harmonics("B")
+    assert other.max_extrapolation_km is None and not other.declared_sha256
+
+    conflict = replace(table, comments=(f"SHA256 iers_b {'b' * 64}",))
+    with pytest.raises(ValueError, match="Conflicting BLQ input digests"):
+        conflict.gravity_harmonics("A")
+
+
 @pytest.mark.parametrize(
     ("unit", "expected"),
     [

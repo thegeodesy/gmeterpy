@@ -76,6 +76,7 @@ def _parse_args(argv):
 PyGTide and offline polar motion require the WGS84 ellipsoidal height.
 BLQ gravity uses the sensor height above the water reference.
 Use otl to prepare a gravity BLQ file from a local ocean tide model.
+The reports include ocean_loading.json with the active correction source.
 Each model uses final IERS B by default. Rapid permits observed IERS A
 values. Predicted also permits forecasts.""",
     )
@@ -333,10 +334,7 @@ def _report_sources(project):
                     f"{metadata['nodal']}.",
                     file=sys.stderr,
                 )
-                if (
-                    metadata["admittance"] == "full"
-                    and "SSA" not in metadata["constituents"]
-                ):
+                if metadata["ssa_inferred"]:
                     print(
                         "Ssa inferred from the supplied long periods.", file=sys.stderr
                     )
@@ -443,15 +441,19 @@ def main(argv=None):
     None
         Writes the standard GABL reports and any requested residual plots.
         Reports use UTC and express gravity and corrections in µGal.
-        For a BLQ prediction, standard error identifies the station, model,
-        sensor height, water mass policy, supplied waves, file digest
-        and IERS status.
+        Each run writes ``ocean_loading.json`` beside the tables, including
+        the ocean source, UTC span and report checksums. For a BLQ
+        prediction it also records the station, coefficients, input
+        digests, prediction settings and IERS data. A short summary
+        remains available on standard error.
 
     Raises
     ------
     SystemExit
         With status 2 for invalid arguments or an unavailable correction.
         Help exits with status 0.
+    OSError
+        If the report files cannot be written or read for hashing.
 
     Notes
     -----

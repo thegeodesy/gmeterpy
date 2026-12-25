@@ -1,5 +1,6 @@
 """Recover gravity from a synthetic GABL occupation with time-varying tides."""
 
+import json
 from datetime import datetime, timedelta
 
 import numpy as np
@@ -10,6 +11,7 @@ from astropy import units as u
 from gmeterpy.meters.freefall.drop import FreeFallDrop
 from gmeterpy.meters.gabl import corrections
 from gmeterpy.meters.gabl.core import GABLProject
+from gmeterpy.models.ocean_loading import OceanLoadingHarmonics
 
 START = datetime(2025, 1, 1, 12)
 GRAVITY = 981_000_000.0  # µGal
@@ -145,6 +147,56 @@ def test_drop_flags_follow_individual_fits_at_repeated_epochs():
     project.del_correction("c_tide")
     project.filter()
     assert len(project.get_drops(seance="north_1")) == 11
+
+
+def test_ocean_report_follows_replacement_and_removal(tmp_path, monkeypatch):
+    project, _, _ = make_occupation(we_shift=0)
+    site = OceanLoadingHarmonics(
+        point="Test",
+        latitude_deg=np.int64(48),
+        longitude_deg=15,
+        height_above_sea_m=250,
+        model="Synthetic",
+        method="Example",
+        mass_policy="native",
+        constituents=("M2",),
+        coefficients_uGal=(1 - 2j,),
+        attribution=("Example source",),
+    )
+    project.set_correction(
+        "c_ocean",
+        corrections.ocean_loading,
+        time="time",
+        latitude="lat",
+        longitude="lon",
+        elevation="height",
+        harmonics=site,
+    )
+    monkeypatch.chdir(tmp_path)
+
+    def report():
+        project.filter().mean()
+        project._set.proc()
+        with pd.option_context("display.float_format", None):
+            project.report()
+        return json.loads((tmp_path / "ocean_loading.json").read_text(encoding="utf-8"))
+
+    first = report()
+    assert first["source"] == "harmonics"
+    assert first["coefficients_uGal"] == [[1, -2]]
+    assert first["attribution"] == ["Example source"]
+    assert first["instrument_minus_utc_hours"] is None
+
+    project.del_correction("c_ocean", drop=False)
+    assert "c_ocean" in project.data
+    omitted = report()
+    assert omitted["source"] == "omitted"
+    assert "point" not in omitted
+
+    project.set_correction("c_ocean", pd.Series(0.0, index=project.index, name="ocean"))
+    supplied = report()
+    assert supplied["source"] == "supplied"
+    assert "coefficients_uGal" not in supplied
 
 
 def test_modelled_occupation_and_report(tmp_path, monkeypatch):
