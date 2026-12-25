@@ -168,6 +168,7 @@ def eot20_harmonics(
     local_shoreline=None,
     tide_gauge=None,
     local_radius_m=None,
+    spherical_harmonic_degree=None,
 ):
     """Calculate ten ocean loading gravity harmonics from EOT20 ocean heights.
 
@@ -233,6 +234,13 @@ def eot20_harmonics(
         and at most 40,000. Choose it within the area covered by the map
         and represented by the gauge. Supply all three local arguments
         together with `coastline`. By default there is no local replacement.
+    spherical_harmonic_degree : int, optional
+        Maximum degree and order for a finite spherical harmonic sum,
+        0 to 1,439 inclusive.
+        By default use spatial convolution. A supplied degree applies
+        to the global sea-level response. The height adjustment and
+        regional and local terms remain spatial. Check convergence
+        across degrees, especially near abrupt changes in ocean height.
 
     Returns
     -------
@@ -248,8 +256,11 @@ def eot20_harmonics(
 
     Raises
     ------
+    TypeError
+        If `spherical_harmonic_degree` is supplied and is not an integer.
     ValueError
-        If the station, grids or shoreline are invalid, the site is outside
+        If the degree is outside the supported range. Also raised if
+        the station, grids or shoreline are invalid, the site is outside
         the supported area, regional water lacks height data, or a nonzero
         ocean node lies within 90 km and no coastline was supplied.
         Also raised for incomplete local inputs, a dry local disk or
@@ -315,14 +326,24 @@ def eot20_harmonics(
     Earth response
     ~~~~~~~~~~~~~~
 
-    The atlas convolution retains native water heights and their mean. It uses
+    Both methods retain native water heights and their mean. They use
     spherical cell areas on a 6,371 km sphere with half weights at both
     copies of the Greenwich meridian. Direct attraction uses the sensor
     height. The elastic term uses the surface Wang PREM response from
-    `gravity_response` (CE frame, water density 1,027 kg/m³). We sum the
-    constant high-degree tail analytically and taper the remaining series
-    from degree 8,192 to 16,384. Seasonal Sa and Ssa are omitted. No minor
-    constituents are inferred.
+    `gravity_response` (CE frame, water density 1,027 kg/m³). Seasonal Sa
+    and Ssa are omitted. No minor constituents are inferred.
+
+    The default spatial convolution sums the constant high-degree tail
+    analytically and tapers the residual from degree 8,192 to 16,384.
+    With `spherical_harmonic_degree`, sum every degree and order from
+    zero to the chosen limit without a spectral taper or tail. The
+    addition theorem [9]_ gives the contribution of each cell to the
+    ocean height harmonic at the station. Apply the sea-level response
+    [10]_ to these contributions. Add the difference in direct attraction
+    between sensor height and sea level in physical space. With a
+    coastline the global field has the same 40–80 km transition as the
+    default method. The regional mesh still uses spatial convolution.
+    A sharp cutoff can cause ringing near land and sea boundaries.
 
     References
     ----------
@@ -338,6 +359,10 @@ def eot20_harmonics(
     .. [8] Gerrish et al. (2026), SCAR ADD v7.13 high-resolution Antarctic
        coastline polygons, UK Polar Data Centre, CC BY 4.0,
        https://doi.org/10.5285/1c81cf24-576f-43df-be72-a5c7dbb51ffb
+    .. [9] NIST Digital Library of Mathematical Functions, Eq. 14.30.9.
+       https://dlmf.nist.gov/14.30.E9
+    .. [10] Sulzbach et al. (2022), Eq. 8.
+       https://doi.org/10.1007/s00190-022-01609-w
 
     Examples
     --------
@@ -351,6 +376,16 @@ def eot20_harmonics(
     ...     height_above_sea_m=250,
     ... )
     >>> write_blq("A.blq", BLQTable.from_gravity(site))  # doctest: +SKIP
+
+    Calculate an inland station with a finite spherical harmonic sum.
+
+    >>> site = eot20_harmonics(  # doctest: +SKIP
+    ...     "EOT20.zip", point="110A", latitude_deg=55.855,
+    ...     longitude_deg=37.516, height_above_sea_m=153,
+    ...     spherical_harmonic_degree=1120,
+    ... )
+    >>> len(site.constituents)  # doctest: +SKIP
+    10
 
     Prepare regional harmonics and check how far the atlas was extrapolated.
 
@@ -401,4 +436,5 @@ def eot20_harmonics(
         local_shoreline=local_shoreline,
         tide_gauge=tide_gauge,
         local_radius_m=local_radius_m,
+        spherical_harmonic_degree=spherical_harmonic_degree,
     )

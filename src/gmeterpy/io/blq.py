@@ -11,6 +11,7 @@ from typing import NamedTuple
 
 from gmeterpy.models.ocean_loading import OceanLoadingHarmonics
 
+_METHOD_PREFIX = "Integration method: "
 _WAVES = ("M2", "S2", "N2", "K2", "K1", "O1", "P1", "Q1", "MF", "MM", "SSA")
 
 
@@ -266,6 +267,8 @@ class BLQTable:
             the downward coefficient is −A exp(−i g). The predictor applies
             the correction sign. Tilt rows do not enter the result.
             Header lines marked ``Credit:`` provide source attribution.
+            An ``Integration method:`` comment identifies the original
+            calculation. Without it the method is reported as BLQ gravity.
 
         Raises
         ------
@@ -321,7 +324,14 @@ class BLQTable:
             height_above_sea_m=height,
             recorded_elevation_m=recorded_elevation_m,
             model=self.model or _site_model(site.comments),
-            method="BLQ gravity",
+            method=next(
+                (
+                    line.removeprefix(_METHOD_PREFIX)
+                    for line in self.comments
+                    if line.startswith(_METHOD_PREFIX)
+                ),
+                "BLQ gravity",
+            ),
             mass_policy="unspecified",
             constituents=tuple(coefficients),
             coefficients_uGal=tuple(coefficients.values()),
@@ -349,15 +359,20 @@ class BLQTable:
             Missing waves have zero amplitude and the unavailable lag 720.
             The station height is the height above sea level. BLQ has no
             separate field for instrument elevation or integration inputs.
-            Each source credit is retained as a ``Credit:`` header comment.
+            The header retains source credits and records the calculation
+            method, including the cutoff of a finite spherical harmonic
+            sum, in a single ``Integration method:`` comment.
 
         Raises
         ------
         TypeError
             If the argument is not a station gravity solution.
+        ValueError
+            If a label or comment contains a reserved BLQ field.
         """
         if not isinstance(harmonics, OceanLoadingHarmonics):
             raise TypeError("Expected OceanLoadingHarmonics for one station")
+
         values = dict(
             zip(harmonics.constituents, harmonics.coefficients_uGal, strict=True)
         )
@@ -385,7 +400,10 @@ class BLQTable:
             units=("nm/s2",),
             stations=(site,),
             model=harmonics.model,
-            comments=tuple(f"Credit: {line}" for line in harmonics.attribution),
+            comments=(
+                *(f"Credit: {line}" for line in harmonics.attribution),
+                _METHOD_PREFIX + " ".join(harmonics.method.split()),
+            ),
         )
 
 
@@ -495,6 +513,10 @@ def _header(lines):
             "TANGENTL NS",
         ):
             labels.append("RADIAL" if line == "GRAVITY" else line)
+        elif raw.startswith(_METHOD_PREFIX):
+            # The calculation description can mention the downward
+            # gravity response. BLQ amplitudes are still upward positive.
+            comments.append(raw)
         elif re.match(r"(?:SCALE|FACTOR) *:", line):
             raise ValueError("Unsupported BLQ amplitude scale override")
         elif re.search(r"\bGRAVITY\b.*(?:DOWN|NEGATIVE)", line):

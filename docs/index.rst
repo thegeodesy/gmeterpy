@@ -110,6 +110,38 @@ All models support the same regional coastlines and local gauge options.
 The BLQ file records the model and can be used offline with
 ``gabl --ocean-blq``.
 
+Spherical harmonic loading
+~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+By default, ``otl`` integrates ocean heights by spatial convolution.
+To calculate the global sea-level response as a finite spherical
+harmonic sum, specify the maximum degree and order. For example, use
+the same EOT20 archive and station geometry for both calculations.
+
+.. code-block:: sh
+
+   otl --model eot20 EOT20.zip 110A-spatial.blq --station 110A \
+       --lat 55.855 --lon 37.516 --height 153
+   otl --model eot20 EOT20.zip 110A-sh.blq --station 110A \
+       --lat 55.855 --lon 37.516 --height 153 --spherical-harmonics 1120
+
+In Python, pass ``spherical_harmonic_degree=1120`` to the atlas function.
+The BLQ header records the method and degree. The same option works
+with all four atlases. The upper limit is 1,439 for EOT20 and GOT5.5,
+2,879 for DTU23 and 5,399 for FES2022b. Adding RE14 limits the entire
+calculation to degree 1,079.
+
+The sum retains degree zero and degree one and stops at the specified
+degree without tapering. The `sea-level response <https://doi.org/10.1007/s00190-022-01609-w>`_
+uses the same Wang PREM load Love numbers as the default calculation.
+The sensor-height adjustment, regional coastline integration and local
+gauge replacement stay in physical space.
+
+The grid limits describe sampling. A sharp cutoff can produce ringing
+near coastlines. Compare the complex station coefficients at several
+degrees and check them against spatial convolution before selecting a
+cutoff for a survey.
+
 Examples and support
 --------------------
 

@@ -148,6 +148,50 @@ def test_nested_archive_to_gravity_blq(atlas, tmp_path):
     )
 
 
+@pytest.mark.parametrize("degree", [0, 3])
+def test_finite_degree_blq_uses_both_greenwich_half_cells(atlas, tmp_path, degree):
+    # At the antipode P_n(-1) = (-1)^n and the water is directly below
+    # the station at distance 2R + h. Only its direct attraction changes.
+    response = gravity_response(degree)
+    n = response.degree
+    multiplier = np.sum((-1.0) ** n * (2 * n + 1) * response.total.value)
+    multiplier += response.direct[0].value * (2 / (2 + 250 / 6_371_000) ** 2 - 0.5)
+    area = np.sin(np.pi / 8) / 8
+    expected = area * multiplier * (3 - 4j) * np.arange(1, 11)
+    output = tmp_path / "finite.blq"
+
+    otl.main([str(atlas), str(output), *ARGS, "--spherical-harmonics", str(degree)])
+    table = read_blq(output)
+    site = table.gravity_harmonics("Test")
+
+    assert table.model == "EOT20 v1.0.0"
+    assert any(
+        f"Spherical harmonics through degree and order {degree}" in c
+        for c in table.comments
+    )
+    assert f"degree and order {degree}" in site.method
+    assert sum(c.startswith("SHA256 ") for c in table.comments) == 12
+    by_wave = dict(zip(site.constituents, site.coefficients_uGal, strict=True))
+    np.testing.assert_allclose(
+        [by_wave[w] for w in WAVES], expected, atol=1e-14, rtol=0
+    )
+
+
+@pytest.mark.parametrize(
+    ("degree", "message"),
+    [("-1", "nonnegative"), ("4", "exceeds 3"), ("2.5", "invalid int")],
+)
+def test_invalid_degree_leaves_no_blq(atlas, tmp_path, capsys, degree, message):
+    output = tmp_path / "invalid.blq"
+
+    with pytest.raises(SystemExit) as exc:
+        otl.main([str(atlas), str(output), *ARGS, "--spherical-harmonics", degree])
+
+    assert exc.value.code == 2
+    assert message in capsys.readouterr().err
+    assert not output.exists()
+
+
 @pytest.mark.parametrize(
     ("key", "value", "error"),
     [

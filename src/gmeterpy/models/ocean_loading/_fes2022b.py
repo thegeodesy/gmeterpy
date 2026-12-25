@@ -142,6 +142,7 @@ def fes2022b_harmonics(
     local_shoreline=None,
     tide_gauge=None,
     local_radius_m=None,
+    spherical_harmonic_degree=None,
 ):
     """Calculate eleven station gravity harmonics from FES2022b ocean heights.
 
@@ -188,6 +189,13 @@ def fes2022b_harmonics(
     local_radius_m : float, optional
         Radius in metres (0, 40,000] over which the gauge represents
         the water. By default there is no local replacement.
+    spherical_harmonic_degree : int, optional
+        Maximum degree and order for a finite spherical harmonic sum,
+        0 to 5,399 inclusive.
+        By default use spatial convolution. A supplied degree applies
+        to the global sea-level response. The height adjustment and
+        regional and local terms remain spatial. Check convergence
+        across degrees, especially near abrupt changes in ocean height.
 
     Returns
     -------
@@ -199,10 +207,13 @@ def fes2022b_harmonics(
 
     Raises
     ------
+    TypeError
+        If `spherical_harmonic_degree` is supplied and is not an integer.
     OSError
         If an input cannot be read.
     ValueError
-        If any required file is missing, duplicated or differs from the
+        If the degree is outside the supported range. Also raised if
+        any required file is missing, duplicated or differs from the
         supported release, or the geometry, coastline, gauge or regional
         water samples are invalid.
 
@@ -252,4 +263,5 @@ def fes2022b_harmonics(
         local_shoreline=local_shoreline,
         tide_gauge=tide_gauge,
         local_radius_m=local_radius_m,
+        spherical_harmonic_degree=spherical_harmonic_degree,
     )

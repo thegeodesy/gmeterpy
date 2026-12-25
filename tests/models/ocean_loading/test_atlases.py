@@ -132,14 +132,20 @@ def test_each_grid_uses_its_native_antipodal_area(archives, name, calculate):
 
 @pytest.mark.parametrize("name", ["got5.5", "dtu23"])
 @pytest.mark.parametrize("include_long_period", [False, True])
-def test_cli_exports_only_supplied_waves(archives, name, include_long_period, tmp_path):
+@pytest.mark.parametrize("degree", [None, 3])
+def test_cli_exports_only_supplied_waves(
+    archives, name, include_long_period, degree, tmp_path
+):
     output = tmp_path / "Test.blq"
     extra = ["--long-period", str(archives["re14"])] if include_long_period else []
+    if degree is not None:
+        extra += ["--spherical-harmonics", str(degree)]
     calculate = got55_harmonics if name == "got5.5" else dtu23_harmonics
     site = calculate(
         archives[name],
         **SITE,
         long_period=archives["re14"] if include_long_period else None,
+        spherical_harmonic_degree=degree,
     )
 
     otl.main(["--model", name.upper(), str(archives[name]), str(output), *ARGS, *extra])
@@ -147,6 +153,8 @@ def test_cli_exports_only_supplied_waves(archives, name, include_long_period, tm
     restored = table.gravity_harmonics("Test")
 
     assert table.model == site.model
+    assert f"Integration method: {site.method}" in table.comments
+    assert ("Spherical harmonics" in site.method) == (degree is not None)
     assert set(restored.constituents) == set(site.constituents)
     assert any("RE14" in c for c in table.comments) == include_long_period
     assert any("CC BY-NC 4.0" in c for c in table.comments) == (name == "dtu23")

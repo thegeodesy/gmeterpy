@@ -87,18 +87,23 @@ def test_signed_lags_and_antipodal_half_cells(atlas):
         assert dict(site.source_sha256)[f"{wave.lower()}_fes2022.nc"] == digest
 
 
-def test_cli_mixed_files_preserve_source_and_prediction(atlas, tmp_path):
+@pytest.mark.parametrize("degree", [None, 3])
+def test_cli_mixed_files_preserve_source_and_prediction(atlas, tmp_path, degree):
     _compress(atlas / "m2_fes2022.nc")
     (atlas / "sa_fes2022.nc").write_bytes(b"outside BLQ")
     output = tmp_path / "site.blq"
-    direct = fes2022b_harmonics(atlas, **STATION)
+    direct = fes2022b_harmonics(atlas, **STATION, spherical_harmonic_degree=degree)
+    extra = [] if degree is None else ["--spherical-harmonics", str(degree)]
 
-    otl.main([*ARGS, str(atlas), str(output)])
+    otl.main([*ARGS, str(atlas), str(output), *extra])
     table = read_blq(output)
     restored = table.gravity_harmonics("Test")
 
     assert set(restored.constituents) == set(WAVES)
     assert table.model == "FES2022b"
+    assert restored.method == direct.method
+    assert table.comments.count(f"Integration method: {direct.method}") == 1
+    assert ("Spherical harmonics" in direct.method) == (degree is not None)
     assert "Generated using AVISO+ Products" in output.read_text()
     assert "10.24400/527896/A01-2024.004" in output.read_text()
     assert "License_Aviso.pdf" in output.read_text()

@@ -102,6 +102,7 @@ def dtu23_harmonics(
     local_shoreline=None,
     tide_gauge=None,
     local_radius_m=None,
+    spherical_harmonic_degree=None,
 ):
     """Calculate station gravity harmonics from DTU23 ocean elevations.
 
@@ -152,6 +153,13 @@ def dtu23_harmonics(
     local_radius_m : float, optional
         Radius in metres (0, 40,000] over which the gauge represents
         the water. By default there is no local replacement.
+    spherical_harmonic_degree : int, optional
+        Maximum degree and order for a finite spherical harmonic sum,
+        0 to 2,879 inclusive, or at most 1,079 with RE14.
+        By default use spatial convolution. A supplied degree applies
+        to the global sea-level response. The height adjustment and
+        regional and local terms remain spatial. Check convergence
+        across degrees, especially near abrupt changes in ocean height.
 
     Returns
     -------
@@ -163,10 +171,13 @@ def dtu23_harmonics(
 
     Raises
     ------
+    TypeError
+        If `spherical_harmonic_degree` is supplied and is not an integer.
     OSError
         If an input cannot be read.
     ValueError
-        If the atlas release, grid, geometry, shoreline or gauge inputs
+        If the degree is outside the supported range. Also raised if
+        the atlas release, grid, geometry, shoreline or gauge inputs
         are invalid, or a required regional sample is unavailable.
 
     Notes
@@ -223,4 +234,5 @@ def dtu23_harmonics(
         local_shoreline=local_shoreline,
         tide_gauge=tide_gauge,
         local_radius_m=local_radius_m,
+        spherical_harmonic_degree=spherical_harmonic_degree,
     )

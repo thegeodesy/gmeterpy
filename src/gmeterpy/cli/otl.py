@@ -107,6 +107,13 @@ def main(argv=None):
         in the same directory. Without a coastline only inland sites
         within ±66° are supported.
 
+        By default the global load is integrated by spatial convolution.
+        Use ``--spherical-harmonics DEGREE`` to sum the global sea-level
+        response through a specified degree and order. The maximum is
+        1,439 for EOT20 and GOT5.5, 2,879 for DTU23, 5,399 for FES2022b
+        and 1,079 for any combination with RE14. The height adjustment,
+        regional integration and local attraction remain spatial.
+
         With ``--coastline``, optionally supply ``--local-shoreline`` (WGS84
         GeoJSON land polygons), ``--local-radius`` (metres, positive and
         at most 40,000) and ``--tide-gauge`` (a single gauge CSV) together.
@@ -161,6 +168,10 @@ def main(argv=None):
 
         otl --model fes2022b ocean_tide_20241025 110A.blq --station 110A --lat 55.855 --lon 37.516 --height 153
 
+    Calculate the global EOT20 response through degree and order 1,120::
+
+        otl --model eot20 EOT20.zip 110A-sh.blq --spherical-harmonics 1120 --station 110A --lat 55.855 --lon 37.516 --height 153
+
     Use local land polygons and a gauge record at the harbour::
 
         otl --model eot20 EOT20.zip AWI.blq --station AWI --lat 54.17790 --lon 7.89176 --height 2.31 --coastline gshhg.zip --local-shoreline land.geojson --tide-gauge hourly.csv --local-radius 2224
@@ -190,6 +201,15 @@ def main(argv=None):
     )
     parser.add_argument("source", type=Path, help="local model archive or directory")
     parser.add_argument("output", type=Path, help="new gravity BLQ file")
+    parser.add_argument(
+        "--spherical-harmonics",
+        type=int,
+        metavar="DEGREE",
+        help=(
+            "sum the global sea-level response through this degree and order "
+            "(default: spatial convolution). Height and regional terms stay spatial"
+        ),
+    )
     parser.add_argument(
         "--long-period",
         type=Path,
@@ -245,6 +265,9 @@ def main(argv=None):
     model = _MODELS[args.model]
     options = {}
     comments = model.comments
+    if args.spherical_harmonics is not None:
+        options["spherical_harmonic_degree"] = args.spherical_harmonics
+
     if args.long_period is not None:
         if not model.supports_long_period:
             parser.error(f"--long-period is unavailable for {args.model}")
@@ -289,9 +312,8 @@ def main(argv=None):
 
         table = BLQTable.from_gravity(site)
         comments = (
-            *table.comments,
             *comments,
-            site.method,
+            *table.comments,
             f"Water mass policy: {site.mass_policy}",
             "Sensor height above sea in m",
         )
