@@ -7,7 +7,12 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 
 from gmeterpy.io import BLQTable, write_blq
-from gmeterpy.models.ocean_loading import OceanLoadingHarmonics, eot20_harmonics
+from gmeterpy.models.ocean_loading import (
+    OceanLoadingHarmonics,
+    dtu23_harmonics,
+    eot20_harmonics,
+    got55_harmonics,
+)
 
 
 @dataclass(frozen=True)
@@ -17,6 +22,7 @@ class _Model:
     comments: tuple[str, ...] = ()
     supports_coastline: bool = False
     supports_local_attraction: bool = False
+    supports_long_period: bool = False
 
 
 _MODELS = {
@@ -24,13 +30,7 @@ _MODELS = {
         harmonics=eot20_harmonics,
         description=(
             "Supply EOT20.zip, ocean_tides.zip or the ocean_tides directory. "
-            "Run 'gmeterpy-data list' for available atlas and shoreline archives. "
-            "The default is for known inland sites within ±66° latitude. "
-            "With --coastline the latitude limit is ±85°. EOT20 uses FES2014 "
-            "poleward of ±66°. In Antarctica the station must be on mapped "
-            "land. The regional calculation omits water beneath floating ice. "
-            "At coastal sites, add --local-shoreline, --tide-gauge and "
-            "--local-radius to replace nearby height-dependent attraction."
+            "EOT20 uses FES2014 poleward of ±66°."
         ),
         comments=(
             "Ocean heights from https://doi.org/10.17882/79489",
@@ -38,6 +38,36 @@ _MODELS = {
         ),
         supports_coastline=True,
         supports_local_attraction=True,
+    ),
+    "dtu23": _Model(
+        harmonics=dtu23_harmonics,
+        description=(
+            "Supply DTU23_OceanTide.zip (CC BY-NC 4.0). Nearby inland water "
+            "may require --coastline. Add --long-period re14_longperiodtides.tar for Mm, Mf and Ssa."
+        ),
+        comments=(
+            "Q1 O1 P1 K1 N2 M2 S2 K2 from DTU23, O. B. Andersen (2023)",
+            "CC BY-NC 4.0, https://doi.org/10.11583/DTU.23828874.v1",
+            "Water density 1027 kg/m^3",
+        ),
+        supports_coastline=True,
+        supports_local_attraction=True,
+        supports_long_period=True,
+    ),
+    "got5.5": _Model(
+        harmonics=got55_harmonics,
+        description=(
+            "Supply GOT5.5.tar.gz. Add --long-period re14_longperiodtides.tar "
+            "for Mm, Mf and Ssa."
+        ),
+        comments=(
+            "Q1 O1 P1 K1 N2 M2 S2 K2 from GOT5.5, R. D. Ray, NASA GSFC",
+            "https://earth.gsfc.nasa.gov/geo/data/ocean-tide-models",
+            "Water density 1027 kg/m^3",
+        ),
+        supports_coastline=True,
+        supports_local_attraction=True,
+        supports_long_period=True,
     ),
 }
 
@@ -53,12 +83,14 @@ def main(argv=None):
     ----------
     argv : sequence of str, optional
         Arguments after the command name. By default, parse the process
-        command line. Specify ``--model`` (currently ``eot20``), a local atlas
-        path, a new output path, the station name, WGS84 coordinates in
-        degrees and sensor height in metres above the water reference.
-        For EOT20, supply ``--coastline`` to refine nearby water loads
-        at stations within ±85°. Use GSHHG 2.3.7 full-resolution level 1
-        from 60° S northward and SCAR ADD v7.12 or v7.13 high-resolution
+        command line. Specify ``--model`` (``eot20``, ``got5.5`` or
+        ``dtu23``), a local atlas path, a new output path, the station name,
+        WGS84 coordinates in degrees and sensor height in metres above
+        the water reference.
+        For GOT5.5 and DTU23, add ``--long-period`` with the RE14 archive
+        to include Mm, Mf and Ssa. Supply ``--coastline`` to refine nearby
+        water loads at stations within ±85°. Use GSHHG 2.3.7 full-resolution
+        level 1 from 60° S northward and SCAR ADD v7.12 or v7.13 high-resolution
         coastline polygons south of 60° S. Supply the provider ZIP or
         extracted SHP. SCAR also requires the matching DBF surface table
         in the same directory. Without a coastline only inland sites
@@ -110,14 +142,27 @@ def main(argv=None):
         otl --model eot20 EOT20.zip NY.blq --station NY --lat 78.929567 --lon 11.865360 --height 43.791 --coastline gshhg.zip
         otl --model eot20 EOT20.zip SYK.blq --station SYK --lat -69.0067347222222 --lon 39.5856919444444 --height 21.492 --coastline antarctic.zip
 
+    Use the two NASA archives for all eleven BLQ constituents::
+
+        otl --model got5.5 GOT5.5.tar.gz 110A.blq --long-period re14_longperiodtides.tar --station 110A --lat 55.855 --lon 37.516 --height 153
+
     Use local land polygons and a gauge record at the harbour::
 
         otl --model eot20 EOT20.zip AWI.blq --station AWI --lat 54.17790 --lon 7.89176 --height 2.31 --coastline gshhg.zip --local-shoreline land.geojson --tide-gauge hourly.csv --local-radius 2224
     """
     parser = argparse.ArgumentParser(
         description="Calculate ocean tide loading and write gravity BLQ for gabl --ocean-blq.",
-        epilog=" ".join(
-            f"{name.upper()} — {model.description}" for name, model in _MODELS.items()
+        epilog=(
+            "Run 'gmeterpy-data list' for model and shoreline archives. "
+            "Without --coastline, use only known inland sites within ±66°. "
+            "With --coastline the latitude limit is ±85°. In Antarctica the "
+            "station must be on mapped land. The regional calculation omits "
+            "water beneath floating ice. To refine local attraction, supply "
+            "--local-shoreline, --tide-gauge and --local-radius together. "
+            + " ".join(
+                f"{name.upper()} — {model.description}"
+                for name, model in _MODELS.items()
+            )
         ),
         allow_abbrev=False,
     )
@@ -130,6 +175,12 @@ def main(argv=None):
     )
     parser.add_argument("source", type=Path, help="local model archive or directory")
     parser.add_argument("output", type=Path, help="new gravity BLQ file")
+    parser.add_argument(
+        "--long-period",
+        type=Path,
+        metavar="FILE",
+        help="add Mm, Mf and Ssa from RE14 to GOT5.5 or DTU23",
+    )
     parser.add_argument(
         "--coastline",
         type=Path,
@@ -178,6 +229,15 @@ def main(argv=None):
     args = parser.parse_args(argv)
     model = _MODELS[args.model]
     options = {}
+    comments = model.comments
+    if args.long_period is not None:
+        if not model.supports_long_period:
+            parser.error(f"--long-period is unavailable for {args.model}")
+        options["long_period"] = args.long_period
+        comments += (
+            "Mm Mf Ssa from RE14, Ray and Erofeeva (2014), https://doi.org/10.1002/2013JB010830",
+        )
+
     if args.coastline is not None:
         if not model.supports_coastline:
             parser.error(f"--coastline is unavailable for {args.model}")
@@ -213,7 +273,7 @@ def main(argv=None):
         )
 
         comments = (
-            *model.comments,
+            *comments,
             site.method,
             f"Water mass policy: {site.mass_policy}",
             "Sensor height above sea in m",

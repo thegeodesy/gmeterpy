@@ -56,7 +56,15 @@ def test_catalogue_is_offline_and_identifies_each_release(tmp_path, capsys):
     command.main(["list"])
     output = capsys.readouterr().out
 
-    assert set(data.DATASETS) == {"eot20", "gshhg", "scar-7.12", "scar-7.13"}
+    assert set(data.DATASETS) == {
+        "eot20",
+        "dtu23",
+        "got5.5",
+        "re14",
+        "gshhg",
+        "scar-7.12",
+        "scar-7.13",
+    }
     assert len({d.filename for d in data.DATASETS.values()}) == len(data.DATASETS)
     for name, entry in data.DATASETS.items():
         assert name in output and entry.title in output and entry.citation in output

@@ -1,11 +1,8 @@
 """Read the EOT20 v1.0.0 ocean heights and integrate one grid at a time."""
 
-import struct
 import zlib
 from collections import Counter
 from contextlib import contextmanager
-from hashlib import sha256
-from io import BytesIO
 from pathlib import Path
 from shutil import copyfileobj
 from tempfile import TemporaryFile
@@ -14,15 +11,13 @@ from zipfile import Path as ZipPath
 
 import numpy as np
 
-from ._harmonics import MAJOR, OceanLoadingHarmonics, _check_geometry
+from ._atlas import Grid, attribute, integrate_station
+from ._harmonics import MAJOR
 
 WAVES = (*MAJOR, "MM", "MF")
+
 _LAT = np.linspace(-90, 90, 1441)
 _LON = np.linspace(0, 360, 2881)
-
-# Reserve 80 km for unresolved local attraction, plus half the diagonal
-# of a 1/8° cell at the equator (less than 10 km).
-_EXCLUSION_M = 90_000
 
 
 def _folder(archive):
@@ -64,19 +59,12 @@ def _grids(source):
         raise ValueError(f"Invalid EOT20 archive: {exc}") from exc
 
 
-def _attribute(obj, name):
-    value = obj.attrs.get(name, "")
-    if isinstance(value, bytes):
-        value = value.decode()
-    return value.strip() if isinstance(value, str) else ""
-
-
 def _fields(grid, wave):
     """Reject load tides, swapped constituents, packed data and shifted axes."""
     if (
-        _attribute(grid, "project") != "EOT20"
-        or _attribute(grid, "product_version") != "1.0.0"
-        or not _attribute(grid, "title").endswith(", ocean tide component")
+        attribute(grid, "project") != "EOT20"
+        or attribute(grid, "product_version") != "1.0.0"
+        or not attribute(grid, "title").endswith(", ocean tide component")
     ):
         raise ValueError("Expected EOT20 v1.0.0 ocean tide heights")
 
@@ -87,7 +75,7 @@ def _fields(grid, wave):
         field = grid[name]
         if (
             field.shape != axis.shape
-            or _attribute(field, "units") != unit
+            or attribute(field, "units") != unit
             or "scale_factor" in field.attrs
             or "add_offset" in field.attrs
             or not np.allclose(field[:], axis, atol=1e-7, rtol=0)
@@ -103,8 +91,8 @@ def _fields(grid, wave):
         if (
             field.shape != (_LAT.size, _LON.size)
             or field.dtype.kind != "f"
-            or _attribute(field, "long_name") != label
-            or _attribute(field, "units") != unit
+            or attribute(field, "long_name") != label
+            or attribute(field, "units") != unit
             or "scale_factor" in field.attrs
             or "add_offset" in field.attrs
             or not np.all(field.attrs.get("_FillValue", 0) == 0)
@@ -155,85 +143,17 @@ def _integrate(grid, wave, weights, excluded, regional=None):
     return complex(total + local), distance
 
 
-def _read_wave(path, wave, weights, excluded, regional):
-    """Hash exactly the NetCDF bytes used to compute this constituent."""
-    import pyfive
-
-    with path.open("rb") as stream:
-        raw = stream.read(150_000_001)
-    if len(raw) > 150_000_000 or not raw.startswith(b"\x89HDF\r\n\x1a\n"):
-        raise ValueError(f"Expected the EOT20 NetCDF-4 grid {path.name}")
-
-    try:
-        with BytesIO(raw) as buffer, pyfive.File(buffer) as grid:
-            value, distance = _integrate(grid, wave, weights, excluded, regional)
-    except KeyError as exc:
-        raise ValueError(f"Missing EOT20 field in {path.name}: {exc}") from exc
-    # The HDF5 decoder also uses assertions for unsupported record headers.
-    except (
-        AssertionError,
-        struct.error,
-        IndexError,
-        RuntimeError,
-        TypeError,
-        zlib.error,
-    ) as exc:
-        raise ValueError(f"Cannot decode EOT20 grid {path.name}: {exc}") from exc
-
-    return value, distance, (path.name, sha256(raw).hexdigest())
-
-
-def _station_coefficients(
-    source, latitude_deg, longitude_deg, height_m, coastline, local
-):
-    """Prepare the ten native gravity waves with their grid and response hashes."""
-    from ._convolution import station_weights
-
-    method = "Spherical convolution with Wang PREM and finite-height attraction"
-    regional = None
-    shoreline = None
-    if coastline is not None:
-        from ._coastline import regional_land
-        from ._regional import regional_water
-
-        is_land, shoreline = regional_land(coastline, latitude_deg, longitude_deg)
-        regional = regional_water(
-            is_land, _LAT, _LON, latitude_deg, longitude_deg, height_m, local
-        )
-        method += f", {shoreline.description} (40-80 km taper)"
-        if abs(latitude_deg) > 66:
-            method += ". EOT20 uses FES2014 poleward of 66 degrees"
-
+def _ocean_files(source):
+    """Read only the requested ocean heights, one NetCDF member at a time."""
     with _grids(source) as folder:
-        paths = {wave: folder / f"{wave}_ocean_eot20.nc" for wave in WAVES}
-        for path in paths.values():
+        for wave in WAVES:
+            path = folder / f"{wave}_ocean_eot20.nc"
             if not path.is_file():
                 raise FileNotFoundError(f"Missing EOT20 ocean tide grid: {path}")
 
-        weights, excluded, sources = station_weights(
-            _LAT,
-            _LON,
-            latitude_deg,
-            longitude_deg,
-            height_m,
-            _EXCLUSION_M,
-            regional=regional is not None,
-        )
-        if shoreline is not None:
-            sources += shoreline.sources
-
-        values = []
-        distances = []
-        for wave, path in paths.items():
-            value, distance, digest = _read_wave(
-                path, wave, weights, excluded, regional
-            )
-            values.append(value)
-            if distance is not None:
-                distances.append(distance)
-            sources += (digest,)
-
-    return tuple(values), sources, max(distances, default=None), method
+            with path.open("rb") as stream:
+                raw = stream.read(150_000_001)
+            yield wave, path.name, raw
 
 
 def eot20_harmonics(
@@ -460,68 +380,25 @@ def eot20_harmonics(
     ...     local_radius_m=2224,
     ... )
     """
-    if (
-        not isinstance(point, str)
-        or not point
-        or point.strip() != point
-        or point.startswith("$$")
-        or "," in point
-        or "lon/lat" in point.lower()
-        or point.splitlines() != [point]
-    ):
-        raise ValueError("Expected a single-line station name suitable for BLQ")
-
-    _check_geometry(
-        latitude_deg, longitude_deg, height_above_sea_m, recorded_elevation_m
+    grid = Grid(
+        latitude=_LAT,
+        longitude=_LON,
+        exclusion_m=90_000,
+        waves=WAVES,
+        files=_ocean_files(source),
+        integrate=_integrate,
     )
-    if abs(latitude_deg) > 85:
-        raise ValueError("Regional EOT20 integration is limited to ±85° latitude")
-    if coastline is None and abs(latitude_deg) > 66:
-        raise ValueError("EOT20 stations beyond ±66° require a regional coastline")
-    if height_above_sea_m < 0:
-        raise ValueError("Expected a nonnegative sensor height above sea level")
-
-    local = None
-    inputs = (local_shoreline, tide_gauge, local_radius_m)
-    if any(value is not None for value in inputs):
-        if coastline is None or any(value is None for value in inputs):
-            raise ValueError(
-                "Local attraction requires coastline, local_shoreline, tide_gauge and local_radius_m"
-            )
-        from ._local import local_attraction
-
-        local = local_attraction(
-            local_shoreline,
-            tide_gauge,
-            local_radius_m,
-            latitude_deg,
-            longitude_deg,
-            height_above_sea_m,
-        )
-
-    values, sources, distance, method = _station_coefficients(
-        source,
-        float(latitude_deg),
-        float(longitude_deg),
-        float(height_above_sea_m),
-        coastline,
-        local,
-    )
-    if local is not None:
-        method += ". " + local.method
-        sources += local.sources
-
-    return OceanLoadingHarmonics(
+    return integrate_station(
+        [grid],
+        model="EOT20 v1.0.0",
+        polar_note="EOT20 uses FES2014 poleward of 66 degrees",
         point=point,
         latitude_deg=latitude_deg,
         longitude_deg=longitude_deg,
         height_above_sea_m=height_above_sea_m,
         recorded_elevation_m=recorded_elevation_m,
-        model="EOT20 v1.0.0",
-        method=method,
-        mass_policy="native",
-        constituents=WAVES,
-        coefficients_uGal=values,
-        source_sha256=sources,
-        max_extrapolation_km=distance,
+        coastline=coastline,
+        local_shoreline=local_shoreline,
+        tide_gauge=tide_gauge,
+        local_radius_m=local_radius_m,
     )

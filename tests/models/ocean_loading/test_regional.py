@@ -132,10 +132,14 @@ def test_two_copies_of_greenwich_and_wave_specific_support():
     both, gap = water.integrate(heights, "M2")
     one, _ = water.integrate(np.array([[0, 0, -8j]]), "MF")
     cancelled, _ = water.integrate(np.array([[1.0, 0.0, -1.0]]), "MM")
+    supported_zero, _ = water.integrate(
+        np.array([[0, 0, -8j]]), "M2", support=np.array([[True, False, True]])
+    )
 
     assert water.rows == slice(1, 2)
     assert both == pytest.approx(water.weights.sum() * (3 - 4j))
     assert one == pytest.approx(water.weights.sum() * -8j)
+    assert supported_zero == pytest.approx(water.weights.sum() * -4j)
     assert cancelled == 0j
     assert gap > 0
     np.testing.assert_array_equal(heights, [[6, 0, -8j]])

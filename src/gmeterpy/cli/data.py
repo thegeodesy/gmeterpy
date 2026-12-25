@@ -17,7 +17,7 @@ def main(argv=None):
         command line. Use ``list`` for releases, download sizes and credits.
         Use ``fetch NAME ...`` to download missing archives and ``check NAME ...``
         for offline verification. Both accept ``--cache-dir DIR``, overriding
-        ``GMETERPY_DATA`` and the platform cache. To verify one ZIP in place,
+        ``GMETERPY_DATA`` and the platform cache. To verify one archive in place,
         use ``check NAME --file PATH`` instead of selecting a cache.
 
     Returns
@@ -25,7 +25,7 @@ def main(argv=None):
     None
         Print the catalogue or one absolute path per verified archive to
         standard output, in argument order. Only ``fetch`` can access the
-        network. It stores the original ZIP and reports progress on an
+        network. It stores the original archive and reports progress on an
         interactive standard error stream. A failure stops the batch and
         leaves any previously verified files in place.
 
@@ -68,7 +68,7 @@ def main(argv=None):
         )
         if command == "check":
             location.add_argument(
-                "--file", type=Path, help="check one original provider ZIP in place"
+                "--file", type=Path, help="check one original provider archive in place"
             )
 
     args = parser.parse_args(argv)

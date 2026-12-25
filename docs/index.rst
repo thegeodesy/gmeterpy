@@ -39,7 +39,7 @@ the EOT20 atlas and the GSHHG shoreline before going into the field.
 
    $ gmeterpy-data fetch eot20 gshhg
 
-Pooch checks each original ZIP against its registered SHA-256. Set
+Pooch checks each original archive against its registered SHA-256. Set
 ``GMETERPY_DATA`` to choose a shared cache or use ``--cache-dir DIR`` for
 one command. A mismatched file stays in place. Move it aside before
 fetching a fresh copy.
@@ -55,9 +55,40 @@ pass them directly to ``otl``.
        --lat 78.929567 --lon 11.865360 --height 43.791 --coastline "$coast"
 
 For Antarctica, fetch ``scar-7.12`` or ``scar-7.13`` as the shoreline.
-To verify an existing provider ZIP without copying it into the cache,
+To verify an existing provider archive without copying it into the cache,
 run ``gmeterpy-data check eot20 --file EOT20.zip``. The equivalent Python
 functions are ``gmeterpy.data.fetch`` and ``gmeterpy.data.check``.
+
+For all eleven standard BLQ constituents, combine the eight principal
+waves from `NASA GOT5.5 <https://earth.gsfc.nasa.gov/geo/data/ocean-tide-models>`_
+with Mm, Mf and Ssa from the separate RE14 archive.
+
+.. code-block:: sh
+
+   gmeterpy-data fetch got5.5 re14 &&
+   atlas=$(gmeterpy-data check got5.5) &&
+   long_period=$(gmeterpy-data check re14) &&
+   otl --model got5.5 "$atlas" 110A.blq --long-period "$long_period" \
+       --station 110A --lat 55.855 --lon 37.516 --height 153
+
+The `DTU23 atlas <https://doi.org/10.11583/DTU.23828874.v1>`_ is available
+under `CC BY-NC 4.0 <https://creativecommons.org/licenses/by-nc/4.0/>`_.
+Even at inland stations, DTU23 can have water nodes within 85 km.
+Use the regional coastline at 110A to resolve the nearby land mask.
+
+.. code-block:: sh
+
+   gmeterpy-data fetch dtu23 gshhg &&
+   atlas=$(gmeterpy-data check dtu23) &&
+   coast=$(gmeterpy-data check gshhg) &&
+   otl --model dtu23 "$atlas" 110A-dtu23.blq --station 110A \
+       --lat 55.855 --lon 37.516 --height 153 --coastline "$coast"
+
+The ``--long-period`` option adds RE14 to either GOT5.5 or DTU23.
+EOT20 supplies its own Mm and Mf and leaves Ssa absent.
+All models support the same regional coastlines and local gauge options.
+The BLQ file records the model and can be used offline with
+``gabl --ocean-blq``.
 
 Examples and support
 --------------------
