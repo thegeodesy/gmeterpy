@@ -175,7 +175,10 @@ def test_reject_incompatible_metadata(atlas, field, key, value, error):
             )
 
 
-def test_regional_signed_phase_and_local_replacement(atlas, monkeypatch, tmp_path):
+@pytest.mark.parametrize("mode", ["height", "full"])
+def test_regional_signed_phase_and_local_replacement(
+    atlas, monkeypatch, tmp_path, mode
+):
     def island(*args):
         return lambda lon, lat: np.abs(lon) < 0.1, _coastline._GSHHG
 
@@ -188,19 +191,35 @@ def test_regional_signed_phase_and_local_replacement(atlas, monkeypatch, tmp_pat
 
     regional = fes2022b_harmonics(atlas, **site)
     local = fes2022b_harmonics(
-        atlas, **site, local_shoreline=survey, tide_gauge=gauge, local_radius_m=2000
+        atlas,
+        **site,
+        local_integration=mode,
+        local_shoreline=survey,
+        tide_gauge=gauge,
+        local_radius_m=2000,
+        diagnostics=True,
     )
 
     assert regional.max_extrapolation_km == local.max_extrapolation_km
     assert regional.max_extrapolation_km > 0
     assert regional.coefficients_uGal[5].imag > 0
-    assert [
+    changed = [
         wave
         for wave, before, after in zip(
             WAVES, regional.coefficients_uGal, local.coefficients_uGal, strict=True
         )
         if before != after
-    ] == ["M2"]
+    ]
+    if mode == "height":
+        assert changed == ["M2"]
+    else:
+        assert tuple(changed) == WAVES
+        assert local.diagnostics[5].local_height_increment_uGal.imag < 0
+        assert local.diagnostics[-2].local_height_increment_uGal.imag > 0
+        assert local.diagnostics[-1].local_source == "atlas"
+        ssa = local.diagnostics[-1].local_height_increment_uGal
+        assert ssa.real < 0
+        assert ssa.imag == pytest.approx(0, abs=1e-12)
 
 
 @pytest.mark.parametrize("duplicate", [True, False])

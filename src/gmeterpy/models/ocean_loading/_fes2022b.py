@@ -142,6 +142,7 @@ def fes2022b_harmonics(
     local_shoreline=None,
     tide_gauge=None,
     local_radius_m=None,
+    local_integration="height",
     spherical_harmonic_degree=None,
     mass_policy="native",
     diagnostics=False,
@@ -181,16 +182,25 @@ def fes2022b_harmonics(
         is beyond ±66°. The station must lie on mapped land.
     local_shoreline : str or path-like, optional
         WGS84 GeoJSON land polygons within the local disk. The remaining
-        area is treated as tidal water. Supply together with `coastline`,
-        `tide_gauge` and `local_radius_m`.
+        area is treated as tidal water. Supply together with `coastline`
+        and `local_radius_m`.
     tide_gauge : str or path-like, optional
         CSV of water levels in metres at UTC epochs spanning at least
         365 days within final IERS B, or amplitudes in metres and
         Greenwich lags in degrees. See `eot20_harmonics` for the format
         and the assumptions of the gauge fit.
     local_radius_m : float, optional
-        Radius in metres (0, 40,000] over which the gauge represents
-        the water. By default there is no local replacement.
+        Radius of the surveyed disk in metres (0, 40,000]. Choose a
+        disk represented by the gauge if one is supplied. Omit the
+        local inputs to keep the regional or inland solution.
+    local_integration : {"height", "full"}, optional
+        The default ``"height"`` mode requires a gauge for local work
+        and replaces only the height increment of the supplied waves.
+        With ``"full"``, supply both shorelines and the radius to recompute
+        attraction and elastic loading for every wave in the disk.
+        Optional gauge heights are uniform for the supplied principal
+        waves. Other waves use the nearest supported atlas heights.
+        See `eot20_harmonics` for the integration and its limitations.
     spherical_harmonic_degree : int, optional
         Maximum degree and order for a finite spherical harmonic sum,
         0 to 5,399 inclusive.
@@ -202,14 +212,15 @@ def fes2022b_harmonics(
         Keep the published heights by default. With ``"wet"``, subtract
         each constituent's area-weighted complex mean over the wet nodes
         of its source grid.
-        The same offset applies to regional atlas samples. Local gauge
-        heights are unchanged. See `eot20_harmonics` for the assumptions.
+        Apply the same offset to regional and local atlas samples.
+        Gauge heights are unchanged. See `eot20_harmonics` for the assumptions.
     diagnostics : bool, optional
         Set True to retain one `OceanLoadingDiagnostic` per constituent
         in the result's `diagnostics` tuple. Each record gives the terms
         in µGal, wet area fraction, source water balance in cm and
-        regional sampling distance in km. This requires extra work and
-        memory during integration. The default is False.
+        sampling distance in km. Full local integration also reports
+        the source and contributions of the surveyed disk. Diagnostics
+        require extra work and memory. The default is False.
 
     Returns
     -------
@@ -227,10 +238,11 @@ def fes2022b_harmonics(
     OSError
         If an input cannot be read.
     ValueError
-        If the mass policy or degree is unsupported. Also raised if
-        any required file is missing, duplicated or differs from the
-        supported release, or the geometry, coastline, gauge or regional
-        water samples are invalid.
+        If the local mode, mass policy or degree is unsupported, any
+        file is missing, duplicated or differs from the supported
+        release, or the geometry, coastline or gauge data are invalid.
+        Also raised for incomplete local inputs, an unresolved disk or
+        missing samples.
 
     Notes
     -----
@@ -244,8 +256,8 @@ def fes2022b_harmonics(
     Wang PREM response in the CE frame and finite-height attraction as
     `eot20_harmonics`. The regional mesh replaces the atlas inside 40 km
     and tapers to zero at 80 km. Water beneath floating ice is omitted.
-    A gauge replaces only the height-dependent attraction of selected
-    principal waves. Mm, Mf and Ssa always come from FES2022b.
+    Mm, Mf and Ssa always use FES2022b heights, with the detailed
+    shoreline in full mode and the regional mesh in height mode.
 
     References
     ----------
@@ -278,6 +290,7 @@ def fes2022b_harmonics(
         local_shoreline=local_shoreline,
         tide_gauge=tide_gauge,
         local_radius_m=local_radius_m,
+        local_integration=local_integration,
         spherical_harmonic_degree=spherical_harmonic_degree,
         mass_policy=mass_policy,
         diagnostics=diagnostics,

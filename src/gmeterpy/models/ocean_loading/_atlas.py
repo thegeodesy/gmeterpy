@@ -108,6 +108,9 @@ class HeightIntegral:
             self.row_heights = np.empty(weights.shape[0], dtype=complex)
             self.removed = 0j
             self.replacement = 0j
+            self.local_terms = np.zeros(3, dtype=complex)
+            self.local_source = None
+            self.local_distance = None
 
     def add(self, rows, height, wet=None):
         """Sum one strip of complex heights in cm with dry nodes set to zero."""
@@ -165,6 +168,11 @@ class HeightIntegral:
             applied_mean_cm=complex(self.mean),
             mass_residual_cm=complex(residual),
             max_extrapolation_km=distance,
+            local_source=self.local_source,
+            local_surface_attraction_uGal=complex(self.local_terms[0]),
+            local_elastic_uGal=complex(self.local_terms[1]),
+            local_height_increment_uGal=complex(self.local_terms[2]),
+            max_local_extrapolation_km=self.local_distance,
         )
 
 
@@ -223,6 +231,7 @@ def integrate_station(
     local_shoreline,
     tide_gauge,
     local_radius_m,
+    local_integration="height",
     spherical_harmonic_degree=None,
     mass_policy="native",
     diagnostics=False,
@@ -264,9 +273,20 @@ def integrate_station(
     if height_above_sea_m < 0:
         raise ValueError("Expected a nonnegative sensor height above sea level")
 
+    if not isinstance(local_integration, str) or local_integration not in (
+        "height",
+        "full",
+    ):
+        raise ValueError("Expected local_integration to be 'height' or 'full'")
+
     inputs = (local_shoreline, tide_gauge, local_radius_m)
     has_local = any(value is not None for value in inputs)
-    if has_local and (coastline is None or any(value is None for value in inputs)):
+    if local_integration == "full":
+        if coastline is None or local_shoreline is None or local_radius_m is None:
+            raise ValueError(
+                "Full local integration requires coastline, local_shoreline and local_radius_m"
+            )
+    elif has_local and (coastline is None or any(value is None for value in inputs)):
         raise ValueError(
             "Local attraction requires coastline, local_shoreline, tide_gauge and local_radius_m"
         )
@@ -291,6 +311,7 @@ def integrate_station(
             latitude_deg,
             longitude_deg,
             height_above_sea_m,
+            integration=local_integration,
         )
 
     lat = float(latitude_deg)

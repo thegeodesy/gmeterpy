@@ -169,6 +169,7 @@ def eot20_harmonics(
     local_shoreline=None,
     tide_gauge=None,
     local_radius_m=None,
+    local_integration="height",
     spherical_harmonic_degree=None,
     mass_policy="native",
     diagnostics=False,
@@ -234,9 +235,18 @@ def eot20_harmonics(
         nodal modulation before supplying these constants.
     local_radius_m : float, optional
         Radius of the station-centred disk in metres, greater than zero
-        and at most 40,000. Choose it within the area covered by the map
-        and represented by the gauge. Supply all three local arguments
-        together with `coastline`. By default there is no local replacement.
+        and at most 40,000. Supply with `coastline` and `local_shoreline`.
+        The survey must cover the disk, and any gauge must represent
+        water throughout it. Omit the local inputs for a regional or
+        inland calculation.
+    local_integration : {"height", "full"}, optional
+        With local inputs, the default ``"height"`` requires `tide_gauge`
+        and replaces only the height increment of the supplied waves.
+        Choose ``"full"`` to integrate all three gravity terms in the
+        surveyed disk for every wave. This requires the two shorelines
+        and the radius. If supplied, the gauge sets a uniform complex
+        height for each of its principal waves. Other waves, including
+        Mm and Mf, use the nearest supported EOT20 heights.
     spherical_harmonic_degree : int, optional
         Maximum degree and order for a finite spherical harmonic sum,
         0 to 1,439 inclusive.
@@ -248,14 +258,15 @@ def eot20_harmonics(
         Keep the published heights by default. With ``"wet"``, subtract
         each constituent's area-weighted complex mean over the wet nodes
         of its source grid.
-        The same offset applies to regional atlas samples. Local gauge
-        heights are unchanged. See the notes below for the assumptions.
+        Apply the same offset to regional and local atlas samples.
+        Gauge heights are unchanged. See the notes below for the assumptions.
     diagnostics : bool, optional
         Set True to retain one `OceanLoadingDiagnostic` per constituent
         in the result's `diagnostics` tuple. Each record gives the terms
         in µGal, wet area fraction, source water balance in cm and
-        regional sampling distance in km. This requires extra work and
-        memory during integration. The default is False.
+        sampling distance in km. Full local integration also reports
+        the source and contributions of the surveyed disk. Diagnostics
+        require extra work and memory. The default is False.
 
     Returns
     -------
@@ -266,8 +277,9 @@ def eot20_harmonics(
         ten grids and the two load Love number tables. Regional results
         also include the shoreline file digests and ``max_extrapolation_km``,
         the greatest sample-to-atlas distance across the ten waves.
-        A local solution records the disk radius, replaced waves, gauge
-        method, planar response in µGal/m and digests of the local inputs.
+        A local solution records the integration mode, disk radius,
+        local input digests and any gauge waves and fit method. Height-only
+        solutions also include the planar response in µGal/m.
 
     Raises
     ------
@@ -279,8 +291,9 @@ def eot20_harmonics(
         the station, grids or shoreline are invalid, the site is outside
         the supported area, regional water lacks height data, or a nonzero
         ocean node lies within 90 km and no coastline was supplied.
-        Also raised for incomplete local inputs, a dry local disk or
-        observations that cannot resolve the fitted constituents.
+        Also raised for an unknown local mode, incomplete local inputs,
+        a dry or unresolved disk or observations that cannot resolve
+        the fitted constituents.
     OSError
         If inputs cannot be read or temporary storage is unavailable.
     RuntimeError
@@ -312,29 +325,42 @@ def eot20_harmonics(
     ice. Check the mapped ice front and nearby water against local
     observations and include the ice in any local dry-area polygons.
 
-    Local attraction
-    ~~~~~~~~~~~~~~~~
+    Local shoreline integration
+    ~~~~~~~~~~~~~~~~~~~~~~~~~~~
     At a harbour the height of the sensor above nearby water can dominate
-    the attraction [5]_. For each supplied principal wave, first subtract
-    the attraction at sensor height minus that at sea level in the disk,
-    using the original regional cells and fractional boundary ring. Then
-    add the attraction of a uniform local tide with the gauge amplitude
-    and lag. The surface attraction and elastic loading remain regional.
-    Unlisted waves and both long-period terms Mm and Mf are unchanged.
+    the attraction [5]_. Both modes join the projected vertices by
+    straight segments in a WGS84 azimuthal equidistant plane centred at
+    the station. They assume a fixed shoreline and linear response about
+    mean sea level. Neither resolves intertidal flooding or drying.
 
-    The local water response is G times density times the solid angle
-    subtended by water at the sensor [6]_. The calculation joins projected
-    vertices by straight segments in a WGS84 azimuthal equidistant plane.
-    It assumes a horizontal surface, a fixed shoreline and a linear
-    response about mean sea level. It cannot account for drying flats,
-    nonlinear attraction or spatial phase changes across the disk.
+    In height mode, subtract the regional height increment inside the
+    disk for each supplied principal wave. Add the planar attraction of
+    a uniform tide with the gauge amplitude and lag. Surface attraction
+    and elastic loading remain regional. Unlisted waves are unchanged.
+
+    In full mode, retain only the regional area outside the disk,
+    splitting the boundary ring by spherical area. Integrate sea-level
+    attraction, elastic loading and the change in attraction at sensor
+    height on the detailed water mask. Sample 480 logarithmically
+    spaced rings from the closest water to the disk edge at 1,440
+    azimuths. The spherical kernels use the projected radii as arc
+    lengths. Each wet midpoint without a gauge height uses the same
+    nearest-node search as the regional mesh. Small channels can fall
+    between midpoints. Check the mapped water and sampling distances,
+    especially near barriers and on coarse long-period grids.
+
+    For a uniform gauge tide the planar response is G times density
+    times the solid angle subtended by the water [6]_. In full mode
+    its polygon integral replaces the planar part of the midpoint sum,
+    retaining the spherical remainder. A single gauge cannot represent
+    phase or amplitude gradients across the disk.
 
     For observations the fit uses equal weights, a constant, a trend
     and 31 harmonics with the same UT1, TT and FES nodal convention as
     `ocean_loading`. The additional lines are Mm, Mf, MSf, Mtm, M1, S1,
     J1, OO1, 2N2, Mu2, Nu2, L2, T2, MN4, M4, MS4, S4, M6, 2MS6, 2SM6,
     M8, Sa and Ssa. They absorb other water-level variations during the
-    fit. Only the eight principal waves enter the local gravity term.
+    fit. Only the eight principal waves use the fitted gauge heights.
     The fit rejects a design condition number of 1,000 or more. Screen
     observations for datum shifts, missing-value codes and outliers
     before use. The first pyTMD import may create its cache directory.
@@ -346,7 +372,7 @@ def eot20_harmonics(
     ``mass_policy="wet"``, the area-weighted sum of complex water heights
     vanishes on that mask before regional refinement. This assumes a
     closed ocean and constant water density. The mean also shifts the
-    sampled regional heights, even when a wet height becomes zero. A
+    sampled regional and local atlas heights, even at a wet zero. A
     refined coastline or a gauge can change the final mass integral.
 
     Cell areas use a 6,371 km sphere with half weights at both
@@ -440,6 +466,18 @@ def eot20_harmonics(
     ...     local_shoreline="land.geojson", tide_gauge="hourly.csv",
     ...     local_radius_m=2224,
     ... )
+
+    Use the same map with atlas heights alone. Inspect the source of
+    the M2 tide before exporting the harmonics for GABL.
+
+    >>> island = eot20_harmonics(  # doctest: +SKIP
+    ...     "EOT20.zip", point="AWI", latitude_deg=54.17790, longitude_deg=7.89176,
+    ...     height_above_sea_m=2.31, coastline="gshhg.zip",
+    ...     local_shoreline="land.geojson", local_radius_m=2224,
+    ...     local_integration="full", diagnostics=True,
+    ... )
+    >>> island.diagnostics[island.constituents.index("M2")].local_source  # doctest: +SKIP
+    'atlas'
     """
     grid = Grid(
         latitude=_LAT,
@@ -462,6 +500,7 @@ def eot20_harmonics(
         local_shoreline=local_shoreline,
         tide_gauge=tide_gauge,
         local_radius_m=local_radius_m,
+        local_integration=local_integration,
         spherical_harmonic_degree=spherical_harmonic_degree,
         mass_policy=mass_policy,
         diagnostics=diagnostics,

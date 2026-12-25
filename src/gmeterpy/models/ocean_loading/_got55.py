@@ -132,6 +132,7 @@ def got55_harmonics(
     local_shoreline=None,
     tide_gauge=None,
     local_radius_m=None,
+    local_integration="height",
     spherical_harmonic_degree=None,
     mass_policy="native",
     diagnostics=False,
@@ -178,7 +179,7 @@ def got55_harmonics(
         rejects wet nodes within 90 km (GOT5.5) or 94 km (RE14).
     local_shoreline : str or path-like, optional
         Detailed WGS84 GeoJSON land polygons covering the local disk.
-        Supply together with `coastline`, `tide_gauge` and `local_radius_m`.
+        Supply together with `coastline` and `local_radius_m`.
         All remaining area in the disk is treated as tidal water.
     tide_gauge : str or path-like, optional
         CSV of water levels in metres at UTC epochs spanning at least
@@ -186,8 +187,17 @@ def got55_harmonics(
         and Greenwich phase lags in degrees. See `eot20_harmonics` for
         the shared format, observation screening and fit assumptions.
     local_radius_m : float, optional
-        Radius in metres (0, 40,000] over which the gauge represents
-        the water surface. By default there is no local replacement.
+        Radius of the surveyed disk in metres (0, 40,000]. Choose a
+        disk represented by the gauge if one is supplied. Omit the
+        local inputs to keep the regional or inland solution.
+    local_integration : {"height", "full"}, optional
+        The default ``"height"`` mode requires a gauge for local work
+        and replaces only the height increment of the supplied waves.
+        With ``"full"``, supply both shorelines and the radius to recompute
+        attraction and elastic loading for every wave in the disk.
+        Optional gauge heights are uniform for the supplied principal
+        waves. Other waves use the nearest supported atlas heights.
+        See `eot20_harmonics` for the integration and its limitations.
     spherical_harmonic_degree : int, optional
         Maximum degree and order for a finite spherical harmonic sum,
         0 to 1,439 inclusive, or at most 1,079 with RE14.
@@ -199,14 +209,15 @@ def got55_harmonics(
         Keep the published heights by default. With ``"wet"``, subtract
         each constituent's area-weighted complex mean over the wet nodes
         of its source grid, including the separate RE14 grid when used.
-        The same offset applies to regional atlas samples. Local gauge
-        heights are unchanged. See `eot20_harmonics` for the assumptions.
+        Apply the same offset to regional and local atlas samples.
+        Gauge heights are unchanged. See `eot20_harmonics` for the assumptions.
     diagnostics : bool, optional
         Set True to retain one `OceanLoadingDiagnostic` per constituent
         in the result's `diagnostics` tuple. Each record gives the terms
         in µGal, wet area fraction, source water balance in cm and
-        regional sampling distance in km. This requires extra work and
-        memory during integration. The default is False.
+        sampling distance in km. Full local integration also reports
+        the source and contributions of the surveyed disk. Diagnostics
+        require extra work and memory. The default is False.
 
     Returns
     -------
@@ -225,10 +236,10 @@ def got55_harmonics(
     OSError
         If an input cannot be read.
     ValueError
-        If the mass policy or degree is unsupported. Also raised if
-        the files do not match the registered products, a station or
-        grid is invalid, a required shoreline or regional sample is
-        missing, or the local gauge inputs are incomplete or unusable.
+        If the local mode, mass policy or degree is unsupported, the
+        files differ from the registered products, or the station,
+        grids, shorelines or gauge data are invalid. Also raised for
+        incomplete local inputs, an unresolved disk or missing samples.
 
     Notes
     -----
@@ -243,9 +254,9 @@ def got55_harmonics(
     Wang PREM response in the CE frame from `gravity_response`. As in
     `eot20_harmonics`, the regional mesh replaces the atlas inside 40 km
     and tapers to zero at 80 km. It omits water beneath floating ice.
-    A gauge replaces only the height-dependent attraction of the
-    selected principal waves. All three RE14 waves retain the regional
-    calculation. No precomputed load displacement is added.
+    In full mode all three RE14 waves use the detailed shoreline with
+    heights sampled from their own grid. In height mode they retain
+    the regional calculation. No precomputed load displacement is added.
 
     References
     ----------
@@ -279,6 +290,7 @@ def got55_harmonics(
         local_shoreline=local_shoreline,
         tide_gauge=tide_gauge,
         local_radius_m=local_radius_m,
+        local_integration=local_integration,
         spherical_harmonic_degree=spherical_harmonic_degree,
         mass_policy=mass_policy,
         diagnostics=diagnostics,

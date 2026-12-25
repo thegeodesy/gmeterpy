@@ -9,8 +9,13 @@ import shapely
 from pyproj import Proj
 
 from gmeterpy.models.ocean_loading import eot20_harmonics
-from gmeterpy.models.ocean_loading._convolution import plane_response
-from gmeterpy.models.ocean_loading._local import LocalAttraction, _solid_angle, _water
+from gmeterpy.models.ocean_loading._convolution import gravity_weights, plane_response
+from gmeterpy.models.ocean_loading._local import (
+    LocalAttraction,
+    _solid_angle,
+    _water,
+    local_attraction,
+)
 from gmeterpy.models.ocean_loading._regional import _water_nodes, regional_water
 
 
@@ -79,6 +84,112 @@ def test_island_with_a_uniform_tide():
 
     expected = 2 * np.pi * 10 * (1 / np.hypot(10, 50) - 1 / np.hypot(10, 1000))
     assert angle == pytest.approx(expected, rel=3e-7)
+
+
+@pytest.mark.parametrize("height", [0, 10])
+def test_full_gauge_attraction_of_a_spherical_annulus(tmp_path, height):
+    # A 1 m tide with 90° lag surrounds a circular island of radius 50 m.
+    project = Proj(proj="aeqd", ellps="WGS84", lat_0=0, lon_0=0)
+    x, y = shapely.Point(0, 0).buffer(50, quad_segs=1024).exterior.xy
+    lon, lat = project(x, y, inverse=True)
+    survey = tmp_path / "land.geojson"
+    survey.write_text(shapely.to_geojson(shapely.Polygon(zip(lon, lat, strict=True))))
+    gauge = tmp_path / "harbour.csv"
+    gauge.write_text("constituent,amplitude_m,greenwich_lag_deg\nM2,1,90\n")
+
+    disk = local_attraction(survey, gauge, 1000, 0, 0, height, integration="full")
+    surface, elastic, increment = disk.gauge_terms["M2"]
+
+    # Integrate Newtonian attraction analytically in the dimensionless
+    # slant range from the instrument to each edge of the annulus.
+    def primitive(radius, elevation):
+        e = elevation / 6_371_000
+        chord = 2 * np.sin(radius / (2 * 6_371_000))
+        distance = np.hypot(np.sqrt(1 + e) * chord, e)
+        return (distance - e * (2 + e) / distance) / (2 * (1 + e) ** 2)
+
+    def attraction(elevation):
+        scale = 2 * np.pi * 6.67428e-11 * 1027 * 1e8
+        return -1j * scale * (primitive(1000, elevation) - primitive(50, elevation))
+
+    assert surface == pytest.approx(attraction(0), rel=1e-6)
+    assert abs(elastic) > 0
+    atlas_direct = -100j * (disk.components[0] + disk.components[2]).sum()
+    assert atlas_direct == pytest.approx(attraction(height), rel=2e-5)
+    if height:
+        assert surface + increment == pytest.approx(attraction(height), rel=1e-6)
+    else:
+        assert increment == 0
+
+
+def test_full_zero_gauge_removes_all_terms_up_to_partial_ring(tmp_path):
+    radius = 2224
+    survey = tmp_path / "island.geojson"
+    survey.write_text(shapely.to_geojson(shapely.box(-0.01, -0.01, 0.01, 0.01)))
+    gauge = tmp_path / "harbour.csv"
+    gauge.write_text("constituent,amplitude_m,greenwich_lag_deg\nM2,0,0\n")
+    disk = local_attraction(survey, gauge, radius, 0, 0, 80, integration="full")
+    land = partial(shapely.contains_xy, shapely.box(-2, -2, 0, 2))
+    axis = np.array([0.0])
+    height = np.array([[3 - 4j]])
+
+    regional = regional_water(land, axis, axis, 0, 0, 80)
+    refined = regional_water(land, axis, axis, 0, 0, 80, local=disk)
+    original, gap = regional.integrate(height, "M2")
+    result, distance = refined.integrate(height, "M2")
+
+    _, _, angle, area, inside = _water_nodes(land, 0, 0, radius_m=radius)
+    removed = gravity_weights(2 * np.sin(angle / 2), inside, 80).sum()
+    assert np.count_nonzero((inside > 0) & (inside < area)) == 360
+    assert refined.weights.size == np.count_nonzero(area > inside)
+    assert result == pytest.approx(original - removed * height.item(), abs=1e-11)
+    assert distance == gap
+
+
+def test_detailed_water_across_date_line_with_dry_regional_mesh(tmp_path):
+    land = shapely.MultiPolygon(
+        [
+            shapely.box(179.999, -0.001, 180, 0.001),
+            shapely.box(-180, -0.001, -179.999, 0.001),
+        ]
+    )
+    survey = tmp_path / "land.geojson"
+    survey.write_text(shapely.to_geojson(land))
+    gauge = tmp_path / "harbour.csv"
+    gauge.write_text("constituent,amplitude_m,greenwich_lag_deg\nK1,1,90\n")
+    disk = local_attraction(survey, gauge, 1000, 0, 180, 10, integration="full")
+    dry = partial(shapely.contains_xy, shapely.box(178, -2, 182, 2))
+    regional = regional_water(
+        dry, np.array([0.0]), np.array([179.99, 180.01]), 0, 180, 10, local=disk
+    )
+
+    # A supported zero on the west side remains a donor after mean
+    # removal. The eastern donor supplies the opposite adjusted height.
+    heights = np.array([[0j, 2 + 4j]])
+    value, distance = regional.integrate(
+        heights, "MF", support=np.array([[True, True]]), mean=1 + 2j
+    )
+    effect, gap = regional.integrate(heights * 0, "K1")
+
+    assert regional.weights.size == 0
+    assert 1 < distance < 1.6
+    assert value == pytest.approx(0j, abs=1e-12)
+    assert effect == pytest.approx(disk.gauge_terms["K1"].sum())
+    assert gap == 0
+    with pytest.raises(ValueError, match="No supported regional ocean heights for MF"):
+        regional.integrate(heights * 0, "MF")
+
+
+def test_unresolved_water_is_not_treated_as_dry(tmp_path):
+    # A tiny hole on the east axis falls between two azimuths.
+    land = shapely.box(-1, -1, 1, 1).difference(
+        shapely.box(0.001, 0, 0.001001, 0.000001)
+    )
+    survey = tmp_path / "land.geojson"
+    survey.write_text(shapely.to_geojson(land))
+
+    with pytest.raises(ValueError, match="does not resolve"):
+        local_attraction(survey, None, 1000, 0, 0, 10, integration="full")
 
 
 def test_split_ring_removes_only_the_inner_height_increment():
@@ -163,6 +274,26 @@ def test_local_inputs_require_regional_context():
             local_shoreline="land.geojson",
             tide_gauge="gauge.csv",
             local_radius_m=500,
+        )
+
+
+@pytest.mark.parametrize(
+    ("mode", "error"),
+    [
+        ("full", "requires coastline"),
+        ("unknown", "local_integration"),
+        (True, "local_integration"),
+    ],
+)
+def test_invalid_or_incomplete_local_mode(mode, error):
+    with pytest.raises(ValueError, match=error):
+        eot20_harmonics(
+            "atlas",
+            point="A",
+            latitude_deg=0,
+            longitude_deg=0,
+            height_above_sea_m=2,
+            local_integration=mode,
         )
 
 

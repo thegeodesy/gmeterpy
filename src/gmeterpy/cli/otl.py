@@ -96,6 +96,15 @@ def _write_diagnostics(stream, site, credits):
         "applied_mean_cm",
         "mass_residual_cm",
     )
+    extra = ()
+    if any(row.local_source is not None for row in site.diagnostics):
+        extra = ("local_source", "max_local_extrapolation_km")
+        fields += (
+            "local_surface_attraction_uGal",
+            "local_elastic_uGal",
+            "local_height_increment_uGal",
+        )
+
     writer = csv.writer(stream)
     writer.writerow(
         [
@@ -109,6 +118,7 @@ def _write_diagnostics(stream, site, credits):
             "constituent",
             "wet_fraction",
             "max_extrapolation_km",
+            *extra,
             *(
                 f"{name}_{part}"
                 for name in (*fields, "gravity_uGal")
@@ -132,6 +142,7 @@ def _write_diagnostics(stream, site, credits):
                 row.constituent,
                 row.wet_fraction,
                 row.max_extrapolation_km,
+                *(getattr(row, field) for field in extra),
                 *(part for z in (*terms, coefficient) for part in (z.real, z.imag)),
                 " ".join((*credits, *site.attribution)),
             ]
@@ -176,9 +187,14 @@ def main(argv=None):
         Supply ``--diagnostics FILE.csv`` to save integration details
         alongside the BLQ file. Both paths must be new and distinct.
 
-        With ``--coastline``, optionally supply ``--local-shoreline`` (WGS84
-        GeoJSON land polygons), ``--local-radius`` (metres, positive and
-        at most 40,000) and ``--tide-gauge`` (a single gauge CSV) together.
+        With ``--coastline``, supply ``--local-shoreline`` (WGS84 GeoJSON
+        land polygons) and ``--local-radius`` (metres, positive and at most
+        40,000) for local integration. The default ``height`` mode requires
+        ``--tide-gauge`` and replaces only the height increment for the
+        supplied waves. Use ``--local-integration full`` to recompute surface
+        attraction, elastic loading and the height increment in the disk
+        for every wave. An optional gauge supplies uniform heights for
+        selected principal waves. Other waves use the nearest wet atlas nodes.
         All area outside the land polygons in the disk is tidal water.
         Use the header ``time_utc,water_level_m`` for increasing UTC times
         ending in Z and observed levels in metres spanning at least 365
@@ -195,9 +211,9 @@ def main(argv=None):
         water mass policy and source digests. Regional calculations also
         report the largest distance to a source node in kilometres in the
         header and on standard error.
-        The local replacement applies to height-dependent attraction
-        for the selected diurnal and semidiurnal waves. The BLQ header
-        identifies the waves, radius and response to a metre of water.
+        Local solutions record the integration mode, radius and any
+        gauge waves. Height-only solutions include the planar response
+        to a metre of water.
         The optional UTF-8 CSV has one row per supplied constituent.
         Its real and imaginary columns give downward gravity effects
         in µGal and complex water heights in cm using Greenwich lags.
@@ -243,6 +259,10 @@ def main(argv=None):
     Use local land polygons and a gauge record at the harbour::
 
         otl --model eot20 EOT20.zip AWI.blq --station AWI --lat 54.17790 --lon 7.89176 --height 2.31 --coastline gshhg.zip --local-shoreline land.geojson --tide-gauge hourly.csv --local-radius 2224
+
+    Recompute the entire local response with atlas heights alone::
+
+        otl --model eot20 EOT20.zip island.blq --station AWI --lat 54.17790 --lon 7.89176 --height 2.31 --coastline gshhg.zip --local-integration full --local-shoreline land.geojson --local-radius 2224
     """
     parser = argparse.ArgumentParser(
         description="Calculate ocean tide loading and write gravity BLQ for gabl --ocean-blq.",
@@ -251,8 +271,8 @@ def main(argv=None):
             "Without --coastline, use only known inland sites within ±66°. "
             "With --coastline the latitude limit is ±85°. In Antarctica the "
             "station must be on mapped land. The regional calculation omits "
-            "water beneath floating ice. To refine local attraction, supply "
-            "--local-shoreline, --tide-gauge and --local-radius together. "
+            "water beneath floating ice. Both local modes require --coastline, "
+            "--local-shoreline and --local-radius. "
             + " ".join(
                 f"{name.upper()} — {model.description}"
                 for name, model in _MODELS.items()
@@ -311,6 +331,15 @@ def main(argv=None):
         ),
     )
     parser.add_argument(
+        "--local-integration",
+        choices=("height", "full"),
+        help=(
+            "height replaces the height increment for gauge waves (default). "
+            "full integrates every wave over the detailed shoreline with "
+            "atlas heights and optional gauge data"
+        ),
+    )
+    parser.add_argument(
         "--local-shoreline",
         type=Path,
         metavar="FILE",
@@ -329,7 +358,7 @@ def main(argv=None):
         "--local-radius",
         type=float,
         metavar="M",
-        help="radius in metres over which the gauge represents the water (0 < M <= 40000)",
+        help="radius of the surveyed disk in metres (0 < M <= 40000)",
     )
     parser.add_argument("--station", required=True, help="station name")
     parser.add_argument(
@@ -366,14 +395,24 @@ def main(argv=None):
         options["coastline"] = args.coastline
 
     local = (args.local_shoreline, args.tide_gauge, args.local_radius)
-    if any(value is not None for value in local):
+    if args.local_integration is not None or any(value is not None for value in local):
         if not model.supports_local_attraction:
             parser.error(f"Local attraction is unavailable for {args.model}")
-        if args.coastline is None or any(value is None for value in local):
+        if args.local_integration == "full":
+            if (
+                args.coastline is None
+                or args.local_shoreline is None
+                or args.local_radius is None
+            ):
+                parser.error(
+                    "Full local integration requires --coastline, --local-shoreline and --local-radius"
+                )
+        elif args.coastline is None or any(value is None for value in local):
             parser.error(
                 "Supply --coastline, --local-shoreline, --tide-gauge and --local-radius together"
             )
         options.update(
+            local_integration=args.local_integration or "height",
             local_shoreline=args.local_shoreline,
             tide_gauge=args.tide_gauge,
             local_radius_m=args.local_radius,
@@ -410,9 +449,10 @@ def main(argv=None):
             "Sensor height above sea in m",
         )
         if site.max_extrapolation_km is not None:
-            comments += (
-                f"Maximum regional extrapolation {site.max_extrapolation_km:.6f} km",
-            )
+            label = "Maximum regional extrapolation"
+            if args.local_integration == "full":
+                label = "Maximum regional and local extrapolation"
+            comments += (f"{label} {site.max_extrapolation_km:.6f} km",)
         comments += tuple(
             f"SHA256 {name} {digest}" for name, digest in site.source_sha256
         )
@@ -435,6 +475,6 @@ def main(argv=None):
 
     if site.max_extrapolation_km is not None:
         print(
-            f"Maximum regional extrapolation at {site.point}: {site.max_extrapolation_km:.3f} km",
+            f"{label} at {site.point}: {site.max_extrapolation_km:.3f} km",
             file=sys.stderr,
         )

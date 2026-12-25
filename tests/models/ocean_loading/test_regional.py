@@ -1,5 +1,6 @@
 """Geometric and numerical controls for station-centred coastal integration."""
 
+import csv
 from dataclasses import replace
 from functools import partial
 from hashlib import sha256
@@ -232,7 +233,7 @@ def test_coastline_enables_local_water_and_records_provenance(
         replace(site, max_extrapolation_km=np.nan)
 
 
-def _local_blq(atlas, output, shoreline, survey, gauge, *, longitude, radius):
+def _local_blq(atlas, output, shoreline, survey, gauge, *, longitude, radius, extra=()):
     options = [
         "--model=eot20",
         str(atlas),
@@ -243,11 +244,139 @@ def _local_blq(atlas, output, shoreline, survey, gauge, *, longitude, radius):
         "--height=25",
         f"--coastline={shoreline}",
         f"--local-shoreline={survey}",
-        f"--tide-gauge={gauge}",
         f"--local-radius={radius}",
+        *extra,
     ]
+    if gauge is not None:
+        options.append(f"--tide-gauge={gauge}")
     otl.main(options)
     return read_blq(output)
+
+
+@pytest.mark.parametrize("with_gauge", [False, True])
+def test_full_local_blq_and_diagnostics(shoreline, atlas, tmp_path, with_gauge, capsys):
+    station = dict(STATION, longitude_deg=0.099, coastline=shoreline)
+    survey = tmp_path / "land.geojson"
+    survey.write_text(shapely.to_geojson(shapely.box(0, -0.1, 0.0992, 0.1)))
+    gauge = None
+    if with_gauge:
+        gauge = tmp_path / "harbour.csv"
+        gauge.write_text("constituent,amplitude_m,greenwich_lag_deg\nM2,0.8,90\n")
+    output = tmp_path / "site.blq"
+    report = tmp_path / "waves.csv"
+
+    regional = eot20_harmonics(atlas, **station)
+    site = eot20_harmonics(
+        atlas,
+        **station,
+        local_integration="full",
+        local_shoreline=survey,
+        local_radius_m=2000,
+        tide_gauge=gauge,
+    )
+    table = _local_blq(
+        atlas,
+        output,
+        shoreline,
+        survey,
+        gauge,
+        longitude=0.099,
+        radius=2000,
+        extra=["--local-integration", "full", "--diagnostics", str(report)],
+    )
+    restored = table.gravity_harmonics("Island")
+    by_wave = dict(zip(restored.constituents, restored.coefficients_uGal, strict=True))
+    with report.open(newline="", encoding="utf-8") as stream:
+        records = list(csv.DictReader(stream))
+
+    assert "Full local integration within 2000.0 m" in site.method
+    source = "M2 from gauge harmonics" if with_gauge else "with atlas heights"
+    assert source in site.method
+    assert f"Integration method: {site.method}" in table.comments
+    assert "Maximum regional and local extrapolation" in capsys.readouterr().err
+    assert ("tide_gauge.csv" in dict(site.source_sha256)) is with_gauge
+    for label, digest in site.source_sha256:
+        assert f"SHA256 {label} {digest}" in table.comments
+
+    def term(record, name):
+        return complex(
+            float(record[f"{name}_uGal_real"]), float(record[f"{name}_uGal_imag"])
+        )
+
+    for wave, original, value, row in zip(
+        site.constituents,
+        regional.coefficients_uGal,
+        site.coefficients_uGal,
+        records,
+        strict=True,
+    ):
+        assert value != original
+        assert by_wave[wave] == pytest.approx(value, abs=1e-12)
+        assert row["constituent"] == wave
+        if with_gauge and wave == "M2":
+            assert row["local_source"] == "gauge"
+            assert row["max_local_extrapolation_km"] == ""
+        else:
+            assert row["local_source"] == "atlas"
+            assert 12 < float(row["max_local_extrapolation_km"]) < 14
+
+        parts = ("surface_attraction", "elastic", "height_increment")
+        assert term(row, "removed_inner_height") == term(row, "local_attraction") == 0
+        assert all(abs(term(row, f"local_{name}")) > 0 for name in parts)
+        total = sum(term(row, name) for name in parts)
+        assert total == pytest.approx(value, abs=1e-11)
+        assert term(row, "gravity") == value
+
+
+def test_full_local_gauge_overrides_only_supplied_waves(shoreline, atlas, tmp_path):
+    survey = tmp_path / "land.geojson"
+    survey.write_text(shapely.to_geojson(shapely.box(0, -0.1, 0.0992, 0.1)))
+    gauge = tmp_path / "harbour.csv"
+    gauge.write_text("constituent,amplitude_m,greenwich_lag_deg\nM2,0.8,90\n")
+    options = dict(
+        STATION,
+        longitude_deg=0.099,
+        coastline=shoreline,
+        local_integration="full",
+        local_shoreline=survey,
+        local_radius_m=2000,
+        diagnostics=True,
+    )
+
+    atlas_only = eot20_harmonics(atlas, **options)
+    mixed = eot20_harmonics(atlas, **options, tide_gauge=gauge)
+    wet = eot20_harmonics(
+        atlas,
+        **options,
+        tide_gauge=gauge,
+        mass_policy="wet",
+        spherical_harmonic_degree=0,
+    )
+
+    # This atlas has a single wet height per wave. Under the wet policy
+    # it vanishes on all meshes. The observed tide remains unchanged.
+    for source, row, balanced in zip(
+        atlas_only.diagnostics, mixed.diagnostics, wet.diagnostics, strict=True
+    ):
+        assert source.local_source == "atlas"
+        assert abs(source.local_surface_attraction_uGal) > 0
+        assert abs(source.local_elastic_uGal) > 0
+        assert abs(source.local_height_increment_uGal) > 0
+        assert abs(balanced.mass_residual_cm) < 1e-12
+        if row.constituent == "M2":
+            assert row.local_source == balanced.local_source == "gauge"
+            assert row.max_local_extrapolation_km is None
+            assert row.local_height_increment_uGal.imag < 0
+            assert row.local_surface_attraction_uGal == balanced.surface_attraction_uGal
+            assert row.local_elastic_uGal == balanced.elastic_uGal
+            assert row.local_height_increment_uGal == balanced.height_increment_uGal
+        else:
+            assert row == source
+            assert balanced.gravity_uGal == pytest.approx(0j, abs=1e-12)
+
+    np.testing.assert_allclose(
+        [row.gravity_uGal for row in wet.diagnostics], wet.coefficients_uGal, atol=1e-11
+    )
 
 
 def test_local_attraction_round_trip_and_unselected_waves(shoreline, atlas, tmp_path):

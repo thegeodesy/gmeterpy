@@ -1,4 +1,4 @@
-"""Water-level harmonics for the height-dependent part of coastal loading."""
+"""Principal water-level harmonics for local coastal loading."""
 
 import csv
 import warnings
@@ -18,7 +18,7 @@ from ._harmonics import MAJOR
 from ._prediction import _arguments
 
 # Fit neighbouring lines, long periods and shallow-water terms along with
-# the eight principal waves. Only the principal waves drive local attraction.
+# the eight principal waves. Only the latter supply observed local heights.
 _FIT = (
     "MM",
     "MF",
