@@ -21,6 +21,12 @@ To try the development version, use Python 3.12 or newer and Git::
 
    python -m pip install -U "git+https://github.com/thegeodesy/gmeterpy@main"
 
+The development version requires `PyGTide 0.9.7
+<https://pypi.org/project/pygtide/0.9.7/#files>`_. On CPython 3.15 and
+other configurations without a matching wheel, install C and Fortran
+compilers before running pip. On Ubuntu the packages are
+``build-essential`` and ``gfortran``.
+
 Examples and support
 --------------------
 

@@ -98,11 +98,13 @@ def gravimetric_factor(degree, order, frequency, latitude):
     else:
         base, upper, lower = _DEGREE_THREE[order]
     denominator = _harmonic(degree, order)(x)
-    if abs(denominator) < 1e-10:
-        raise ValueError("Undefined gravimetric factor at a harmonic node")
     mixing = upper * _harmonic(degree + 2, order)(x)
     if lower:
         mixing += lower * _harmonic(degree - 2, order)(x)
+    # A scalar factor is ill-conditioned near a node. Do not scale the whole
+    # band when the first-order mixing term dominates the main harmonic.
+    if abs(mixing) >= abs(base * denominator):
+        raise ValueError("Unstable gravimetric factor near a harmonic node")
     return base + mixing / denominator
 
 

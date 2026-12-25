@@ -30,6 +30,8 @@ dependencies = [
   "numpy",
   "pandas",
   "pyerfa",
+  # Wave-group selection uses the KSM03 arrays exposed by this release.
+  "pygtide==0.9.7",
   "scipy",
   "statsmodels",
   "tqdm",
