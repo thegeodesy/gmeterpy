@@ -150,6 +150,68 @@ def test_two_sites_keep_tilts_and_select_only_gravity(tmp_path):
     assert "SSA" not in second.constituents
 
 
+@pytest.mark.parametrize("prefix", ["", "$$"])
+def test_onsala_gravity_and_tilt_reply(tmp_path, prefix):
+    # The service has scaled mGal to nm/s² and both tilt rows to nrad.
+    body = COMBINED.replace("um/s**2 / 0.1 urad / 0.1 urad", "nm/s2 / nrad / nrad")
+    body = body.replace("SCF=1.0E+01", "SCF=1.0E+04,1.0E+03,1.0E+03")
+    body = body.replace(".01000", "10.000")
+    reply = (
+        f"{prefix}To: reader@example.org\n"
+        f"{prefix}Subject: Ocean loading values results\n"
+        f"{prefix}From: sender@example.org\n"
+        f"{prefix}Content-type: text/plain\n{prefix}\n"
+        f"{body}Token: request-id\nErrors:\nWarnings:\nDone: complete\n"
+    )
+
+    table = read_text(tmp_path, reply)
+    solution = table.gravity_harmonics("A")
+    path = tmp_path / "export.blq"
+    write_blq(path, table)
+    saved = read_blq(path)
+
+    assert table.source_sha256 == sha256(reply.encode()).hexdigest()
+    assert solution.coefficients_uGal[0] == pytest.approx(1j)
+    assert table.stations[0].amplitudes[1][0] == 2
+    assert table.stations[0].amplitudes[2][0] == 4
+    assert saved == replace(table, source_sha256=saved.source_sha256)
+    exported = path.read_text(encoding="utf-8")
+    assert "SCF=1.0E+04,1.0E+03,1.0E+03" in exported
+    assert "example.org" not in exported and "request-id" not in exported
+
+
+@pytest.mark.parametrize("field", ["Errors", "Warnings"])
+def test_onsala_diagnostics_are_not_discarded(tmp_path, field):
+    reply = GRAVITY + "Token: test\nErrors:\nWarnings:\nDone: complete\n"
+    with pytest.raises(ValueError, match="Onsala"):
+        read_text(tmp_path, reply.replace(f"{field}:", f"{field}: check station"))
+
+
+def test_scale_factors_follow_component_order(tmp_path):
+    text = COMBINED.replace("0.1 urad / 0.1 urad", "µrad / nrad")
+    table = read_text(tmp_path, text.replace("SCF=1.0E+01", "SCF=10, 1, 1D3"))
+
+    assert table.gravity_harmonics("A").coefficients_uGal[0] == pytest.approx(1j)
+
+
+@pytest.mark.parametrize(
+    "scales",
+    [
+        "10,10",
+        "10,10,10,10",
+        "1,10,10",
+        "10,1,10",
+        "10,10,0",
+        "10,,10",
+        "10,10,1e999",
+        "10,10,invalid",
+    ],
+)
+def test_invalid_component_scales(tmp_path, scales):
+    with pytest.raises(ValueError):
+        read_text(tmp_path, COMBINED.replace("SCF=1.0E+01", f"SCF={scales}"))
+
+
 @pytest.mark.parametrize(
     ("quantity", "unit", "labels", "marker", "components"),
     [
@@ -277,6 +339,7 @@ def test_export_and_recover_a_gravity_solution(tmp_path):
         ("$$ END HEADER", "$$ Phase lag is local."),
         ("$$ END HEADER", "$$ SCALE: 0.1"),
         ("ID: 2020", "ID: 2020 SCF=10"),
+        ("ID: 2020", "ID: 2020 SCF=10000,1000,1000"),
         ("$$ END TABLE", "Another site"),
     ],
 )

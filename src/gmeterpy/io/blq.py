@@ -239,7 +239,7 @@ class BLQTable:
         for station in self.stations:
             _check_rows(station, len(self.components))
             if self.quantity.startswith("gravity"):
-                _check_scale(station.comments, _gravity_factor(self.units[0]))
+                _check_scale(station.comments, self.units)
 
     def gravity_harmonics(
         self, station=None, *, height_above_sea_m=None, recorded_elevation_m=None
@@ -397,14 +397,26 @@ def _check_rows(station, count):
                 raise ValueError("Invalid BLQ phase lag or missing-wave marker")
 
 
-def _check_scale(notes, factor):
-    # SCF multiplies the original mGal values when printing the station.
-    # It checks the header units and must never be applied a second time.
+def _check_scale(notes, units):
+    # Onsala has already scaled mGal and microradians into the header units.
+    # Legacy gravity+tilt records can give just the gravity scale.
+    factor = _gravity_factor(units[0])
+    tilt_scales = {"nrad": 1000, "urad": 1, "0.1urad": 10}
     for line in notes:
-        if match := re.search(r"\bSCF *= *(\S+)", line, re.I):
-            scale = _number(match[1])
-            if not math.isclose(scale * factor, 1000.0):
+        line = re.sub(r"\s*,\s*", ",", line)
+        for match in re.finditer(r"\bSCF\s*=\s*(\S*)", line, re.I):
+            scales = [_number(field) for field in match[1].split(",")]
+            if len(scales) not in (1, len(units)):
+                raise ValueError("Expected one BLQ scale or one per component")
+            if any(not math.isfinite(scale) or scale <= 0 for scale in scales):
+                raise ValueError("Expected positive finite BLQ scale factors")
+            if not math.isclose(scales[0] * factor, 1000.0):
                 raise ValueError("BLQ station scale conflicts with gravity units")
+
+            for index, scale in enumerate(scales[1:], start=1):
+                unit = units[index].casefold().replace("μ", "u").replace(" ", "")
+                if unit in tilt_scales and not math.isclose(scale, tilt_scales[unit]):
+                    raise ValueError("BLQ station scale conflicts with tilt units")
 
 
 def _site_model(notes):
@@ -540,6 +552,34 @@ def _station(name, notes, rows, layout):
     )
 
 
+def _table_lines(text):
+    """Recognize the plain-text Onsala reply without importing mail metadata."""
+    lines = [line for line in text.splitlines() if line.strip()]
+    # Some saved replies prefix the mail headers with BLQ comment markers.
+    prefix = [s.lstrip("$ ").strip().casefold() for s in lines[:4]]
+    if (
+        len(prefix) == 4
+        and prefix[0].startswith("to:")
+        and prefix[1] == "subject: ocean loading values results"
+        and prefix[2].startswith("from:")
+        and prefix[3] == "content-type: text/plain"
+    ):
+        start = 4
+        while start < len(lines) and lines[start].strip() == "$$":
+            start += 1
+        lines = lines[start:]
+
+    # A successful reply has empty error and warning fields. Do not discard
+    # diagnostics or additional data after a table.
+    if len(lines) >= 5 and lines[-5].strip().upper() == "$$ END TABLE":
+        footer = [line.strip().casefold() for line in lines[-4:]]
+        if footer[0].startswith("token:") and footer[3].startswith("done:"):
+            if footer[1:3] != ["errors:", "warnings:"]:
+                raise ValueError("Check the errors and warnings in the Onsala reply")
+            lines = lines[:-4]
+    return lines
+
+
 def _stations(lines, layout):
     name = None
     notes = []
@@ -591,6 +631,9 @@ def read_blq(path):
         or strain. The header must declare the eleven standard constituents,
         amplitude units and phases in degrees. A station position supplies
         longitude and latitude in degrees and optionally height in metres.
+        The plain-text Onsala reply is also accepted when its error and
+        warning fields are empty. Mail headers and request identifiers are
+        excluded from the table. The digest still covers the entire file.
 
     Returns
     -------
@@ -606,6 +649,13 @@ def read_blq(path):
     ValueError
         For incomplete or inconsistent records, duplicate names, unsupported
         units or phase conventions, or missing position information.
+
+    Notes
+    -----
+    A station's ``SCF`` describes scaling already applied to the amplitudes.
+    Gravity-and-tilt records can supply one gravity scale or three scales
+    in radial, east and north order. The reader checks the gravity scale
+    against the units and preserves the printed amplitudes and tilt rows.
 
     Examples
     --------
@@ -632,7 +682,7 @@ def read_blq(path):
     -1.0
     """
     raw = Path(path).read_bytes()
-    lines = [line for line in raw.decode("utf-8-sig").splitlines() if line.strip()]
+    lines = _table_lines(raw.decode("utf-8-sig"))
     header = []
     for line in lines:
         if not line.lstrip().startswith("$$"):
