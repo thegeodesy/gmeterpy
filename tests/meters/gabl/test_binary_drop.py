@@ -9,15 +9,16 @@ import numpy as np
 import pandas as pd
 import pytest
 from astropy import units as u
+from astropy.time import Time
 from astropy.utils import iers
 
-from gmeterpy.cli import gabl
+from gmeterpy.cli import gabl, otl
 from gmeterpy.io import read_blq
 from gmeterpy.meters.freefall.drop import FreeFallDrop
 from gmeterpy.meters.gabl import corrections
 from gmeterpy.meters.gabl.core import GABLProject
 from gmeterpy.meters.gabl.parser import load_from_path, read_binary_drop
-from gmeterpy.models.ocean_loading import ocean_loading
+from gmeterpy.models.ocean_loading import _eot20, eot20_harmonics, ocean_loading
 
 GRAVITY = 9.81  # m/s², positive downwards
 VELOCITY = 0.45  # m/s at the first crossing
@@ -402,6 +403,166 @@ def test_cli_expands_blq_once_per_drop(tmp_path, capsys, reports, mode, count):
 
     project.refresh_corrections("c_ocean")
     np.testing.assert_allclose(project.data.c_ocean, expected.value, atol=1e-12, rtol=0)
+
+
+@pytest.fixture
+def eot20_station(tmp_path, monkeypatch):
+    """Prepare the same station through the atlas API and the otl CLI."""
+    # Only the grid spacing differs from the provider layout.
+    atlas = Path(__file__).parents[2] / "models/ocean_loading/data/ocean_tides.zip"
+    monkeypatch.setattr(_eot20, "_LAT", np.linspace(-90, 90, 5))
+    monkeypatch.setattr(_eot20, "_LON", np.linspace(0, 360, 9))
+
+    station = eot20_harmonics(
+        atlas,
+        point="Synthetic",
+        latitude_deg=48,
+        longitude_deg=15,
+        height_above_sea_m=249.7,
+    )
+    blq = tmp_path / "station.blq"
+    otl.main(
+        [
+            "--model",
+            "eot20",
+            str(atlas),
+            str(blq),
+            "--station",
+            "Synthetic",
+            "--lat",
+            "48",
+            "--lon",
+            "15",
+            "--height",
+            "249.7",
+        ]
+    )
+    return station, blq
+
+
+def _check_ocean_occupation(data, project, gravity, ocean, accepted):
+    """Reduce accepted drops independently and check the rounded text reports."""
+    series_number = np.repeat([1, 2], [80, 12])
+    np.testing.assert_array_equal(project.data.series, series_number)
+    np.testing.assert_array_equal(project.data.nn, np.r_[1:81, 1:13])
+    np.testing.assert_array_equal(project.data.accepted, accepted)
+
+    # Both series point north. Each mean has weight n / sample variance.
+    groups = [accepted & (series_number == number) for number in (1, 2)]
+    samples = [gravity[group] for group in groups]
+    means = [sample.mean() for sample in samples]
+    weights = [sample.size / sample.var(ddof=1) for sample in samples]
+    occupation = np.average(means, weights=weights)
+    loading = [ocean[group].mean() for group in groups]
+
+    series = project._set._data
+    np.testing.assert_allclose(series.c_ocean, loading, atol=1e-12, rtol=0)
+    np.testing.assert_allclose(series.g_result, means, atol=1e-6, rtol=0)
+    final = project._set._final.iloc[0]
+    assert final.g_result == pytest.approx(occupation, abs=1e-6, rel=0)
+
+    # The second header line names the index columns. Gravity is printed
+    # to 0.01 µGal, including for drops excluded from the occupation.
+    drops = pd.read_fwf(data / "drops.txt", skiprows=[1])
+    sets = pd.read_fwf(data / "set.txt", skiprows=[1])
+    summary = pd.read_csv(data / "final.txt", sep=r"\s+", index_col=0).iloc[0]
+
+    np.testing.assert_array_equal(drops.accepted, accepted)
+    np.testing.assert_allclose(drops.c_ocean, ocean, atol=0.005, rtol=0)
+    np.testing.assert_allclose(drops.g_result, gravity, atol=0.005, rtol=0)
+    np.testing.assert_allclose(sets.c_ocean, loading, atol=0.005, rtol=0)
+    np.testing.assert_allclose(sets.g_result, means, atol=0.005, rtol=0)
+    assert summary["set"] == 2
+    assert summary.accepted == accepted.sum()
+    assert summary.rejected == (~accepted).sum()
+    assert summary.g_result == pytest.approx(occupation, abs=0.005, rel=0)
+
+
+@pytest.mark.parametrize(
+    ("mode", "lines", "endpoints"),
+    [
+        ("off", 10, [3.402205193, 2.963370627]),
+        ("short", 265, [3.449894661, 2.772822017]),
+        ("full", 342, [4.761694171, 4.153387921]),
+    ],
+    ids=["supplied", "short", "full"],
+)
+def test_cli_eot20_to_gabl_occupation(
+    tmp_path, reports, eot20_station, mode, lines, endpoints
+):
+    station, blq = eot20_station
+    data = tmp_path / "data"
+    write_series(data)
+
+    # A quiet second series spans the afternoon minimum. Its last drop
+    # is 1 µGal low before correction. After loading it lies 2.66 sigma
+    # from the mean with the supplied waves and 3.27 with admittance.
+    second = data / "Series002"
+    second.mkdir()
+    for i in range(12):
+        write_drop(
+            second / f"SingleDrop{i + 1:03}",
+            gravity=GRAVITY - 1e-8 if i == 11 else GRAVITY,
+            elapsed=16_200 + 900 * i,
+        )
+
+    tide = tmp_path / "tide.dat"
+    tide.write_text("20250101 100000 400 100 300\n20250101 180000 400 100 300\n")
+    args = [
+        str(data),
+        "--tide",
+        str(tide),
+        "--ocean-blq",
+        str(blq),
+        "--ocean-recorded-elevation",
+        "250",
+        "--polar-model",
+        "iers",
+        "--ellipsoidal-height",
+        "280",
+        "--timezone",
+        "1.5",
+    ]
+    if mode != "off":
+        args += ["--ocean-admittance", mode]
+
+    gabl.main(args)
+
+    (project,) = reports
+    rows = project.data
+    utc = pd.date_range("2025-01-01 10:30", periods=80, freq="10s").append(
+        pd.date_range("2025-01-01 15:00", periods=12, freq="15min")
+    )
+    np.testing.assert_array_equal(rows.index, utc)
+    meta = project.quantity("c_ocean").info.meta
+    assert meta["point"] == "Synthetic"
+    assert (meta["latitude_deg"], meta["longitude_deg"]) == (48, 15)
+    assert (meta["height_above_sea_m"], meta["recorded_elevation_m"]) == (249.7, 250)
+    assert (meta["model"], meta["mass_policy"]) == ("EOT20 v1.0.0", "native")
+    assert meta["earth_orientation"]["source"] == "IERS B"
+    assert (meta["admittance"], meta["line_count"]) == (mode, lines)
+    assert meta["source_sha256"]["blq"] == sha256(blq.read_bytes()).hexdigest()
+
+    # Compare every drop with the prediction before BLQ conversion. The
+    # signed endpoints use the Greenwich cell's (3 - 4i) cm load per wave
+    # index, a direct degree-16384 Legendre sum (0.025618573077615 µGal/cm
+    # including attraction), pyTMD 3.1.0 and IERS B from astropy-iers-data
+    # 0.2026.12.21.0.35.56.
+    epochs = Time(utc.to_numpy(), scale="utc")
+    ocean = ocean_loading(epochs, station, admittance=mode).to_value(u.uGal)
+    np.testing.assert_allclose(rows.c_ocean, ocean, atol=1e-12, rtol=0)
+    np.testing.assert_allclose(rows.c_ocean.iloc[[0, -1]], endpoints, atol=2e-9, rtol=0)
+
+    # Only PROLET BODY contributes. The BLQ replaces the file's Ocean term.
+    np.testing.assert_array_equal(rows.c_tide, -10)
+    base = rows.g + rows.c_polar + rows.c_vac + rows.c_atm + rows.c_dop
+    gravity = base.to_numpy() - 10 + ocean
+    np.testing.assert_allclose(rows.g_result, gravity, atol=1e-6, rtol=0)
+
+    accepted = np.ones(len(utc), dtype=bool)
+    accepted[np.array(list(OUTLIERS)) - 1] = False
+    accepted[-1] = mode == "off"
+    _check_ocean_occupation(data, project, gravity, ocean, accepted)
 
 
 @pytest.mark.parametrize(
