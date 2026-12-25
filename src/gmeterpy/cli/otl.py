@@ -1,6 +1,7 @@
 """Calculate ocean tide loading harmonics for a gravity station."""
 
 import argparse
+import csv
 import sys
 from collections.abc import Callable
 from dataclasses import dataclass, replace
@@ -83,6 +84,60 @@ _MODELS = {
 }
 
 
+def _write_diagnostics(stream, site, credits):
+    """Write one CSV row per supplied wave in station coefficient order."""
+    fields = (
+        "surface_attraction_uGal",
+        "elastic_uGal",
+        "height_increment_uGal",
+        "removed_inner_height_uGal",
+        "local_attraction_uGal",
+        "wet_mean_cm",
+        "applied_mean_cm",
+        "mass_residual_cm",
+    )
+    writer = csv.writer(stream)
+    writer.writerow(
+        [
+            "point",
+            "latitude_deg",
+            "longitude_deg",
+            "height_above_sea_m",
+            "model",
+            "method",
+            "mass_policy",
+            "constituent",
+            "wet_fraction",
+            "max_extrapolation_km",
+            *(
+                f"{name}_{part}"
+                for name in (*fields, "gravity_uGal")
+                for part in ("real", "imag")
+            ),
+            "attribution",
+        ]
+    )
+
+    for row, coefficient in zip(site.diagnostics, site.coefficients_uGal, strict=True):
+        terms = [getattr(row, field) for field in fields]
+        writer.writerow(
+            [
+                site.point,
+                site.latitude_deg,
+                site.longitude_deg,
+                site.height_above_sea_m,
+                site.model,
+                site.method,
+                site.mass_policy,
+                row.constituent,
+                row.wet_fraction,
+                row.max_extrapolation_km,
+                *(part for z in (*terms, coefficient) for part in (z.real, z.imag)),
+                " ".join((*credits, *site.attribution)),
+            ]
+        )
+
+
 def main(argv=None):
     """Calculate ocean tide loading for one station and write gravity BLQ.
 
@@ -118,6 +173,9 @@ def main(argv=None):
         to subtract each wave's complex mean over the full wet area of
         its source grid. Gauge heights remain unchanged.
 
+        Supply ``--diagnostics FILE.csv`` to save integration details
+        alongside the BLQ file. Both paths must be new and distinct.
+
         With ``--coastline``, optionally supply ``--local-shoreline`` (WGS84
         GeoJSON land polygons), ``--local-radius`` (metres, positive and
         at most 40,000) and ``--tide-gauge`` (a single gauge CSV) together.
@@ -140,6 +198,11 @@ def main(argv=None):
         The local replacement applies to height-dependent attraction
         for the selected diurnal and semidiurnal waves. The BLQ header
         identifies the waves, radius and response to a metre of water.
+        The optional UTF-8 CSV has one row per supplied constituent.
+        Its real and imaginary columns give downward gravity effects
+        in µGal and complex water heights in cm using Greenwich lags.
+        See `OceanLoadingDiagnostic` for the signs of the local terms
+        and the definition of the source-grid mass residual.
 
     Raises
     ------
@@ -172,9 +235,10 @@ def main(argv=None):
 
         otl --model fes2022b ocean_tide_20241025 110A.blq --station 110A --lat 55.855 --lon 37.516 --height 153
 
-    Calculate the global EOT20 response through degree and order 1,120::
+    Calculate the global EOT20 response through degree and order 1,120
+    and save the contributions of each wave::
 
-        otl --model eot20 EOT20.zip 110A-sh.blq --spherical-harmonics 1120 --station 110A --lat 55.855 --lon 37.516 --height 153
+        otl --model eot20 EOT20.zip 110A-sh.blq --spherical-harmonics 1120 --station 110A --lat 55.855 --lon 37.516 --height 153 --diagnostics 110A.csv
 
     Use local land polygons and a gauge record at the harbour::
 
@@ -205,6 +269,13 @@ def main(argv=None):
     )
     parser.add_argument("source", type=Path, help="local model archive or directory")
     parser.add_argument("output", type=Path, help="new gravity BLQ file")
+    parser.add_argument(
+        "--diagnostics",
+        type=Path,
+        metavar="FILE.csv",
+        help="write gravity terms, water balance and regional sampling distances "
+        "for each constituent to a new CSV file",
+    )
     parser.add_argument(
         "--mass-policy",
         choices=("native", "wet"),
@@ -277,7 +348,7 @@ def main(argv=None):
     args = parser.parse_args(argv)
     model = _MODELS[args.model]
     options = {}
-    comments = model.comments
+    credits = model.comments
     if args.spherical_harmonics is not None:
         options["spherical_harmonic_degree"] = args.spherical_harmonics
 
@@ -285,7 +356,7 @@ def main(argv=None):
         if not model.supports_long_period:
             parser.error(f"--long-period is unavailable for {args.model}")
         options["long_period"] = args.long_period
-        comments += (
+        credits += (
             "Mm Mf Ssa from RE14, Ray and Erofeeva (2014), https://doi.org/10.1002/2013JB010830",
         )
 
@@ -308,10 +379,18 @@ def main(argv=None):
             local_radius_m=args.local_radius,
         )
 
-    if args.output.exists():
-        parser.error(f"Output already exists: {args.output}")
-    if not args.output.parent.is_dir():
-        parser.error(f"Missing output directory: {args.output.parent}")
+    for path in (args.output, args.diagnostics):
+        if path is None:
+            continue
+        if path.exists() or path.is_symlink():
+            parser.error(f"Output already exists: {path}")
+        if not path.parent.is_dir():
+            parser.error(f"Missing output directory: {path.parent}")
+
+    if args.diagnostics is not None:
+        if args.diagnostics.resolve() == args.output.resolve():
+            parser.error("Supply different paths for BLQ and diagnostics")
+        options["diagnostics"] = True
 
     try:
         site = model.harmonics(
@@ -326,7 +405,7 @@ def main(argv=None):
 
         table = BLQTable.from_gravity(site)
         comments = (
-            *comments,
+            *credits,
             *table.comments,
             "Sensor height above sea in m",
         )
@@ -337,8 +416,21 @@ def main(argv=None):
         comments += tuple(
             f"SHA256 {name} {digest}" for name, digest in site.source_sha256
         )
-        write_blq(args.output, replace(table, comments=comments))
-    except (OSError, ValueError) as exc:
+        table = replace(table, comments=comments)
+        if args.diagnostics is None:
+            write_blq(args.output, table)
+        else:
+            # Create both files exclusively. If writing the pair fails,
+            # remove only the new CSV created by this invocation.
+            stream = args.diagnostics.open("x", encoding="utf-8", newline="")
+            try:
+                with stream:
+                    _write_diagnostics(stream, site, credits)
+                write_blq(args.output, table)
+            except (OSError, ValueError, csv.Error):
+                args.diagnostics.unlink(missing_ok=True)
+                raise
+    except (OSError, ValueError, csv.Error) as exc:
         parser.error(str(exc))
 
     if site.max_extrapolation_km is not None:

@@ -45,7 +45,7 @@ def _ocean_files(path, members):
     raise ValueError(f"Missing ocean height grid: {next(iter(remaining))}")
 
 
-def _integrate(grid, wave, weights, excluded, regional, *, cell_area=None):
+def _integrate(grid, wave, integral, excluded, regional):
     """Validate the native variables and integrate unmasked ocean heights."""
     if wave in MAJOR:
         latitude, longitude = _GOT_LAT, _GOT_LON
@@ -87,9 +87,7 @@ def _integrate(grid, wave, weights, excluded, regional, *, cell_area=None):
             raise ValueError(f"Unexpected {wave} {name} field")
         fields.append(field[:])
 
-    return integrate_heights(
-        *fields, missing, wave, weights, excluded, regional, cell_area=cell_area
-    )
+    return integrate_heights(*fields, missing, wave, integral, excluded, regional)
 
 
 def re14_grid(path):
@@ -136,6 +134,7 @@ def got55_harmonics(
     local_radius_m=None,
     spherical_harmonic_degree=None,
     mass_policy="native",
+    diagnostics=False,
 ):
     """Calculate station gravity harmonics from GOT5.5 and optional RE14.
 
@@ -202,6 +201,12 @@ def got55_harmonics(
         of its source grid, including the separate RE14 grid when used.
         The same offset applies to regional atlas samples. Local gauge
         heights are unchanged. See `eot20_harmonics` for the assumptions.
+    diagnostics : bool, optional
+        Set True to retain one `OceanLoadingDiagnostic` per constituent
+        in the result's `diagnostics` tuple. Each record gives the terms
+        in µGal, wet area fraction, source water balance in cm and
+        regional sampling distance in km. This requires extra work and
+        memory during integration. The default is False.
 
     Returns
     -------
@@ -215,7 +220,8 @@ def got55_harmonics(
     Raises
     ------
     TypeError
-        If `spherical_harmonic_degree` is supplied and is not an integer.
+        For a non-integer spherical harmonic degree or non-boolean
+        `diagnostics` option.
     OSError
         If an input cannot be read.
     ValueError
@@ -275,4 +281,5 @@ def got55_harmonics(
         local_radius_m=local_radius_m,
         spherical_harmonic_degree=spherical_harmonic_degree,
         mass_policy=mass_policy,
+        diagnostics=diagnostics,
     )

@@ -9,6 +9,82 @@ _WAVES = {*MAJOR, "MM", "MF", "SSA"}
 
 
 @dataclass(frozen=True, kw_only=True)
+class OceanLoadingDiagnostic:
+    """Contributions to one station gravity harmonic and its water balance.
+
+    Complex values use amplitude times exp(−i g) for Greenwich lag g.
+    Gravity is positive downwards. The first three gravity terms include
+    both the global and regional meshes, after the selected mass policy
+    and before any local gauge substitution.
+
+    Attributes
+    ----------
+    constituent : str
+        Wave name in the corresponding `OceanLoadingHarmonics` solution.
+    surface_attraction_uGal : complex
+        Direct attraction of the water at sea level in µGal.
+    elastic_uGal : complex
+        Surface deformation and induced potential in µGal. Both surface
+        terms use the chosen global degree cutoff, if any. The regional
+        contribution always uses spatial convolution.
+    height_increment_uGal : complex
+        Change in direct attraction from sea level to sensor height in
+        µGal. This term always uses spatial integration.
+    removed_inner_height_uGal, local_attraction_uGal : complex
+        Original height increment in the local disk and its replacement
+        from the gauge in µGal. Subtract the first and add the second.
+        Both are zero for waves without a local substitution.
+    wet_fraction : float
+        Area of the wave's wet source cells divided by the area of the
+        whole sphere, including the appropriate weights at the poles
+        and on a repeated meridian.
+    wet_mean_cm, applied_mean_cm : complex
+        Area-weighted mean water height over those cells and the mean
+        subtracted from them, in cm. The latter is zero under ``native``.
+    mass_residual_cm : complex
+        Remaining water volume divided by the area of the whole sphere,
+        in cm, after the selected mass policy. Under ``native`` this is
+        the wet fraction times the wet mean. Under ``wet`` it should be
+        close to zero. This check precedes any regional remeshing or
+        gauge substitution.
+    max_extrapolation_km : float or None
+        Largest distance from a regional sample to its source node for
+        this wave in km. Zero for a dry mesh and None for an inland
+        calculation without a regional mesh.
+    """
+
+    constituent: str
+    surface_attraction_uGal: complex
+    elastic_uGal: complex
+    height_increment_uGal: complex
+    removed_inner_height_uGal: complex
+    local_attraction_uGal: complex
+    wet_fraction: float
+    wet_mean_cm: complex
+    applied_mean_cm: complex
+    mass_residual_cm: complex
+    max_extrapolation_km: float | None
+
+    @property
+    def gravity_uGal(self):
+        """Reconstruct the downward gravity coefficient from the five terms.
+
+        Returns
+        -------
+        complex
+            Effect in µGal with Greenwich phase lag. Summing the terms
+            separately can differ from the station coefficient by roundoff.
+        """
+        return (
+            self.surface_attraction_uGal
+            + self.elastic_uGal
+            + self.height_increment_uGal
+            - self.removed_inner_height_uGal
+            + self.local_attraction_uGal
+        )
+
+
+@dataclass(frozen=True, kw_only=True)
 class OceanLoadingHarmonics:
     """Prepared gravity response to ocean tides at one instrument location.
 
@@ -63,6 +139,10 @@ class OceanLoadingHarmonics:
     attribution : tuple of str, optional
         Single-line source credits to retain in gravity BLQ output and
         prediction metadata. Defaults to an empty tuple.
+    diagnostics : tuple of OceanLoadingDiagnostic, optional
+        One integration record per wave in `constituents` order when
+        requested during preparation. Empty by default and on BLQ
+        import. Predictions always use `coefficients_uGal` directly.
 
     Raises
     ------
@@ -95,6 +175,7 @@ class OceanLoadingHarmonics:
     source_sha256: tuple[tuple[str, str], ...] = ()
     max_extrapolation_km: float | None = None
     attribution: tuple[str, ...] = ()
+    diagnostics: tuple[OceanLoadingDiagnostic, ...] = ()
 
     def __post_init__(self):
         for label in (self.point, self.model, self.method, self.mass_policy):
@@ -143,6 +224,16 @@ class OceanLoadingHarmonics:
             for line in self.attribution
         ):
             raise ValueError("Expected single-line source credits")
+
+        if not isinstance(self.diagnostics, tuple) or not all(
+            isinstance(row, OceanLoadingDiagnostic) for row in self.diagnostics
+        ):
+            raise ValueError("Expected a tuple of ocean loading diagnostics")
+        if (
+            self.diagnostics
+            and tuple(row.constituent for row in self.diagnostics) != names
+        ):
+            raise ValueError("Expected diagnostics in station constituent order")
 
 
 def _finite(value, kind):

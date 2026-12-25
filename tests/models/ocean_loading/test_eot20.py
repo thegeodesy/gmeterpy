@@ -1,5 +1,8 @@
 """Artificial ocean loads with known positions, amplitudes and phases."""
 
+import csv
+from contextlib import contextmanager
+from dataclasses import replace
 from hashlib import sha256
 from io import BytesIO
 from math import fsum
@@ -12,7 +15,13 @@ import pytest
 
 from gmeterpy.cli import otl
 from gmeterpy.io import read_blq
-from gmeterpy.models.ocean_loading import _eot20, eot20_harmonics, gravity_response
+from gmeterpy.models.ocean_loading import (
+    OceanLoadingDiagnostic,
+    _eot20,
+    eot20_harmonics,
+    gravity_response,
+)
+from gmeterpy.models.ocean_loading._atlas import HeightIntegral
 from gmeterpy.models.ocean_loading._convolution import (
     _area,
     gravity_weights,
@@ -78,6 +87,52 @@ def test_antipodal_loads_at_sensor_height(atlas):
     assert dict(site.source_sha256) == {**dict(response.source_sha256), **hashes}
 
 
+@pytest.mark.parametrize("degree", [None, 0, 3])
+def test_diagnostics_separate_direct_elastic_and_height_terms(atlas, degree):
+    # At the antipode P_n(-1) alternates in sign. For spatial convolution
+    # the sea-level direct attraction is half the degree-zero scale.
+    area = np.sin(np.pi / 8) / 8
+    load = area * (3 - 4j) * np.arange(1, 11)
+    response = gravity_response(degree or 0)
+    scale = response.direct[0].value
+    increment = scale * (2 / (2 + 250 / 6_371_000) ** 2 - 0.5)
+    if degree is None:
+        surface = scale / 2
+        elastic = gravity_weights(2.0, 1, 0) - surface
+    else:
+        factors = (-1.0) ** response.degree * (2 * response.degree + 1)
+        surface = factors @ response.direct.value
+        elastic = factors @ response.elastic.value
+
+    regular = eot20_harmonics(atlas, **STATION, spherical_harmonic_degree=degree)
+    detailed = eot20_harmonics(
+        atlas, **STATION, spherical_harmonic_degree=degree, diagnostics=True
+    )
+
+    assert not regular.diagnostics
+    assert replace(detailed, diagnostics=()) == regular
+    for row, wave, z, value in zip(
+        detailed.diagnostics, WAVES, load, regular.coefficients_uGal, strict=True
+    ):
+        assert isinstance(row, OceanLoadingDiagnostic)
+        assert row.constituent == wave
+        assert row.max_extrapolation_km is None
+        assert row.wet_fraction == pytest.approx(area)
+        assert row.wet_mean_cm == pytest.approx(z / area)
+        assert row.applied_mean_cm == 0j
+        assert row.mass_residual_cm == pytest.approx(z)
+        assert row.surface_attraction_uGal == pytest.approx(surface * z, abs=1e-14)
+        assert row.elastic_uGal == pytest.approx(elastic * z, abs=1e-14)
+        assert row.height_increment_uGal == pytest.approx(increment * z, abs=1e-14)
+        assert row.removed_inner_height_uGal == row.local_attraction_uGal == 0j
+        assert row.gravity_uGal == pytest.approx(value, abs=1e-14)
+
+    with pytest.raises(ValueError, match="constituent order"):
+        replace(detailed, diagnostics=detailed.diagnostics[::-1])
+    with pytest.raises(ValueError, match="tuple"):
+        replace(detailed, diagnostics=list(detailed.diagnostics))
+
+
 def test_complex_wet_mean_spans_strips_and_uses_spherical_areas(atlas, monkeypatch):
     # The equatorial cell straddles the Greenwich seam. Its area is
     # twice that of the cell at 60° N in the next latitude strip.
@@ -95,8 +150,9 @@ def test_complex_wet_mean_spans_strips_and_uses_spherical_areas(atlas, monkeypat
 
     # The two loads have opposite area integrals. At separations of
     # 180° and 90°, the differences in P1 and P2 are -1 and 3/2.
-    response = gravity_response(2).total.value
-    spectral = area * (1 - 2j) * (-3 * response[1] + 7.5 * response[2])
+    response = gravity_response(2)
+    factors = area * (1 - 2j) * np.array([0, -3, 7.5])
+    spectral = factors @ response.total.value
     station = dict(STATION, height_above_sea_m=0)
 
     spatial = eot20_harmonics(atlas, **station, mass_policy="wet")
@@ -104,7 +160,11 @@ def test_complex_wet_mean_spans_strips_and_uses_spherical_areas(atlas, monkeypat
         atlas, **station, mass_policy="wet", spherical_harmonic_degree=0
     )
     degree_two = eot20_harmonics(
-        atlas, **station, mass_policy="wet", spherical_harmonic_degree=2
+        atlas,
+        **station,
+        mass_policy="wet",
+        spherical_harmonic_degree=2,
+        diagnostics=True,
     )
 
     assert spatial.mass_policy == degree_zero.mass_policy == "wet"
@@ -113,6 +173,19 @@ def test_complex_wet_mean_spans_strips_and_uses_spherical_areas(atlas, monkeypat
     np.testing.assert_allclose(
         degree_two.coefficients_uGal, spectral, atol=1e-14, rtol=0
     )
+    for row in degree_two.diagnostics:
+        assert row.wet_fraction == pytest.approx(1.5 * area)
+        assert row.wet_mean_cm == pytest.approx(2 - 2j)
+        assert row.applied_mean_cm == row.wet_mean_cm
+        assert abs(row.mass_residual_cm) < 1e-15
+        assert row.height_increment_uGal == 0
+        assert row.surface_attraction_uGal == pytest.approx(
+            factors @ response.direct.value, abs=1e-14
+        )
+        assert row.elastic_uGal == pytest.approx(
+            factors @ response.elastic.value, abs=1e-14
+        )
+        assert row.gravity_uGal == pytest.approx(spectral, abs=1e-14)
 
 
 def test_area_caps_and_seam():
@@ -189,6 +262,86 @@ def test_nested_archive_to_gravity_blq(atlas, tmp_path):
     np.testing.assert_allclose(
         [by_wave[w] for w in WAVES], site.coefficients_uGal, atol=1e-14, rtol=0
     )
+
+
+@pytest.mark.parametrize("policy", ["native", "wet"])
+def test_cli_diagnostics_preserve_the_blq_file(atlas, tmp_path, policy):
+    plain = tmp_path / "plain.blq"
+    detailed = tmp_path / "detailed.blq"
+    report = tmp_path / "terms.csv"
+    args = [*ARGS, "--mass-policy", policy, "--spherical-harmonics", "3"]
+
+    otl.main([str(atlas), str(plain), *args])
+    otl.main([str(atlas), str(detailed), *args, "--diagnostics", str(report)])
+    restored = read_blq(detailed).gravity_harmonics()
+    with report.open(encoding="utf-8", newline="") as stream:
+        rows = list(csv.DictReader(stream))
+
+    assert detailed.read_bytes() == plain.read_bytes()
+    assert restored.diagnostics == ()
+    assert tuple(row["constituent"] for row in rows) == WAVES
+    by_wave = dict(zip(restored.constituents, restored.coefficients_uGal, strict=True))
+    for row in rows:
+        assert row["point"] == restored.point
+        assert row["model"] == restored.model
+        assert row["method"] == restored.method
+        assert row["mass_policy"] == policy
+        assert row["max_extrapolation_km"] == ""
+        assert "10.17882/79489" in row["attribution"]
+        for part in ("real", "imag"):
+            gravity = float(row[f"gravity_uGal_{part}"])
+            terms = (
+                float(row[f"surface_attraction_uGal_{part}"])
+                + float(row[f"elastic_uGal_{part}"])
+                + float(row[f"height_increment_uGal_{part}"])
+                - float(row[f"removed_inner_height_uGal_{part}"])
+                + float(row[f"local_attraction_uGal_{part}"])
+            )
+            assert terms == pytest.approx(gravity, abs=1e-14)
+            expected = getattr(by_wave[row["constituent"]], part)
+            assert gravity == pytest.approx(expected, abs=1e-14)
+
+
+def test_late_blq_collision_preserves_the_existing_file(atlas, tmp_path, monkeypatch):
+    output = tmp_path / "site.blq"
+    report = tmp_path / "terms.csv"
+    write = otl.write_blq
+
+    def collision(path, table):
+        path.write_text("existing")
+        write(path, table)
+
+    monkeypatch.setattr(otl, "write_blq", collision)
+    with pytest.raises(SystemExit) as exc:
+        otl.main([str(atlas), str(output), *ARGS, "--diagnostics", str(report)])
+
+    assert exc.value.code == 2
+    assert output.read_text() == "existing"
+    assert not report.exists()
+
+
+def test_cli_write_failure_removes_both_new_outputs(atlas, tmp_path, monkeypatch):
+    output = tmp_path / "site.blq"
+    report = tmp_path / "terms.csv"
+    original_open = Path.open
+
+    @contextmanager
+    def failed_flush(stream):
+        with stream:
+            yield stream
+        raise OSError("Cannot flush station file")
+
+    def open_file(path, *args, **kwargs):
+        stream = original_open(path, *args, **kwargs)
+        return failed_flush(stream) if path == output else stream
+
+    monkeypatch.setattr(Path, "open", open_file)
+    with pytest.raises(SystemExit) as exc:
+        otl.main([str(atlas), str(output), *ARGS, "--diagnostics", str(report)])
+
+    assert exc.value.code == 2
+    assert not output.exists()
+    assert not report.exists()
 
 
 @pytest.mark.parametrize("degree", [0, 3])
@@ -274,6 +427,11 @@ def test_coastal_station_has_no_output(atlas, tmp_path, capsys, policy):
     assert not output.exists()
 
 
+def test_reject_non_boolean_diagnostics_before_reading():
+    with pytest.raises(TypeError, match="diagnostics"):
+        eot20_harmonics("absent.zip", **STATION, diagnostics="wet")
+
+
 def test_reject_missing_and_duplicate_members(tmp_path):
     source = tmp_path / "EOT20.zip"
     with ZipFile(source, "w") as archive:
@@ -344,7 +502,9 @@ def test_check_each_wave_on_its_own_support(monkeypatch, height, lag, error):
     monkeypatch.setattr(_eot20, "_LAT", np.array([0.0]))
 
     with pytest.raises(ValueError, match=error):
-        _eot20._integrate(None, "MF", np.zeros((1, 1)), np.ones((1, 1), dtype=bool))
+        _eot20._integrate(
+            None, "MF", HeightIntegral(np.zeros((1, 1))), np.ones((1, 1), dtype=bool)
+        )
 
 
 def test_truncated_grid_has_filename_in_diagnostic(atlas, tmp_path, capsys):

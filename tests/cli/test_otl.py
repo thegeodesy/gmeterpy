@@ -95,6 +95,37 @@ def test_protect_existing_blq(tmp_path, capsys):
     assert output.read_text() == "original"
 
 
+@pytest.mark.parametrize("case", ["existing", "alias", "missing", "invalid atlas"])
+def test_diagnostics_require_two_new_outputs(tmp_path, capsys, case):
+    output = tmp_path / "site.blq"
+    report = tmp_path / "terms.csv"
+    if case == "existing":
+        report.write_text("original")
+    elif case == "alias":
+        subdir = tmp_path / "subdir"
+        subdir.mkdir()
+        report = subdir / ".." / output.name
+    elif case == "missing":
+        report = tmp_path / "absent" / report.name
+
+    args = ["--model", "eot20", "absent.zip", str(output), *STATION]
+    with pytest.raises(SystemExit) as exc:
+        otl.main([*args, "--diagnostics", str(report)])
+
+    assert exc.value.code == 2
+    assert not output.exists()
+    error = capsys.readouterr().err
+    if case == "existing":
+        assert "already exists" in error
+        assert report.read_text() == "original"
+    else:
+        assert not report.exists()
+        if case == "alias":
+            assert "different paths" in error
+        elif case == "missing":
+            assert "Missing output directory" in error
+
+
 @pytest.mark.parametrize(
     ("option", "error"),
     [
