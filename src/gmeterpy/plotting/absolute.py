@@ -2,6 +2,18 @@ import matplotlib.pylab as plt
 import numpy as np
 
 
+def plot_drops(x, rejected=None, ax=None):
+    if ax is None:
+        _fig, ax = plt.subplots(figsize=(14, 6))
+    if rejected is not None:
+        pass
+    ax.plot(x, ".")
+    ax.set_xlabel("Drop number")
+    ax.set_xlim(1, len(x))
+    ax.set_ylabel(r"$\mu Gal$")
+    return ax
+
+
 def plot_residuals(residuals, time=None, ax=None):
     if ax is None:
         _fig, ax = plt.subplots(figsize=(14, 6))
@@ -19,3 +31,7 @@ def plot_residuals(residuals, time=None, ax=None):
     plt.close()
 
     return ax
+
+
+def plot_sets():
+    pass

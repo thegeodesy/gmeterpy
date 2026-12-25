@@ -87,10 +87,8 @@ omit the ``gmeterpy.`` prefix. Command names and options are unchanged.
    * - ``corrections.generate_report``
      - ``cli.vgfit.generate_report``
 
-The functions ``grubbs_outlier_test``, ``lstsqadj``, ``lstsqadj_free_datum``,
-``fit_gravity_differences``, ``plot_drops`` and ``plot_sets`` have been
-removed without replacement. ``AdjustmentResults`` also drops the
-``has_params`` and ``qqplot`` methods.
+The functions ``grubbs_outlier_test``, ``lstsqadj``, ``lstsqadj_free_datum``
+and ``fit_gravity_differences`` have been removed without replacement.
 
 Use ``gm.models.get_polar_motion_auto`` to retain Astropy's automatic
 table selection. The separate ``gm.models.get_polar_motion`` lookup uses
