@@ -128,6 +128,7 @@ def integrate_station(
     local_shoreline,
     tide_gauge,
     local_radius_m,
+    spherical_harmonic_degree=None,
     polar_note=None,
     attribution=(),
 ):
@@ -170,6 +171,12 @@ def integrate_station(
     # Materialize the grid descriptions to check all requested releases
     # before building weights or decoding the first constituent.
     grids = tuple(grids)
+    spectrum = None
+    if spherical_harmonic_degree is not None:
+        from ._spectral import spectral_response
+
+        spectrum = spectral_response(grids, spherical_harmonic_degree)
+
     local = None
     if has_local:
         from ._local import local_attraction
@@ -186,7 +193,13 @@ def integrate_station(
     lat = float(latitude_deg)
     lon = float(longitude_deg)
     height = float(height_above_sea_m)
-    method = "Spherical convolution with Wang PREM and finite-height attraction"
+    if spectrum is None:
+        method = "Spherical convolution with Wang PREM and finite-height attraction"
+    else:
+        method = (
+            f"Spherical harmonics through degree and order {spherical_harmonic_degree} "
+            "with Wang PREM and spatial height adjustment"
+        )
     is_land = None
     shoreline = None
     if coastline is not None:
@@ -216,6 +229,7 @@ def integrate_station(
             height,
             grid.exclusion_m,
             regional=regional is not None,
+            spectrum=spectrum,
         )
 
         with closing(grid.files):

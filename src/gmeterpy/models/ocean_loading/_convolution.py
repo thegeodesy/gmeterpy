@@ -7,6 +7,7 @@ from astropy import units as u
 from scipy.interpolate import CubicSpline
 
 from ._response import gravity_response
+from ._spectral import surface_kernel
 
 _RADIUS_M = 6_371_000.0
 _DEGREE = 16_384
@@ -77,14 +78,37 @@ def gravity_weights(chord, area, height_m):
     return scale * area * (direct + elastic)
 
 
+def _height_increment(chord, height_m):
+    """Difference between elevated and surface attraction in units of 2πGρ.
+
+    Relative to 1/q at sea level, the attraction at height e in Earth
+    radii scales by (1 + 2e/q²) / (1 + e + e²/q²)^(3/2). Keep even a
+    small increment without subtracting two nearly equal attractions.
+    """
+    elevation = height_m / _RADIUS_M
+    ratio = elevation / chord**2
+    return (
+        np.expm1(np.log1p(2 * ratio) - 1.5 * np.log1p(elevation * (1 + ratio))) / chord
+    )
+
+
 def station_weights(
-    latitude, longitude, lat_deg, lon_deg, height_m, exclusion_m, *, regional=False
+    latitude,
+    longitude,
+    lat_deg,
+    lon_deg,
+    height_m,
+    exclusion_m,
+    *,
+    regional=False,
+    spectrum=None,
 ):
     """Return gravity weights in µGal/cm, excluded nodes and response digests.
 
     The grid coordinates are in degrees. Inland calculations must reject
     supported loads in the excluded cap. For regional integration the
     complementary annular weights replace this cap and the mask is None.
+    A finite `spectrum` replaces only the global sea-level response.
     """
     lat, lon = np.deg2rad([lat_deg, lon_deg])
     phi, lam = np.deg2rad(latitude), np.deg2rad(longitude)
@@ -92,8 +116,8 @@ def station_weights(
     excluded = None if regional else np.empty(weights.shape, dtype=bool)
     east = np.sin((lam - lon) / 2) ** 2
 
-    # DTU23 has over 16 million nodes. Keep one reusable weight array
-    # and limit the temporary geometry and kernel arrays to a strip.
+    # Keep one reusable weight array and limit the temporary geometry
+    # and harmonic orders to a strip.
     for start in range(0, phi.size, 96):
         rows = slice(start, start + 96)
         north = phi[rows, None]
@@ -111,6 +135,14 @@ def station_weights(
 
         # Avoid evaluating the singular kernel at a dry or replaced node.
         chord[area == 0] = 1
-        weights[rows] = gravity_weights(chord, area, height_m)
+        if spectrum is None:
+            weights[rows] = gravity_weights(chord, area, height_m)
+        else:
+            kernel = surface_kernel(phi[rows], lam, lat, lon, spectrum)
+            if height_m:
+                scale = spectrum.direct[0].to_value(u.uGal / u.cm)
+                kernel += scale * _height_increment(chord, height_m)
+            weights[rows] = area * kernel
 
-    return weights, excluded, _response()[-1]
+    sources = _response()[-1] if spectrum is None else spectrum.source_sha256
+    return weights, excluded, sources

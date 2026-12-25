@@ -286,14 +286,23 @@ def test_ssa_in_reordered_gravity_table(tmp_path):
     assert result.to_value(u.uGal) == pytest.approx(expected, abs=1e-10)
 
 
-def test_export_and_recover_a_gravity_solution(tmp_path):
+@pytest.mark.parametrize(
+    "method",
+    [
+        "Test",
+        "Gravity",
+        "Ocean loading by direct integration",
+        "Gravity downward response",
+    ],
+)
+def test_export_and_recover_a_gravity_solution(tmp_path, method):
     solution = OceanLoadingHarmonics(
         point="X",
         latitude_deg=45,
         longitude_deg=17.25,
         height_above_sea_m=120.5,
         model="Synthetic",
-        method="Test",
+        method=method,
         mass_policy="native",
         constituents=("SSA", "M2", "S2"),
         coefficients_uGal=(0.123 - 0.456j, -2, 0),
@@ -301,7 +310,11 @@ def test_export_and_recover_a_gravity_solution(tmp_path):
     path = tmp_path / "gravity.blq"
 
     write_blq(path, BLQTable.from_gravity(solution))
-    restored = read_blq(path).gravity_harmonics()
+    table = read_blq(path)
+    restored = table.gravity_harmonics()
+
+    assert table.comments == (f"Integration method: {method}",)
+    assert restored.method == method
     with pytest.raises(FileExistsError):
         write_blq(path, BLQTable.from_gravity(solution))
 

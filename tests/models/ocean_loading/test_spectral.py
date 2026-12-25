@@ -1,0 +1,124 @@
+"""Finite spherical harmonic loading tested independently of the FFT synthesis."""
+
+from types import SimpleNamespace
+
+import numpy as np
+import pytest
+from astropy import units as u
+from scipy.special import eval_legendre, roots_legendre
+
+from gmeterpy.models.ocean_loading import gravity_response
+from gmeterpy.models.ocean_loading._convolution import station_weights
+from gmeterpy.models.ocean_loading._spectral import spectral_response, surface_kernel
+
+
+def _modes(lat, lon):
+    """A uniform load, two degree-one quadratures and higher orders."""
+    x = np.cos(lat) * np.cos(lon)
+    y = np.cos(lat) * np.sin(lon)
+    z = np.sin(lat)
+    return (
+        1.5 - 2j,
+        x + 2j * y - 0.3 * z,
+        (3 - 5j) * y * z,
+        (x + 1j * y) ** 3,
+        (x - 1j * y) ** 4,
+    )
+
+
+@pytest.mark.parametrize("degree", [0, 1, 2, 3, 4])
+@pytest.mark.parametrize("site", [(0, 75), (52, -130), (-81, 179.9)])
+def test_exact_synthesis_of_complex_harmonics(degree, site):
+    # Gauss-Legendre quadrature integrates the products of the test modes
+    # and the spherical harmonics exactly. No native atlas error enters.
+    nodes, weights = roots_legendre(9)
+    lat = np.arcsin(nodes)
+    lon = np.deg2rad(np.arange(1, 19) * 20)
+    height = sum(_modes(lat[:, None], lon[None, :]))
+    phi, lam = np.deg2rad(site)
+    response = gravity_response(degree)
+
+    kernel = surface_kernel(lat, lon, phi, lam, response)
+    effect = np.sum(weights[:, None] * height * kernel) / (2 * lon.size)
+
+    expected = response.total.to_value(u.uGal / u.cm) @ _modes(phi, lam)[: degree + 1]
+    assert effect == pytest.approx(expected, abs=3e-14, rel=0)
+
+
+@pytest.mark.parametrize("repeated", [True, False])
+def test_high_degree_matches_direct_legendre_sum(repeated):
+    # A separate pointwise sum includes all degrees, with no FFT, taper
+    # or analytic tail. Test both copies of Greenwich and a shifted grid.
+    lat = np.deg2rad([-90, -79, -27, 0, 33, 65, 90])
+    lon = np.arange(2881) if repeated else np.arange(1, 2881)
+    lon = np.deg2rad(lon / 8)
+    phi, lam = np.deg2rad([55.855, 37.516])
+    response = gravity_response(1120)
+    columns = [0, 319, 1527, -1]
+    north = np.sin(lat[:, None]) * np.sin(phi)
+    east = np.cos(lat[:, None]) * np.cos(phi)
+    cosine = north + east * np.cos(lon[columns] - lam)
+    factors = response.total.to_value(u.uGal / u.cm) * (2 * response.degree + 1)
+    expected = np.einsum(
+        "n,nij->ij", factors, eval_legendre(response.degree[:, None, None], cosine)
+    )
+
+    actual = surface_kernel(lat, lon, phi, lam, response)
+
+    np.testing.assert_allclose(actual[:, columns], expected, atol=1e-10, rtol=0)
+    if repeated:
+        np.testing.assert_array_equal(actual[:, 0], actual[:, -1])
+
+
+@pytest.mark.parametrize("regional", [True, False])
+def test_height_change_and_masks_match_spatial_solution(regional):
+    # Include a row boundary, a coincident dry node and the 40–80 km taper.
+    latitude = np.linspace(-90, 90, 181)
+    longitude = np.arange(0, 360, 0.25)
+    args = (latitude, longitude, 6, 0)
+    response = gravity_response(12)
+
+    def evaluate(height, spectrum=None):
+        return station_weights(
+            *args, height, 90_000, regional=regional, spectrum=spectrum
+        )
+
+    spatial, excluded, sources = evaluate(153)
+    spectral, mask, tables = evaluate(153, response)
+    change = spectral - evaluate(0, response)[0]
+
+    assert tables == sources
+    np.testing.assert_array_equal(mask, excluded)
+    assert np.isfinite(spectral).all()
+    np.testing.assert_allclose(change, spatial - evaluate(0)[0], atol=2e-17, rtol=1e-10)
+    assert spectral[96, 0] == 0
+    if regional:
+        assert spectral[96, 1] == 0
+        assert spectral[96, 2] != 0
+    else:
+        assert mask[96, 2] and spectral[96, 2] == 0
+
+
+@pytest.mark.parametrize("degree", [True, 2.5, "3"])
+def test_require_integer_degree(degree):
+    with pytest.raises(TypeError, match="integer"):
+        spectral_response([], degree)
+
+
+def test_mixed_mesh_limit_uses_coarsest_grid():
+    primary = SimpleNamespace(
+        latitude=np.linspace(-90, 90, 1441),
+        longitude=np.arange(2880) / 8,
+        waves=("Q1",),
+    )
+    long_period = SimpleNamespace(
+        latitude=np.linspace(-90, 90, 1081),
+        longitude=np.arange(1, 2161) / 6,
+        waves=("MM", "MF", "SSA"),
+    )
+
+    response = spectral_response([primary, long_period], np.int64(1079))
+
+    assert response.degree[-1] == 1079
+    with pytest.raises(ValueError, match="exceeds 1079 for the MM, MF, SSA grid"):
+        spectral_response([primary, long_period], 1080)

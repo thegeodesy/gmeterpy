@@ -200,7 +200,10 @@ def test_coastline_enables_local_water_and_records_provenance(
         f"Maximum regional extrapolation {site.max_extrapolation_km:.6f} km"
         in table.comments
     )
-    assert "GSHHG 2.3.7" in site.method and site.method in table.comments
+    assert (
+        "GSHHG 2.3.7" in site.method
+        and f"Integration method: {site.method}" in table.comments
+    )
     assert abs(site.coefficients_uGal[0]) > 0
     by_wave = dict(zip(restored.constituents, restored.coefficients_uGal, strict=True))
     np.testing.assert_allclose(
@@ -255,7 +258,7 @@ def test_local_attraction_round_trip_and_unselected_waves(shoreline, atlas, tmp_
     assert site.constituents == regional.constituents
     assert site.max_extrapolation_km == regional.max_extrapolation_km
     assert "Local height attraction within 2000.0 m for M2" in site.method
-    assert site.method in table.comments
+    assert f"Integration method: {site.method}" in table.comments
     assert "SSA" not in restored.constituents
     assert "MM" in restored.constituents and "MF" in restored.constituents
     for label, path in (("local_shoreline.geojson", survey), ("tide_gauge.csv", gauge)):
@@ -281,6 +284,28 @@ def test_local_attraction_round_trip_and_unselected_waves(shoreline, atlas, tmp_
     correction = ocean_loading(time, site)
     assert correction.info.meta["method"] == site.method
     assert ocean_loading(time, restored).value == pytest.approx(correction.value)
+
+
+def test_spherical_harmonics_keep_regional_and_gauge_effects(
+    shoreline, atlas, tmp_path
+):
+    # The only wet atlas node lies inside 40 km. The regional model
+    # replaces it entirely, including when the global cutoff is zero.
+    station = dict(STATION, longitude_deg=0.099, coastline=shoreline)
+    survey = tmp_path / "land.geojson"
+    survey.write_text(shapely.to_geojson(shapely.box(0, -0.1, 0.0992, 0.1)))
+    gauge = tmp_path / "harbour.csv"
+    gauge.write_text("constituent,amplitude_m,greenwich_lag_deg\nM2,0.8,90\n")
+    local = dict(local_shoreline=survey, tide_gauge=gauge, local_radius_m=2000)
+
+    spatial = eot20_harmonics(atlas, **station, **local)
+    spectral = eot20_harmonics(atlas, **station, **local, spherical_harmonic_degree=0)
+
+    assert spatial.coefficients_uGal == spectral.coefficients_uGal
+    assert spatial.source_sha256 == spectral.source_sha256
+    assert spatial.max_extrapolation_km == spectral.max_extrapolation_km
+    assert "degree and order 0" in spectral.method
+    assert "Local height attraction" in spectral.method
 
 
 def test_local_water_with_dry_regional_mesh(shoreline, atlas, tmp_path):
