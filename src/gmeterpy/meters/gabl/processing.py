@@ -120,7 +120,7 @@ def aggregate_drops(data, by=None, corrections=()):
     srs_mean["h_eff"] = series.h_eff.median()
     srs_mean["v0"] = series.v0.median()
     srs_mean["accepted"] = series.size()
-    srs_mean["rejected"] = series_rej.size().fillna(0)
+    srs_mean["rejected"] = series_rej.size().reindex(srs_mean.index, fill_value=0)
     cols = [
         "time",
         "doy",

@@ -1,5 +1,7 @@
 #!/usr/bin/env python
 
+from contextlib import contextmanager
+
 import numpy as np
 import pandas as pd
 from tqdm import tqdm
@@ -88,12 +90,12 @@ class GABLProject(Readings):
         if not args and kwargs.get("data") is None:
             kwargs.setdefault("corrections", _corrections)
 
-        super().__init__(*args, **kwargs)
-
         self._drops = drops
         self._set = None
-
+        self._needs_filter = False
         self._path = None
+
+        super().__init__(*args, **kwargs)
 
     @classmethod
     def load(cls, path, **kwargs):
@@ -112,18 +114,39 @@ class GABLProject(Readings):
         return data
 
     def proc_drops(self, before=0, after=0, **kwargs):
+        """Fit the trajectories and prepare one row per drop for correction.
+
+        Parameters
+        ----------
+        before, after : int, optional
+            Numbers of samples to discard at the start and end of each
+            trajectory. Both default to zero.
+        **kwargs
+            Arguments for `FreeFallDrop.fit`, including the adjustment
+            method (``model="OLS"`` by default) and vertical gradient.
+
+        Returns
+        -------
+        None
+            Replaces the raw drops with their fits. The table contains
+            fitted gravity ``g`` and corrected gravity ``g_result`` in µGal.
+            Use `set_correction` to select further models before filtering.
+
+        Notes
+        -----
+        The observation index must represent UTC after the instrument
+        clock offset has been applied. A drop retains its identity through
+        grouping even when several observations have the same timestamp.
+        """
         data = []
         for nn, drop in tqdm(enumerate(self._drops), total=len(self._drops)):
             drop.truncate(before, after)
             drop = drop.fit(**kwargs)
-            # data = data.append(pd.Series({**drop.results, **drop._model._meta}),
-            #                   ignore_index=True)
-            # data = pd.concat([data, pd.Series({**drop.results, **drop._model._meta})],
-            #                   axis=1)
             data.append(pd.Series({**drop.results, **drop._model._meta}))
             self._drops[nn] = drop
 
         data = pd.DataFrame(data)
+        data["_drop_index"] = data.index
         data["accepted"] = data["accepted"].astype(bool)
         if (
             np.any(
@@ -138,7 +161,7 @@ class GABLProject(Readings):
             raise ValueError("Station coordinates are not the same for drops")
         data["jd"] = data.set_index("time").index.to_julian_date()
         data.rename(columns={"g0": "g"}, inplace=True)
-        self._data = data.sort_values(["time"]).set_index("time")
+        self._data = data.sort_values("time", kind="stable").set_index("time")
         self._update_g_result()
         self.h_eff()
 
@@ -148,32 +171,99 @@ class GABLProject(Readings):
         self._data["series"] = self._data["series"].astype(int)
         self._data["nn"] = self._data["nn"].astype(int)
 
+    @contextmanager
+    def _correction_edit(self):
+        """Discard derived results only after a successful correction edit."""
+        with super()._correction_edit() as edited:
+            yield edited
+            screened = "_sigma_rejected" in self._data
+            rescreen = screened and not self._data.g_result.equals(
+                edited._data.g_result
+            )
+            if rescreen:
+                rejected = edited._data.pop("_sigma_rejected")
+                edited._data["accepted"] = edited._data.accepted | rejected
+
+        self._set = None
+        if rescreen:
+            self._needs_filter = True
+            self._sync_acceptance()
+
+    def _sync_acceptance(self):
+        if self._drops:
+            for index, accepted in zip(
+                self._data["_drop_index"], self._data.accepted, strict=True
+            ):
+                self._drops[index]._model._meta["accepted"] = bool(accepted)
+
     def filter(self, by=None, sigma=3.0):
-        # filter drops in series by sigma-rule
+        """Screen corrected gravity within each group of drops.
+
+        Parameters
+        ----------
+        by : str or list of str, optional
+            Grouping columns. The default screens each series separately
+            within its azimuth and session.
+        sigma : float, optional
+            Symmetric clipping limit in population standard deviations.
+            The default is 3.0. Values on the limits are retained.
+
+        Returns
+        -------
+        GABLProject
+            This project, with acceptance flags updated in the table and
+            fitted drops. Rows are sorted by time. Previous means expire.
+
+        Notes
+        -----
+        Previously excluded drops contribute to the limits and remain
+        excluded. Changing corrected gravity clears only exclusions made
+        by this filter. Repeat the screening with the desired grouping and
+        limit before calculating new means.
+        """
         if by is None:
             by = ["azimuth", "seance", "series"]
-        _data = pd.DataFrame()
+
         data = self._data.copy()
         data["time"] = data.index
-        for _, group in data.reset_index(drop=True).groupby(by):
-            group = group.copy()
-            # Prior rejections contribute to the limits but stay rejected.
-            within_limits = sigma_clip_mask(group.g_result.values, sigma=sigma)
-            group.loc[~within_limits, "accepted"] = False
-            _data = pd.concat([_data, group], ignore_index=True)
-        self._data = _data.set_index("time", drop=False).sort_index()
+        groups = data.groupby(by, dropna=False)
+        within_limits = groups.g_result.transform(sigma_clip_mask, sigma=sigma)
+        newly_rejected = data.accepted & ~within_limits
+        data["_sigma_rejected"] = data.get("_sigma_rejected", False) | newly_rejected
+        data["accepted"] = data.accepted & within_limits
 
-        accepted = self._data["accepted"].values
-        rejected_idx = np.where(~accepted)[0]
-        for idx, drop in enumerate(self._drops):
-            if idx in rejected_idx:
-                drop._model._meta["accepted"] = False
-            else:
-                drop._model._meta["accepted"] = True
-
+        self._data = data.sort_index(kind="stable")
+        self._sync_acceptance()
+        self._needs_filter = False
+        self._set = None
         return self
 
     def mean(self, by=None, corrections=True):
+        """Summarise accepted drops using their current corrected gravity.
+
+        Parameters
+        ----------
+        by : list of str, optional
+            Grouping columns. The default forms one mean per session,
+            azimuth and series.
+        corrections : bool, optional
+            Include the means of individual correction columns in the
+            output by default. This does not change the gravity being averaged.
+
+        Returns
+        -------
+        GABLProject
+            This project with a new set of means and standard errors in µGal.
+
+        Raises
+        ------
+        RuntimeError
+            If corrections changed the gravity used for the last screening.
+            Call `filter` again before computing means.
+        """
+        if self._needs_filter:
+            raise RuntimeError("Corrected gravity changed. Run filter() again first.")
+
         corrs = self.corrections if corrections else ()
         self._set = GABLSet(processing.aggregate_drops(self._data, by, corrs))
         return self
@@ -215,6 +305,24 @@ class GABLProject(Readings):
         self._data = data.set_index("time")
 
     def report(self):
+        """Write the current drop and occupation results to text files.
+
+        Returns
+        -------
+        None
+            Overwrites ``drops.txt``, ``set.txt``, ``azimuths.txt`` and
+            ``final.txt`` in the working directory. Session summaries, if
+            available, are written to ``seances.txt``.
+
+        Raises
+        ------
+        RuntimeError
+            If the current drop table has no processed occupation. Compute
+            means and process the set again after editing corrections.
+        """
+        if self._set is None or self._set._final is None:
+            raise RuntimeError("Calculate means and process the occupation first.")
+
         data = self._data.copy().reset_index(drop=True)
         corrs = sorted(self.corrections.keys())
 

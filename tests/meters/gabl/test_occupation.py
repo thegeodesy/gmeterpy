@@ -93,6 +93,58 @@ def test_filter_includes_prior_rejections_in_limits():
     assert len(project.get_drops(seance="north_1")) == 10
 
 
+def test_rescreen_after_replacing_a_correction(tmp_path, monkeypatch):
+    project, _, _ = make_occupation(we_shift=0)
+    apply_tide_corrections(project)
+    manual = (project.data.seance == "south") & (project.data.nn == 1)
+    project.data.loc[manual, "accepted"] = False
+    project.filter().mean()
+    project._set.proc()
+    previous = project._set
+    assert len(project.get_drops()) == 78
+
+    with pytest.raises(ValueError, match="one c_tide"):
+        project.set_correction("c_tide", [1, 2])
+    assert project._set is previous
+    assert len(project.get_drops()) == 78
+
+    project.set_correction("c_tide", 0)
+    assert len(project.get_drops()) == 86
+    assert project.data.loc[~project.data.accepted, "nn"].tolist() == [1, 1]
+    with pytest.raises(RuntimeError, match="filter"):
+        project.mean()
+
+    monkeypatch.chdir(tmp_path)
+    with pytest.raises(RuntimeError, match="process"):
+        project.report()
+    assert not list(tmp_path.glob("*.txt"))
+
+    project.filter().mean()
+    assert len(project.get_drops(seance="north_1")) == 11
+    assert project._set._data.loc[("north_1", "n", 1), "rejected"] == 0
+    assert len(project.get_drops(seance="south")) == 18
+
+
+def test_drop_flags_follow_individual_fits_at_repeated_epochs():
+    project, _, _ = make_occupation(we_shift=0)
+    # Put the first series in reverse order at a shared epoch. Only the
+    # first row in this order is outside the screening limits.
+    data = project.data.sort_index(ascending=False)
+    first = (data.seance == "north_1").to_numpy()
+    data.index = data.index.where(~first, pd.Timestamp(START))
+    project.data = data
+    project.set_correction("c_tide", np.where(first & (data.nn == 11), 1000.0, 0.0))
+
+    project.filter()
+    project.refresh_corrections()
+    accepted = project.get_drops(seance="north_1")
+    assert [drop.model._meta["nn"] for drop in accepted] == list(range(1, 11))
+
+    project.del_correction("c_tide")
+    project.filter()
+    assert len(project.get_drops(seance="north_1")) == 11
+
+
 @pytest.mark.parametrize(
     ("we_shift", "passes", "expected_error"),
     [(0, True, np.sqrt(30) / 2), (40, False, np.sqrt(30 + 38**2) / 2)],
