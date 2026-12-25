@@ -13,6 +13,18 @@ import gmeterpy.units as u
 __all__ = ["Readings"]
 
 
+def _copy_correction(term):
+    """Keep the original quantity metadata when staging a correction."""
+    if term is None:
+        return None
+
+    value, options = copy.deepcopy(term)
+    # Astropy can omit info when copying a zero-dimensional quantity.
+    if isinstance(value, u.Quantity) and value.isscalar:
+        value.info.meta = copy.deepcopy(term[0].info.meta)
+    return value, options
+
+
 class Readings:
     """Gravity observations with named, additive corrections.
 
@@ -49,7 +61,9 @@ class Readings:
                 key: (key, {}) for key in self._data.columns if "c_" in key
             }
         else:
-            self._corrections = copy.deepcopy(corrections)
+            self._corrections = {
+                name: _copy_correction(term) for name, term in corrections.items()
+            }
 
         self._proc = kwargs.pop("proc", {})
         self.units = {} if units is None else units.copy()
@@ -337,8 +351,10 @@ class Readings:
         [9.0, 24.0]
         """
         with self._correction_edit() as edited:
-            source = value if callable(value) else copy.deepcopy(value)
-            edited._corrections[name] = (source, copy.deepcopy(kwargs))
+            if callable(value):
+                edited._corrections[name] = (value, copy.deepcopy(kwargs))
+            else:
+                edited._corrections[name] = _copy_correction((value, kwargs))
             edited._recalculate({name})
 
     def del_correction(self, name, drop=True):

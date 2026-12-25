@@ -185,6 +185,24 @@ def test_quantity_metadata_is_copied_on_input_and_removed_on_replacement(reading
     assert "c_ref" not in readings.data and "c_ref" not in readings.units
 
 
+@pytest.mark.parametrize("constructor", [True, False])
+def test_scalar_correction_preserves_independent_metadata(readings, constructor):
+    bias = 20 * u.nm / u.s**2
+    bias.info.meta = {"source": {"station": "A"}}
+
+    if constructor:
+        readings = Readings(
+            readings.data, units=readings.units, corrections={"c_bias": (bias, {})}
+        )
+    else:
+        readings.set_correction("c_bias", bias)
+    bias.info.meta["source"]["station"] = "B"
+    readings.refresh_corrections()
+
+    np.testing.assert_allclose(readings.data.c_bias, 2.0)
+    assert readings.quantity("c_bias").info.meta == {"source": {"station": "A"}}
+
+
 def test_model_failure_rolls_back_input_and_dependents(readings):
     def guard(x):
         if np.any(x < 0 * u.uGal):
