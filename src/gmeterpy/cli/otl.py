@@ -24,6 +24,7 @@ _MODELS = {
         harmonics=eot20_harmonics,
         description=(
             "Supply EOT20.zip, ocean_tides.zip or the ocean_tides directory. "
+            "Run 'gmeterpy-data list' for available atlas and shoreline archives. "
             "The default is for known inland sites within ±66° latitude. "
             "With --coastline the latitude limit is ±85°. EOT20 uses FES2014 "
             "poleward of ±66°. In Antarctica the station must be on mapped "
