@@ -30,6 +30,7 @@ dependencies = [
   "numpy",
   "pandas",
   "pyerfa",
+  "pyfive>=1.3.1",
   # Wave-group selection uses the KSM03 arrays exposed by this release.
   "pygtide==0.9.7",
   "pyTMD==3.1.0",
@@ -54,6 +55,7 @@ dev = [
 ]
 
 [project.scripts]
+eot20-blq = "gmeterpy.cli.eot20:main"
 gabl = "gmeterpy.cli.gabl:main"
 gphone = "gmeterpy.cli.gphone:main"
 loop = "gmeterpy.cli.loop:main"

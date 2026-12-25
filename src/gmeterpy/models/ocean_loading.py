@@ -16,6 +16,7 @@ from ._ocean_response import OceanLoadingResponse, gravity_response
 __all__ = [
     "OceanLoadingHarmonics",
     "OceanLoadingResponse",
+    "eot20_harmonics",
     "gravity_response",
     "ocean_loading",
 ]
@@ -102,13 +103,12 @@ class OceanLoadingHarmonics:
             if not isinstance(label, str) or not label.strip():
                 raise ValueError("Expected station, atlas, method and mass policy")
 
-        geometry = (self.latitude_deg, self.longitude_deg, self.height_above_sea_m)
-        if self.recorded_elevation_m is not None:
-            geometry += (self.recorded_elevation_m,)
-        if not all(_finite(value, Real) for value in geometry):
-            raise ValueError("Expected finite station coordinates and elevations")
-        if abs(self.latitude_deg) > 90 or abs(self.longitude_deg) > 180:
-            raise ValueError("Station latitude or longitude outside WGS84 bounds")
+        _check_geometry(
+            self.latitude_deg,
+            self.longitude_deg,
+            self.height_above_sea_m,
+            self.recorded_elevation_m,
+        )
 
         names = self.constituents
         if (
@@ -142,6 +142,16 @@ def _finite(value, kind):
     return isinstance(value, kind) and not isinstance(value, bool) and isfinite(value)
 
 
+def _check_geometry(latitude, longitude, height, recorded_elevation):
+    geometry = (latitude, longitude, height)
+    if recorded_elevation is not None:
+        geometry += (recorded_elevation,)
+    if not all(_finite(value, Real) for value in geometry):
+        raise ValueError("Expected finite station coordinates and elevations")
+    if abs(latitude) > 90 or abs(longitude) > 180:
+        raise ValueError("Station latitude or longitude outside WGS84 bounds")
+
+
 def _check_digest(value):
     if (
         not isinstance(value, str)
@@ -149,6 +159,133 @@ def _check_digest(value):
         or any(c not in "0123456789abcdef" for c in value)
     ):
         raise ValueError("Expected a SHA-256 digest")
+
+
+def eot20_harmonics(
+    source,
+    *,
+    point,
+    latitude_deg,
+    longitude_deg,
+    height_above_sea_m,
+    recorded_elevation_m=None,
+):
+    """Calculate ten ocean loading gravity harmonics for an inland station.
+
+    Supply the EOT20 ocean height grids once per sensor location. The
+    resulting station can be reused at different epochs with `ocean_loading`
+    or exported as gravity BLQ with `gmeterpy.io.BLQTable.from_gravity`.
+
+    Parameters
+    ----------
+    source : str or path-like
+        Local EOT20 v1.0.0 distribution [1]_. Pass the complete EOT20.zip,
+        its ocean_tides.zip member or the extracted directory containing
+        the individual NetCDF-4 ocean tide files. Reading the complete
+        archive uses about 1.2 GB of temporary disk space.
+    point : str
+        Single-line station identifier for the result and BLQ record.
+        Omit commas, the BLQ position marker ``lon/lat`` and the comment
+        prefix ``$$``.
+    latitude_deg, longitude_deg : float
+        WGS84 latitude in degrees north (±66) and longitude in degrees
+        east (±180). The geodetic angles locate the station on the sphere.
+    height_above_sea_m : float
+        Nonnegative sensor height in metres above the water surface used
+        for direct attraction. This can differ from ellipsoidal height.
+    recorded_elevation_m : float, optional
+        Elevation in the instrument record, in metres. By default the
+        GABL provider expects the sensor height. This check is independent
+        of the attraction calculation and is not stored in BLQ.
+
+    Returns
+    -------
+    OceanLoadingHarmonics
+        Downward gravity effects in µGal for Q1, O1, P1, K1, N2, M2, S2,
+        K2, Mm and Mf. Each coefficient is A exp(−i g) for amplitude A
+        and Greenwich lag g. The result includes SHA-256 digests of the
+        ten grids and the two load Love number tables.
+
+    Raises
+    ------
+    ValueError
+        If the station or grids are invalid, the latitude is outside the
+        supported range or a nonzero ocean node lies within 90 km.
+    OSError
+        If the grids or response tables cannot be read or temporary
+        storage is unavailable.
+
+    Notes
+    -----
+    Use only at independently known inland sites. The 90 km screen
+    reserves 80 km for unresolved local attraction and 10 km for the
+    half-diagonal of a grid cell. It tests grid support, not shoreline
+    distance. The latitude limit follows the EOT20 altimetry domain [2]_.
+
+    The convolution retains native water heights and their mean. It uses
+    spherical cell areas on a 6,371 km sphere with half weights at both
+    copies of the Greenwich meridian. Direct attraction uses the sensor
+    height. The elastic term uses the surface Wang PREM response from
+    `gravity_response` (CE frame, water density 1,027 kg/m³). We sum the
+    constant high-degree tail analytically and taper the remaining series
+    from degree 8,192 to 16,384. Seasonal Sa and Ssa are omitted. No minor
+    constituents are inferred.
+
+    References
+    ----------
+    .. [1] EOT20 data, https://doi.org/10.17882/79489
+    .. [2] Hart-Davis et al. (2021), https://doi.org/10.5194/essd-13-3869-2021
+
+    Examples
+    --------
+    With a local copy of the distribution, prepare a station for the GABL
+    command's ``--ocean-blq`` option.
+
+    >>> from gmeterpy.models.ocean_loading import eot20_harmonics
+    >>> from gmeterpy.io import BLQTable, write_blq
+    >>> site = eot20_harmonics(  # doctest: +SKIP
+    ...     "EOT20.zip", point="A", latitude_deg=48, longitude_deg=15,
+    ...     height_above_sea_m=250,
+    ... )
+    >>> write_blq("A.blq", BLQTable.from_gravity(site))  # doctest: +SKIP
+    """
+    if (
+        not isinstance(point, str)
+        or not point
+        or point.strip() != point
+        or point.startswith("$$")
+        or "," in point
+        or "lon/lat" in point.lower()
+        or point.splitlines() != [point]
+    ):
+        raise ValueError("Expected a single-line station name suitable for BLQ")
+
+    _check_geometry(
+        latitude_deg, longitude_deg, height_above_sea_m, recorded_elevation_m
+    )
+    if abs(latitude_deg) > 66:
+        raise ValueError("EOT20 station latitude must be within ±66°")
+    if height_above_sea_m < 0:
+        raise ValueError("Expected a nonnegative sensor height above sea level")
+
+    from . import _eot20
+
+    values, sources = _eot20.integrate(
+        source, float(latitude_deg), float(longitude_deg), float(height_above_sea_m)
+    )
+    return OceanLoadingHarmonics(
+        point=point,
+        latitude_deg=latitude_deg,
+        longitude_deg=longitude_deg,
+        height_above_sea_m=height_above_sea_m,
+        recorded_elevation_m=recorded_elevation_m,
+        model="EOT20 v1.0.0",
+        method="Spherical convolution with Wang PREM and finite-height attraction",
+        mass_policy="native",
+        constituents=_eot20.WAVES,
+        coefficients_uGal=values,
+        source_sha256=sources,
+    )
 
 
 def _arguments(epochs, table, constituents):
