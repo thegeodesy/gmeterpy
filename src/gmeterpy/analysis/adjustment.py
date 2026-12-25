@@ -1,7 +1,6 @@
 #!/usr/bin/env python
 
 import numpy as np
-import statsmodels.api as sm
 from scipy.stats import chi2
 
 
@@ -28,18 +27,6 @@ class AdjustmentResults:
     @property
     def params(self):
         return self.res.params
-
-    def _params_contains(self, *args, **kwargs):
-        return self.params.index.str.contains(*args, **kwargs)
-
-    def _params_startswith(self, *args, **kwargs):
-        return self.params.index.str.startswith(*args, **kwargs)
-
-    def _params_endswith(self, *args, **kwargs):
-        return self.params.index.str.endswith(*args, **kwargs)
-
-    def has_params(self, name):
-        return np.any(self._params_contains(name))
 
     @property
     def sigma(self):
@@ -89,14 +76,3 @@ class AdjustmentResults:
         chisq = self.s0**2 / scale**2 * dof
 
         return chisq, lower, upper
-
-    def qqplot(self, ax=None, **kwargs):
-        """Q-Q plot of the residuals."""
-        if ax is None:
-            import matplotlib.pylab as plt
-
-            _fig, ax = plt.subplots(figsize=(4, 3))
-
-        sm.graphics.qqplot(self.res.resid, fit=True, line="s", ax=ax, **kwargs)
-        ax.set_title("Normal Q-Q plot")
-        return ax
