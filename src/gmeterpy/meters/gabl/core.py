@@ -223,14 +223,16 @@ class GABLProject(Readings):
         -------
         GABLProject
             Unfitted drops in UTC order. Call `proc_drops` before selecting
-            corrections. A directory without sessions gives an empty project.
+            corrections. A directory without drops gives an empty project.
 
         Raises
         ------
         OSError
             If an observation file cannot be read.
         ValueError
-            If a session parameter or drop number is invalid.
+            If a drop lacks a session, a session has no unique cardinal
+            azimuth, the session or drop identifier is duplicated, or a
+            binary record has an invalid sample count.
         """
         drops = load_from_path(path, **kwargs)
         offset = float(kwargs.get("timezone", 0))

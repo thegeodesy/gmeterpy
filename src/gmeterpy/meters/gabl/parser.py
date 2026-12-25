@@ -1,10 +1,10 @@
 #!/usr/bin/env python
 
 import configparser
-import fnmatch
-import os
+import re
 import struct
 from datetime import datetime, timedelta
+from pathlib import Path
 
 import numpy as np
 import pandas as pd
@@ -13,17 +13,51 @@ from gmeterpy.meters.freefall import FreeFallDrop
 
 
 def read_binary_drop(fname, dist_ivals=False, full=False, timezone=0):
+    """Decode the clock crossings of one complete GABL binary drop.
+
+    Parameters
+    ----------
+    fname : str or path-like
+        Binary SingleDrop file including the instrument header.
+    dist_ivals : bool, optional
+        Return distances in addition to elapsed times. Defaults to False.
+    full : bool, optional
+        Return a diagnostic table instead of arrays. Defaults to False.
+    timezone : float, optional
+        Instrument clock minus UTC in hours, zero by default.
+
+    Returns
+    -------
+    tuple or pandas.DataFrame
+        Elapsed seconds from the first crossing, optionally the corresponding
+        distances in metres, and a metadata dictionary with the UTC epoch.
+        Each array has one entry per crossing. With full enabled, the table
+        contains the counters and both intervals for every crossing.
+
+    Raises
+    ------
+    OSError
+        If the file cannot be read.
+    ValueError
+        If the header is incomplete or the payload does not contain exactly
+        the declared positive number of four-byte samples.
+    """
     with open(fname, "rb") as f:
-        # skip first four symbols
         f.seek(4)
-        # parse options and metadata
-        opt = struct.unpack("diidfff", f.read(36))
-
+        header = f.read(36)
         ff = f.read()
-        # parse data
-        data = np.frombuffer(ff, dtype=np.dtype("u1"))
-        data2 = np.frombuffer(ff, dtype=np.dtype("u4"))
 
+    if len(header) != 36:
+        raise ValueError(f"{fname} has an incomplete GABL header")
+    opt = struct.unpack("diidfff", header)
+    if opt[1] <= 0 or len(ff) != 4 * opt[1]:
+        raise ValueError(
+            f"{fname} declares {opt[1]} samples but contains {len(ff)} bytes "
+            "of sample data (four bytes per sample)"
+        )
+
+    data = np.frombuffer(ff, dtype=np.dtype("u1"))
+    data2 = np.frombuffer(ff, dtype=np.dtype("u4"))
     xtra, high, mid, low = np.asarray(data.reshape(int(len(data) / 4), 4).T, dtype=int)
 
     opt = {
@@ -91,13 +125,45 @@ def read_binary_drop(fname, dist_ivals=False, full=False, timezone=0):
         return time_intervals, opt
 
 
-def read_seanceini(root):
-    config = configparser.ConfigParser()
-    config.read(os.path.join(root, "seance.ini"))
-    params = config["SeanceParams"]
+def read_seanceini(root, filename="seance.ini"):
+    """Read the instrument settings and defaults for a single GABL session.
 
-    df = {
-        "seance_name": params["SeanceName"],
+    Parameters
+    ----------
+    root : str or path-like
+        Directory containing the session header.
+    filename : str, optional
+        Actual spelling of the header name, normally seance.ini.
+
+    Returns
+    -------
+    dict
+        Session label, station and instrument metadata. Heights are in
+        metres, coordinates in degrees, pole offsets in arcseconds, pressure
+        in mmHg and temperature in degrees Celsius. The initial acceptance
+        flag is true for each drop.
+
+    Raises
+    ------
+    OSError
+        If the header cannot be read.
+    ValueError
+        If required session fields are missing or malformed.
+    """
+    config = configparser.ConfigParser()
+    header = Path(root) / filename
+    try:
+        with header.open() as stream:
+            config.read_file(stream)
+        params = config["SeanceParams"]
+        return _session_defaults(params)
+    except (configparser.Error, KeyError, ValueError) as exc:
+        raise ValueError(f"Invalid session header {header} ({exc})") from exc
+
+
+def _session_defaults(params):
+    return {
+        "seance_name": params.get("SeanceName", ""),
         "station": params["LocateName"],
         "meter_height": float(params["GravimeterHeight"]),
         "aero_coeff": float(params["CorrectK"]),
@@ -112,56 +178,139 @@ def read_seanceini(root):
         "accepted": True,
     }
 
-    return df
+
+def _raise_walk_error(error):
+    raise error
 
 
 def load_from_path(path, add_to_meta=None, timezone=0):
-    snc_paths = []
-    for root, _, files in os.walk(path):
-        if any(f for f in files if fnmatch.fnmatch(f, "seance.ini")):
-            snc_paths.append(root)
+    """Load each binary drop once under its nearest session header.
 
+    Parameters
+    ----------
+    path : str or path-like
+        Occupation or session directory. A session starts at each seance.ini.
+        Its directory name with spaces replaced by underscores identifies
+        the session throughout the occupation.
+    add_to_meta : mapping, optional
+        Overrides for session metadata, applied before decoding the azimuth.
+    timezone : float, optional
+        Instrument clock minus UTC in hours, zero by default.
+
+    Returns
+    -------
+    list of FreeFallDrop
+        Unfitted drops in UTC order. Equal epochs are allowed. A drop is
+        identified by its session, series number and drop number.
+
+    Raises
+    ------
+    OSError
+        If a directory or observation file cannot be read.
+    ValueError
+        If a drop lacks a session, an identity collides, the azimuth cannot
+        be determined or a binary record is incomplete.
+    """
+    # The walk is top-down. A child inherits its parent's session until
+    # another header starts a new one.
+    sessions = {}
+    identifiers = {}
+    series_paths = {}
+    seen = set()
     drops = []
-    for _snc_n, snc_path in enumerate(snc_paths):
-        meta = read_seanceini(snc_path)
-        # TODO: add units
-        if add_to_meta is not None:
-            meta.update(add_to_meta)
-        name = seance_name_handler(meta["seance_name"])
-        # meta['seance_number'] = int(snc_n)
-        meta["seance"] = os.path.basename(snc_path).replace(" ", "_")
-        meta["azimuth"] = name
 
-        for root, _, files in os.walk(snc_path):
-            for f in files:
-                if fnmatch.fnmatch(f, "SingleDrop*"):
-                    nn = int(f.removeprefix("SingleDrop"))
-                    srs_n = int(os.path.basename(root).removeprefix("Series"))
+    for root, _, files in Path(path).resolve().walk(on_error=_raise_walk_error):
+        meta = sessions.get(root.parent)
+        headers = [f for f in files if f.casefold() == "seance.ini"]
+        if len(headers) > 1:
+            raise ValueError(f"Multiple seance.ini headers in {root}")
+        if headers:
+            session = root.name.replace(" ", "_")
+            if session in identifiers:
+                raise ValueError(
+                    f"Duplicate session {session!r} in {identifiers[session]} and {root}"
+                )
+            identifiers[session] = root
 
-                    meta = meta.copy()
-                    meta["nn"] = nn
-                    meta["series"] = srs_n
+            meta = read_seanceini(root, headers[0])
+            if add_to_meta is not None:
+                meta.update(add_to_meta)
+            try:
+                meta["azimuth"] = seance_name_handler(meta["seance_name"])
+            except ValueError as exc:
+                raise ValueError(f"{root / headers[0]} {exc}") from exc
+            meta["seance"] = session
+        if meta is not None:
+            sessions[root] = meta
 
-                    time, distance, drop_meta = read_binary_drop(
-                        os.path.join(root, f), dist_ivals=True, timezone=timezone
-                    )
-                    meta.update(drop_meta)
+        for name in files:
+            if not name.casefold().startswith("singledrop"):
+                continue
 
-                    drop = FreeFallDrop(time, distance, meta=meta)
-                    if len(drop.time) == (drop._meta["npoints"]):
-                        drops.append(drop)
+            source = root / name
+            if meta is None:
+                raise ValueError(f"{source} has no enclosing seance.ini")
+            try:
+                series = int(root.name.casefold().removeprefix("series"))
+                number = int(name.casefold().removeprefix("singledrop"))
+            except ValueError as exc:
+                raise ValueError(f"Invalid series or drop number in {source}") from exc
 
-    drops_sorted = sorted(drops, key=lambda x: x._meta["time"])
-    return drops_sorted
+            group = (meta["seance"], series)
+            original = series_paths.setdefault(group, root)
+            if original != root:
+                raise ValueError(f"Duplicate series {series} in {original} and {root}")
+
+            key = (*group, number)
+            if key in seen:
+                raise ValueError(f"Duplicate GABL drop number in {source}")
+            seen.add(key)
+
+            time, distance, header = read_binary_drop(
+                source, dist_ivals=True, timezone=timezone
+            )
+            drop_meta = {**meta, **header, "series": series, "nn": number}
+            drops.append(FreeFallDrop(time, distance, meta=drop_meta))
+
+    return sorted(drops, key=lambda x: x._meta["time"])
 
 
 def seance_name_handler(name):
-    s = name.lower()
-    if any(map(s.__contains__, ["north", "север"])):
-        return "n"
-    elif any(map(s.__contains__, ["south", "юг"])):
-        return "s"
-    elif any(map(s.__contains__, ["east", "восток"])):
-        return "e"
-    elif any(map(s.__contains__, ["west", "запад"])):
-        return "w"
+    """Identify the cardinal azimuth of a GABL session.
+
+    Parameters
+    ----------
+    name : str
+        SeanceName with a cardinal letter or English or Russian direction
+        word. Matching ignores case and permits numbers and separators.
+
+    Returns
+    -------
+    str
+        One of n, s, e or w, suitable for grouping opposite azimuths.
+
+    Raises
+    ------
+    ValueError
+        If the label gives no direction or more than one direction.
+
+    Examples
+    --------
+    >>> seance_name_handler("South_02")
+    's'
+    """
+    aliases = {
+        "n": ("n", "north", "север"),
+        "s": ("s", "south", "юг"),
+        "e": ("e", "east", "восток"),
+        "w": ("w", "west", "запад"),
+    }
+    words = (
+        set(re.findall(r"[^\W\d_]+", name.casefold()))
+        if isinstance(name, str)
+        else set()
+    )
+    matches = [key for key, labels in aliases.items() if words.intersection(labels)]
+    if len(matches) != 1 or words.intersection({"северо", "юго"}):
+        raise ValueError(f"Expected one cardinal azimuth in SeanceName={name!r}")
+    return matches[0]

@@ -17,7 +17,11 @@ from gmeterpy.cli import gabl, otl
 from gmeterpy.io import read_blq
 from gmeterpy.meters.freefall import FreeFallDrop
 from gmeterpy.meters.gabl import GABLProject, corrections
-from gmeterpy.meters.gabl.parser import load_from_path, read_binary_drop
+from gmeterpy.meters.gabl.parser import (
+    load_from_path,
+    read_binary_drop,
+    seance_name_handler,
+)
 from gmeterpy.models.ocean_loading import _eot20, eot20_harmonics, ocean_loading
 
 GRAVITY = 9.81  # m/s², positive downwards
@@ -92,13 +96,12 @@ def test_ideal_binary_drop(tmp_path):
 OUTLIERS = {12: 2300, 41: -1400, 67: 480}
 
 
-def write_series(root):
-    """Generate one synthetic session with 80 drops spaced 10 seconds apart."""
+def write_session(root, name="North"):
     series = root / "Series001"
     series.mkdir(parents=True)
     (root / "seance.ini").write_text(
-        """[SeanceParams]
-SeanceName=North
+        f"""[SeanceParams]
+SeanceName={name}
 LocateName=Synthetic
 GravimeterHeight=0.9
 CorrectK=0
@@ -110,8 +113,14 @@ Altitude=250
 ActualPressure=750
 Temperature=20
 """,
-        encoding="ascii",
+        encoding="utf-8",
     )
+    return series
+
+
+def write_series(root):
+    """Generate one synthetic session with 80 drops spaced 10 seconds apart."""
+    series = write_session(root)
     rng = np.random.default_rng(2025)
     # Treat platform acceleration (100 µGal RMS) as constant during each drop.
     offsets = rng.normal(0, 100, 80)
@@ -125,6 +134,132 @@ Temperature=20
             rng=rng,
         )
     return offsets
+
+
+@pytest.mark.parametrize(
+    ("name", "azimuth"),
+    [
+        (" N ", "n"),
+        ("s", "s"),
+        ("E", "e"),
+        ("w", "w"),
+        ("North_2", "n"),
+        ("SOUTH01", "s"),
+        ("Сеанс Восток", "e"),
+        ("Запад-1", "w"),
+    ],
+)
+def test_session_azimuth(name, azimuth):
+    assert seance_name_handler(name) == azimuth
+
+
+@pytest.mark.parametrize("name", ["", "test", "North-East", "Северо-Запад", "N/S"])
+def test_cli_identifies_unusable_session_before_fitting(tmp_path, name, capsys):
+    series = write_session(tmp_path / "second", name)
+    write_drop(series / "SingleDrop001")
+
+    with pytest.raises(SystemExit) as error:
+        gabl.main(
+            [str(tmp_path), "--tide-model", "pygtide", "--ellipsoidal-height", "280"]
+        )
+
+    assert error.value.code == 2
+    message = capsys.readouterr().err
+    assert "SeanceName" in message and "second" in message
+    assert not (tmp_path / "drops.txt").exists()
+
+
+def test_each_drop_belongs_to_its_nearest_session(tmp_path):
+    for folder, name in [(tmp_path, "North"), (tmp_path / "second", "S")]:
+        series = write_session(folder, name)
+        write_drop(series / "SingleDrop001")
+
+    drops = load_from_path(str(tmp_path) + "/")
+
+    assert len(drops) == 2
+    assert {(d._meta["seance"], d._meta["azimuth"]) for d in drops} == {
+        (tmp_path.name, "n"),
+        ("second", "s"),
+    }
+
+
+def test_session_identity_collision(tmp_path):
+    for folder in ["first/A B", "second/A_B"]:
+        series = write_session(tmp_path / folder)
+        write_drop(series / "SingleDrop001")
+
+    with pytest.raises(ValueError, match=r"Duplicate.*A_B"):
+        load_from_path(tmp_path)
+
+
+def test_case_variants_of_instrument_filenames(tmp_path):
+    series = write_session(tmp_path)
+    (tmp_path / "seance.ini").rename(tmp_path / "SEANCE.INI")
+    write_drop(series / "singledrop001")
+
+    (drop,) = load_from_path(tmp_path)
+
+    assert drop._meta["azimuth"] == "n"
+    assert drop._meta["nn"] == 1
+
+
+def test_ambiguous_series_numbers_cannot_merge(tmp_path):
+    series = write_session(tmp_path)
+    write_drop(series / "SingleDrop001")
+    other = tmp_path / "Series1"
+    other.mkdir()
+    write_drop(other / "SingleDrop002")
+
+    with pytest.raises(ValueError, match="Duplicate series"):
+        load_from_path(tmp_path)
+
+
+def test_drop_metadata_does_not_leak_between_files(tmp_path):
+    series = write_session(tmp_path)
+    for number, pressure in enumerate([760, 0, 0, 770], start=1):
+        path = series / f"SingleDrop{number:03}"
+        write_drop(path, elapsed=10 * number)
+        raw = bytearray(path.read_bytes())
+        struct.pack_into("<ff", raw, 32, pressure, 15)
+        path.write_bytes(raw)
+
+    drops = load_from_path(tmp_path)
+
+    # A header without usable pressure leaves both session defaults intact.
+    assert [(d._meta["pres"], d._meta["temp"]) for d in drops] == [
+        (760, 15),
+        (750, 20),
+        (750, 20),
+        (770, 15),
+    ]
+
+
+def test_duplicate_drop_number_in_one_series(tmp_path):
+    series = write_session(tmp_path)
+    write_drop(series / "SingleDrop001")
+    write_drop(series / "SingleDrop1", elapsed=10)
+
+    with pytest.raises(ValueError, match=r"Duplicate.*SingleDrop"):
+        load_from_path(tmp_path)
+
+
+def test_orphaned_drop_cannot_be_skipped(tmp_path):
+    write_drop(tmp_path / "SingleDrop001")
+
+    with pytest.raises(ValueError, match=r"SingleDrop001.*seance\.ini"):
+        load_from_path(tmp_path)
+
+
+@pytest.mark.parametrize("size", [15, 40, 40 + 4 * 5701, 40 + 4 * 5702 - 1])
+def test_truncated_file_cannot_disappear_from_occupation(tmp_path, size):
+    series = write_session(tmp_path)
+    write_drop(series / "SingleDrop001")
+    path = series / "SingleDrop002"
+    write_drop(path)
+    path.write_bytes(path.read_bytes()[:size])
+
+    with pytest.raises(ValueError, match="SingleDrop002"):
+        GABLProject.load(tmp_path)
 
 
 def test_noisy_series(tmp_path):
@@ -223,6 +358,39 @@ def reports(monkeypatch):
     monkeypatch.setattr(GABLProject, "report", capture_report)
     with pd.option_context("display.float_format", None):
         yield projects
+
+
+def test_cli_short_azimuth_keeps_every_drop(tmp_path, reports):
+    for name, offset in [("North", 0), ("South", 10)]:
+        series = write_session(tmp_path / name, name)
+        for nn in range(1, 5):
+            write_drop(
+                series / f"SingleDrop{nn}",
+                gravity=GRAVITY + (offset + nn) * 1e-8,
+                elapsed=10 * (offset + nn),
+            )
+
+    args = [
+        str(tmp_path),
+        "--tide-model",
+        "pygtide",
+        "--polar-model",
+        "iers",
+        "--ellipsoidal-height",
+        "280",
+    ]
+    gabl.main(args)
+    original = (tmp_path / "final.txt").read_bytes()
+    header = tmp_path / "South" / "seance.ini"
+    header.write_text(header.read_text().replace("SeanceName=South", "SeanceName=S"))
+    gabl.main(args)
+
+    assert (tmp_path / "final.txt").read_bytes() == original
+    for project in reports:
+        final = project._set._final.iloc[0]
+        assert final.accepted == project.data.accepted.sum() == 8
+        assert final.rejected == 0
+        assert final.azimuths == 2
 
 
 @pytest.mark.parametrize(("start", "end"), [("120001", "121310"), ("120000", "121309")])
