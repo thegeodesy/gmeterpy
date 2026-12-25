@@ -55,6 +55,7 @@ def test_blq_settings_are_relative_to_the_ini_file(tmp_path):
         "ocean_height = 249.7\n"
         "ocean-recorded-elevation = 250\n"
         "ocean_iers = rapid\n"
+        "ocean_admittance = short\n"
     )
 
     _, args = gabl._parse_args(
@@ -74,18 +75,25 @@ def test_blq_settings_are_relative_to_the_ini_file(tmp_path):
     assert args.ocean_height == 249.7
     assert args.ocean_recorded_elevation == 250
     assert args.ocean_iers == "final"
+    assert args.ocean_admittance == "short"
     assert args.elev is None
 
+    _, override = gabl._parse_args(
+        [str(tmp_path), "-c", str(path), "--ocean-admittance", "full"]
+    )
+    assert override.ocean_admittance == "full"
 
-def test_unknown_ini_model_is_not_a_fallback(tmp_path, capsys):
+
+@pytest.mark.parametrize("key", ["polar_model", "ocean_admittance"])
+def test_unknown_ini_model_is_not_a_fallback(tmp_path, capsys, key):
     path = tmp_path / "gabl.ini"
-    path.write_text("[ProjectParams]\npolar_model = bogus\n")
+    path.write_text(f"[ProjectParams]\n{key} = bogus\n")
 
     with pytest.raises(SystemExit) as error:
         gabl.main([str(tmp_path), "-c", str(path)])
 
     assert error.value.code == 2
-    assert "polar_model" in capsys.readouterr().err
+    assert key in capsys.readouterr().err
 
 
 @pytest.mark.parametrize(
@@ -105,6 +113,7 @@ def test_unknown_ini_model_is_not_a_fallback(tmp_path, capsys):
             "requires --ocean-blq",
         ),
         (["--tide", "tide.dat", "--ocean-iers", "final"], "requires --ocean-blq"),
+        (["--tide", "tide.dat", "--ocean-admittance", "full"], "requires --ocean-blq"),
         (["--tide", "tide.dat", "--ocean-blq", "missing.blq"], "BLQ file not found"),
         (
             [

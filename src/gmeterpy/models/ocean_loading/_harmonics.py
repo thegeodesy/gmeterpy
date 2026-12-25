@@ -38,8 +38,9 @@ class OceanLoadingHarmonics:
         Distinct names in coefficient order. Select one or more of Q1, O1,
         P1, K1, N2, M2, S2, K2, MM, MF and SSA. Use SSA for the solar
         semiannual constituent Ssa. Its coefficient can include seasonal
-        effects depending on the atlas. Long-period terms are evaluated
-        only when supplied.
+        effects depending on the atlas. Omit unavailable waves. An explicit
+        zero constrains admittance interpolation. Full expansion can
+        infer missing long periods from at least one supplied long period.
     coefficients_uGal : tuple of complex
         One finite gravity coefficient per constituent, in µGal. For
         amplitude A and Greenwich phase lag g, use A exp(−i g). Equivalently,

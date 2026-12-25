@@ -11,7 +11,9 @@ from astropy.time import Time
 from astropy.utils import iers
 
 from gmeterpy.core.readings import Readings
+from gmeterpy.io import BLQTable, read_blq, write_blq
 from gmeterpy.models.ocean_loading import OceanLoadingHarmonics, ocean_loading
+from gmeterpy.models.ocean_loading._admittance import _expand, _interpolate
 
 STATION = OceanLoadingHarmonics(
     point="A",
@@ -104,6 +106,154 @@ def test_solar_semiannual_argument_at_j2000():
 
     assert result.to_value(u.uGal) == pytest.approx(expected, abs=1e-10)
     assert result.info.meta["constituents"] == ("SSA",)
+
+
+@pytest.mark.parametrize(
+    ("mode", "expected", "count"),
+    [
+        ("short", [-1.096683, 0.047883, 0.047920, 0.047956, -2.258478, 1.297573], 265),
+        ("full", [-0.531956, 0.382437, 0.382474, 0.382512, -1.517648, 3.020242], 342),
+    ],
+)
+def test_admittance_against_independent_station_expansion(mode, expected, count):
+    # SPOTL 3.3.0.2 admint at 2020-04-01, exact supplied knots restored.
+    # Rephase with ASTRO5 TT and IERS B UT1 at the UTC epochs below. For
+    # short periods add Mm and Mf with FES modulation. Allow for the
+    # reference's rounded potential heights and single-precision spline.
+    epochs = Time(
+        [
+            "2000-01-01T00:00:00",
+            "2016-12-31T23:59:59",
+            "2016-12-31T23:59:60",
+            "2017-01-01T00:00:00",
+            "2020-06-01T12:00:00.125",
+            "2024-06-22T16:23:01.104",
+        ]
+    )
+    epochs.delta_ut1_utc = 0.9
+
+    result = ocean_loading(epochs, STATION, admittance=mode)
+
+    np.testing.assert_allclose(result.to_value(u.uGal), expected, atol=4e-5, rtol=0)
+    # Resolve the leap second more closely than the reference tolerance.
+    np.testing.assert_allclose(
+        np.diff(result.value[1:4]), np.diff(expected[1:4]), atol=1e-6, rtol=0
+    )
+    np.testing.assert_array_equal(epochs.delta_ut1_utc, 0.9)
+    meta = result.info.meta
+    assert meta["admittance"] == mode
+    assert meta["line_count"] == count
+    assert meta["potential_catalogue"] == "HW1995"
+    assert len(meta["inputs_sha256"]["hw1995_tab.txt"]) == 64
+    assert meta["constituents"] == STATION.constituents
+    json.dumps(meta, allow_nan=False)
+
+
+def _subset(indices):
+    return replace(
+        STATION,
+        constituents=STATION.constituents[indices],
+        coefficients_uGal=STATION.coefficients_uGal[indices],
+    )
+
+
+def test_short_expansion_preserves_explicit_long_periods():
+    epochs = Time(["2021-01-01", "2000-01-01", "2021-01-01"])
+    major = _subset(slice(8))
+    long_period = _subset(slice(8, None))
+
+    short = ocean_loading(epochs, major, admittance="short")
+    mixed = ocean_loading(epochs, STATION, admittance="short")
+    supplied = ocean_loading(epochs, long_period)
+
+    assert short.info.meta["line_count"] == 263
+    assert short.info.meta["nodal"] == "explicit satellites"
+    np.testing.assert_allclose(mixed.value, short.value + supplied.value, atol=1e-13)
+    np.testing.assert_array_equal(
+        ocean_loading(epochs, STATION, admittance="off"), ocean_loading(epochs, STATION)
+    )
+
+
+def test_full_expansion_retains_knots_and_uses_signed_long_period_response():
+    # At frequencies below Mm its complex admittance is held constant.
+    # HW95 gives opposite signs for the Ssa and lunar node potential heights.
+    codes, coefficients, _ = _expand(STATION, "full")
+    lines = dict(zip(map(tuple, codes), coefficients, strict=True))
+    mm = STATION.coefficients_uGal[8]
+
+    assert len(lines) == 342
+    np.testing.assert_array_equal(np.bincount(codes[:, 0]), [79, 154, 109])
+    assert (0, 0, 0, 0, 0, 0) not in lines
+    assert lines[1, -1, 0, 0, 0, 0] == -1j * STATION.coefficients_uGal[1]
+    assert lines[1, 1, 0, 0, 0, 0] == 1j * STATION.coefficients_uGal[3]
+    assert lines[2, 0, 0, 0, 0, 0] == STATION.coefficients_uGal[5]
+    assert lines[0, 1, 0, -1, 0, 0] == mm
+    assert lines[0, 0, 2, 0, 0, 0] == pytest.approx(mm * 0.03098819534 / 0.03518398386)
+    assert lines[0, 0, 0, 0, 1, 0] == pytest.approx(-mm * 0.02792878870 / 0.03518398386)
+
+
+def test_missing_and_zero_ssa_remain_distinct_through_blq(tmp_path):
+    explicit = replace(
+        STATION,
+        constituents=(*STATION.constituents, "SSA"),
+        coefficients_uGal=(*STATION.coefficients_uGal, 0j),
+    )
+    epoch = Time("2020-06-01", scale="utc")
+    results = []
+    for station in (STATION, explicit):
+        path = tmp_path / f"{len(station.constituents)}.blq"
+        write_blq(path, BLQTable.from_gravity(station))
+        restored = read_blq(path).gravity_harmonics()
+
+        result = ocean_loading(epoch, restored, admittance="full")
+        expected = ocean_loading(epoch, station, admittance="full")
+
+        assert result.isscalar
+        assert result.value == pytest.approx(expected.value, abs=1e-12)
+        assert result.info.meta["constituents"] == restored.constituents
+        results.append(result.value)
+
+    assert abs(results[0] - results[1]) > 0.01
+
+
+def test_admittance_order_blocks_and_single_long_period():
+    # A single supplied long period gives a constant admittance in its band.
+    station = _subset(slice(9))
+    reversed_station = replace(
+        station,
+        constituents=station.constituents[::-1],
+        coefficients_uGal=station.coefficients_uGal[::-1],
+    )
+    epochs = Time(["2020-06-01", "2000-01-01", "2016-12-31"])
+    order = np.arange(2051) % 3
+
+    expected = ocean_loading(epochs, station, admittance="full")
+    actual = ocean_loading(epochs[order], reversed_station, admittance="full")
+
+    np.testing.assert_allclose(actual.value, expected.value[order], atol=1e-13, rtol=0)
+
+
+def test_admittance_spline_reproduces_quadratics_and_holds_endpoints():
+    knots = np.array([0.9, 0.93, 0.997, 1.003])
+    targets = np.array([0.8, 0.913, 0.98, 1.001, 1.1])
+    clipped = np.clip(targets, knots[0], knots[-1])
+
+    result = _interpolate(knots, knots**2 + 2j * knots, targets)
+
+    np.testing.assert_allclose(result, clipped**2 + 2j * clipped, atol=1e-14, rtol=0)
+
+
+@pytest.mark.parametrize(
+    ("mode", "station", "message"),
+    [
+        ("other", STATION, "admittance"),
+        ("short", _subset(slice(1, None)), "Q1"),
+        ("full", _subset(slice(8)), "MM, MF or SSA"),
+    ],
+)
+def test_invalid_expansion(mode, station, message):
+    with pytest.raises(ValueError, match=message):
+        ocean_loading(Time("2020-06-01"), station, admittance=mode)
 
 
 def test_register_as_one_correction_in_observation_units():

@@ -8,12 +8,12 @@ from astropy import units as u
 from astropy.time import Time
 
 from .._earth_orientation import select_earth_orientation
-from ._harmonics import OceanLoadingHarmonics
+from . import _admittance
+from ._harmonics import MAJOR, OceanLoadingHarmonics
 
 
-def _arguments(epochs, table, constituents):
-    from pyTMD.constituents import arguments
-
+def _time_scales(epochs, table):
+    """Return UT1 MJD and TT minus UT1 in days for both prediction paths."""
     # UT1 − UTC jumps at a leap second. Interpolate the continuous UT1 − TAI
     # instead, preserving UTC leap seconds in the conversion to atomic time.
     ut1_tai = np.interp(epochs.mjd, table.mjd, table.ut1_utc - table.tai_utc)
@@ -21,6 +21,16 @@ def _arguments(epochs, table, constituents):
     day, fraction = erfa.taiut1(*tai, ut1_tai)
     ut1_mjd = (day - erfa.DJM0) + fraction
     tt_minus_ut1 = (32.184 - ut1_tai) / erfa.DAYSEC
+    return ut1_mjd, tt_minus_ut1
+
+
+def _arguments(epochs, table, constituents):
+    """Use the supplied-wave convention when fitting tide gauge records."""
+    return _fes_arguments(*_time_scales(epochs, table), constituents)
+
+
+def _fes_arguments(ut1_mjd, tt_minus_ut1, constituents):
+    from pyTMD.constituents import arguments
 
     return arguments(
         ut1_mjd,
@@ -30,13 +40,22 @@ def _arguments(epochs, table, constituents):
     )
 
 
-def ocean_loading(time, harmonics, *, earth_orientation="final"):
+def _supplied(ut1, delta, waves, coefficients):
+    """Predict the additive correction from FES-modulated waves in µGal."""
+    phase, factor, greenwich = _fes_arguments(ut1, delta, waves)
+    phasors = factor * np.exp(1j * (np.deg2rad(greenwich) + phase))
+    return -(phasors @ coefficients).real
+
+
+def ocean_loading(time, harmonics, *, earth_orientation="final", admittance="off"):
     """Predict the additive ocean tide loading correction at a prepared station.
 
     Add this correction once to downward-positive gravity observations.
     The harmonics already contain the spatial response at the station.
-    Prediction uses the supplied constituents alone and requires no atlas
-    or network access. The solid Earth tide and polar motion are separate.
+    By default only the supplied constituents contribute. Optionally infer
+    additional lines from their complex gravity response per metre of
+    tide-generating potential height. No atlas or network access is needed.
+    The solid Earth tide and polar motion are separate.
 
     Parameters
     ----------
@@ -50,25 +69,36 @@ def ocean_loading(time, harmonics, *, earth_orientation="final"):
         with 'rapid' and additionally forecasts with 'predicted'. Both UTC
         midnights bracketing each epoch must be covered by the installed
         tables. Final values take precedence wherever available.
+    admittance : {'off', 'short', 'full'}, optional
+        Use only the supplied waves with FES nodal modulation by default.
+        Both expansion modes require Q1, O1, P1, K1, N2, M2, S2 and K2.
+        With 'short', expand these eight waves to 154 diurnal and 109
+        semidiurnal lines. Keep any supplied Mm, Mf and Ssa with their
+        original FES modulation. With 'full', also expand the long periods
+        to 79 lines, giving 342 in total. This requires at least one of
+        Mm, Mf or Ssa. An explicit zero is a supplied response.
 
     Returns
     -------
     astropy.units.Quantity
         Signed correction in µGal in the shape and order of `time`.
         Its ``info.meta`` records station geometry, loading conventions,
-        constituent names, prediction software, Earth orientation data
-        and any source credits supplied by the station solution.
+        supplied coefficients, prediction mode, total line count, Earth
+        orientation data and source credits. Expanded predictions also
+        identify the potential catalogue and its SHA-256 digest.
 
     Raises
     ------
     TypeError
         If `harmonics` is not a prepared station solution.
     ValueError
-        If UTC epochs, coverage or the Earth orientation policy are invalid.
+        If UTC epochs, coverage or either prediction option is invalid,
+        or a requested expansion lacks the required waves.
     RuntimeError
         If an input table changes during use or prediction is incomplete.
     OSError
-        If the IERS files cannot be read or pyTMD cannot create its cache.
+        If IERS or catalogue files cannot be read or pyTMD cannot create
+        its cache.
 
     Notes
     -----
@@ -77,15 +107,42 @@ def ocean_loading(time, harmonics, *, earth_orientation="final"):
     effects. pyTMD supplies the Greenwich arguments G and FES nodal factors
     f and u using UT1 for Earth rotation and TT for ephemeris time [1]_.
     For SSA the argument is twice the mean longitude of the Sun in TT,
-    with unit nodal amplitude and zero nodal phase. No minor waves are
-    inferred. The FES nodal convention is independent of the atlas that
-    supplied the ocean heights. On first import pyTMD
-    creates its user cache directory. On a read-only home directory set
-    ``PYTMD_CACHE_DIR`` to a writable directory before prediction.
+    with unit nodal amplitude and zero nodal phase. This convention for
+    unexpanded waves is independent of the ocean atlas.
+
+    Admittance interpolation [2]_, [3]_ uses the degree-two Hartmann and
+    Wenzel potential [4]_ from pyTMD. Sum signed heights at identical
+    arguments, omit the permanent term and retain magnitudes of at least
+    0.05 mm. Interpolate the real and imaginary parts of z divided by the
+    absolute potential height separately in each frequency band. Use
+    fixed frequencies from the change in ASTRO5 arguments over half a
+    day centred on J2000. Four waves define a cubic spline with endpoint
+    slopes from the nearest three waves. Two or three define straight
+    segments. Outside the supplied frequencies hold the nearest value
+    constant, including a band with just one wave.
+
+    The phases use UT1 rotation and ASTRO5 longitudes in TT. The signed
+    potential heights carry phase offsets of 180°, 90° and 0° respectively
+    for long, diurnal and semidiurnal periods [5]_. Nodal satellites are
+    explicit in expanded bands. Each supplied line enters once, without
+    extra FES modulation. The spectrum excludes higher-degree forcing and
+    overtides. Full expansion can infer seasonal and 18.6-year signals
+    from just Mm and Mf. Consider whether this extrapolation is suitable
+    for the station, especially if Ssa includes non-tidal effects.
+
+    On first import pyTMD creates its user cache directory. On a read-only
+    home directory set ``PYTMD_CACHE_DIR`` to a writable directory before
+    prediction.
 
     References
     ----------
     .. [1] pyTMD, https://pytmd.readthedocs.io/en/stable/api_reference/constituents.html
+    .. [2] Wziontek et al. (2021), §3.3, https://doi.org/10.1007/s00190-020-01438-9
+    .. [3] Agnew (2012), SPOTL, HARTID theory, https://escholarship.org/uc/item/954322pg
+    .. [4] Hartmann and Wenzel (1995), https://doi.org/10.1029/95GL03324
+           Table supplied by T. C. Sutterley and pyTMD contributors
+           under CC BY 4.0, https://creativecommons.org/licenses/by/4.0/
+    .. [5] Agnew (2008), https://iers-conventions.obspm.fr/content/supporting_material/chapter7/report_hardisp.pdf
 
     Examples
     --------
@@ -99,6 +156,16 @@ def ocean_loading(time, harmonics, *, earth_orientation="final"):
     >>> epochs = Time(["2020-06-01T12:00:00", "2020-06-02T00:00:00"], scale="utc")
     >>> ocean_loading(epochs, station).value.round(4).tolist()
     [-0.0339, -0.8534]
+
+    Compare predictions using the same ten supplied coefficients.
+
+    >>> from dataclasses import replace
+    >>> waves = ("Q1", "O1", "P1", "K1", "N2", "M2", "S2", "K2", "MM", "MF")
+    >>> site = replace(station, constituents=waves, coefficients_uGal=(0.1j,) * 10)
+    >>> ocean_loading(epochs, site, admittance="short").info.meta["line_count"]
+    265
+    >>> ocean_loading(epochs, site, admittance="full").info.meta["line_count"]
+    342
     """
     if not isinstance(harmonics, OceanLoadingHarmonics):
         raise TypeError("Expected OceanLoadingHarmonics for one station")
@@ -112,12 +179,33 @@ def ocean_loading(time, harmonics, *, earth_orientation="final"):
     ):
         raise ValueError("Expected an unmasked UTC scalar or nonempty vector")
 
+    _admittance.check_admittance(harmonics.constituents, admittance)
     epochs = time.reshape(-1)
     table = select_earth_orientation(epochs, earth_orientation, component="ut1")
-    phase, factor, greenwich = _arguments(epochs, table, harmonics.constituents)
-    phasors = factor * np.exp(1j * (np.deg2rad(greenwich) + phase))
+    ut1, delta = _time_scales(epochs, table)
+    inputs = table.inputs_sha256
+
+    waves = harmonics.constituents
     coefficients = np.asarray(harmonics.coefficients_uGal, dtype=complex)
-    values = -(phasors @ coefficients).real
+    if admittance == "off":
+        values = _supplied(ut1, delta, waves, coefficients)
+        line_count = len(waves)
+        nodal = "FES"
+    else:
+        values, line_count, digest = _admittance.predict(
+            ut1, ut1 + delta, harmonics, admittance
+        )
+        inputs["hw1995_tab.txt"] = digest
+        nodal = "explicit satellites"
+
+        # Only unexpanded long periods still need the FES nodal factors.
+        keep = [i for i, wave in enumerate(waves) if wave not in MAJOR]
+        if admittance == "short" and keep:
+            long_period = tuple(waves[i] for i in keep)
+            values += _supplied(ut1, delta, long_period, coefficients[keep])
+            line_count += len(keep)
+            nodal = "explicit satellites, FES for long periods"
+
     if values.shape != (time.size,) or not np.isfinite(values).all():
         raise RuntimeError("Incomplete ocean loading prediction")
 
@@ -136,12 +224,16 @@ def ocean_loading(time, harmonics, *, earth_orientation="final"):
             (float(z.real), float(z.imag)) for z in harmonics.coefficients_uGal
         ),
         "phase": "Greenwich",
-        "nodal": "FES",
+        "nodal": nodal,
+        "admittance": admittance,
+        "line_count": line_count,
         "prediction": "pyTMD " + version("pyTMD"),
         "source_sha256": dict(harmonics.source_sha256),
         "earth_orientation": table.metadata,
-        "inputs_sha256": table.inputs_sha256,
+        "inputs_sha256": inputs,
     }
+    if admittance != "off":
+        correction.info.meta["potential_catalogue"] = "HW1995"
     if harmonics.max_extrapolation_km is not None:
         correction.info.meta["max_extrapolation_km"] = harmonics.max_extrapolation_km
     if harmonics.attribution:

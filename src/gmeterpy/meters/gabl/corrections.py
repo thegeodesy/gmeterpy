@@ -153,7 +153,14 @@ def solid_earth_tide(
 
 @u.quantity_input(latitude=u.deg, longitude=u.deg, elevation=u.m)
 def ocean_loading(
-    time, latitude, longitude, elevation, harmonics, *, earth_orientation="final"
+    time,
+    latitude,
+    longitude,
+    elevation,
+    harmonics,
+    *,
+    earth_orientation="final",
+    admittance="off",
 ):
     """Predict the ocean loading correction for one GABL occupation.
 
@@ -183,6 +190,15 @@ def ocean_loading(
     earth_orientation : {'final', 'rapid', 'predicted'}, optional
         Use final IERS B by default. Allow observed IERS A UT1 estimates
         with 'rapid' and additionally forecasts with 'predicted'.
+    admittance : {'off', 'short', 'full'}, optional
+        Predict only supplied waves by default. With 'short', interpolate
+        Q1, O1, P1, K1, N2, M2, S2 and K2 to 263 lines and retain any
+        supplied long periods with FES modulation. With 'full', also
+        expand at least one of Mm, Mf or Ssa to 79 long-period lines.
+        This can infer seasonal and nodal signals. See
+        `gmeterpy.models.ocean_loading.ocean_loading` for the interpolation
+        and phase conventions. Both modes use the same UTC drop times,
+        UT1 for rotation and TT for the ephemeris.
 
     Returns
     -------
@@ -197,8 +213,9 @@ def ocean_loading(
     astropy.units.UnitsError
         If an angle or elevation has incompatible units.
     ValueError
-        If the geometry differs, the times are invalid or the selected
-        UT1 series cannot cover the observations.
+        If the geometry differs, the times are invalid, the selected
+        UT1 series cannot cover the observations or the requested
+        admittance mode is invalid or lacks its input waves.
     RuntimeError
         If the input files change or prediction fails.
 
@@ -251,7 +268,9 @@ def ocean_loading(
     ):
         raise ValueError("Recorded elevation differs from the ocean loading solution")
 
-    return loading.ocean_loading(time, harmonics, earth_orientation=earth_orientation)
+    return loading.ocean_loading(
+        time, harmonics, earth_orientation=earth_orientation, admittance=admittance
+    )
 
 
 def polar_motion(

@@ -142,6 +142,59 @@ near coastlines. Compare the complex station coefficients at several
 degrees and check them against spatial convolution before selecting a
 cutoff for a survey.
 
+Tidal admittance prediction
+~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+Use the same station BLQ file to compare predictions at the UTC drop
+times. The degree chosen in ``otl`` controls spatial integration.
+The ``gabl`` option ``--ocean-admittance`` controls which frequencies
+contribute to the time series.
+
+.. code-block:: sh
+
+   gabl DATA --tide-model pygtide --polar-model iers --ellipsoidal-height 280 \
+       --ocean-blq site.blq --ocean-admittance full
+
+Choose the WGS84 ellipsoidal height of the actual observation point.
+Keep the sensor height above the water reference in the BLQ file.
+The same three choices are available in Python and as
+``ocean_admittance`` in the GABL project file.
+
+* ``off`` (default) uses the supplied constituents with FES nodal modulation.
+* ``short`` uses Q1, O1, P1, K1, N2, M2, S2 and K2 to predict 263 lines.
+  Supplied Mm, Mf and Ssa retain their FES modulation.
+* ``full`` also expands the long periods to 79 lines, for 342 in total.
+  Supply at least one of Mm, Mf or Ssa. With only the eight principal
+  waves, use ``short``.
+
+.. code-block:: python
+
+   from astropy.time import Time
+   from gmeterpy.io import read_blq
+   from gmeterpy.models.ocean_loading import ocean_loading
+
+   station = read_blq("site.blq").gravity_harmonics()
+   times = Time(["2020-06-01T12:00:00", "2020-06-02T00:00:00"], scale="utc")
+   short = ocean_loading(times, station, admittance="short")
+   full = ocean_loading(times, station, admittance="full")
+   print(full - short)  # Change in the additive correction in µGal
+
+The calculation interpolates complex gravity admittance separately
+in each band (see `Wziontek et al., §3.3 <https://doi.org/10.1007/s00190-020-01438-9>`_).
+It uses the degree-two `HW95 potential <https://doi.org/10.1029/95GL03324>`_
+from `pyTMD <https://pypi.org/project/pyTMD/3.1.0/>`_ (T. C. Sutterley
+and contributors, `CC BY 4.0 <https://creativecommons.org/licenses/by/4.0/>`_).
+The expanded bands include nodal satellites and receive no further nodal
+modulation. Each supplied constituent enters the prediction once.
+
+Outside the supplied frequency range the nearest admittance is held
+constant. With Mm and Mf alone, the semiannual, annual and 18.6-year
+lines all inherit the Mm admittance. The two predictions above show
+the sensitivity to that assumption. A BLQ phase of 720° marks an absent
+wave. Only ``full`` mode can infer missing long periods. Both expansion
+modes require all eight principal waves. A zero amplitude with a valid
+phase fixes the response at zero.
+
 Examples and support
 --------------------
 
