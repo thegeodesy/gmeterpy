@@ -10,6 +10,7 @@ from pathlib import Path
 import pandas as pd
 
 _COLUMNS = {"both": (2, "body_ocean"), "solid": (3, "body"), "ocean": (4, "ocean")}
+PROLET_OCEAN_MODES = ("embedded", "separate", "replay")
 
 
 def _sample_digest(samples):
@@ -28,7 +29,7 @@ def _prolet_source(samples):
     return record
 
 
-def prolet(fname, which="both"):
+def prolet(fname, which="both", *, ocean_loading=None):
     """Read one PROLET effect as an additive gravity correction.
 
     Parameters
@@ -39,9 +40,16 @@ def prolet(fname, which="both"):
         body and ocean effects in nm/s². Whitespace separates the fields.
     which : {'both', 'solid', 'ocean'}, optional
         Read the combined column by default. Select ``'solid'`` for BODY
-        or ``'ocean'`` for Ocean. The column labels describe the file.
-        Check which loading terms the prediction included before combining
-        a component with another model.
+        or ``'ocean'`` for Ocean. BODY may already include ocean loading
+        through the constituent group factors.
+    ocean_loading : {'embedded', 'separate', 'replay'} or None, optional
+        Declare how GABL should use the BODY column. Only valid for
+        ``which='solid'``. Use ``'embedded'`` if BODY includes loading or
+        ``'separate'`` if it excludes loading and a separate correction can
+        be applied. Use ``'replay'`` only to reproduce a historical reduction
+        with the Ocean column of the same file, even if the terms overlap.
+        The default leaves the loading content unknown. GABL refuses to
+        combine an undeclared BODY with a separate ocean correction.
 
     Returns
     -------
@@ -50,15 +58,17 @@ def prolet(fname, which="both"):
         timestamps without any clock conversion. For GABL processing the
         file must use UTC. Add these values once to observed gravity.
         The ``prolet`` entry in ``Series.attrs`` identifies the selected
-        component and the SHA-256 digest of the original file bytes.
+        component, any BODY declaration and the SHA-256 digest of the
+        original file bytes.
         GABL checks the sample times and values before attributing the
         correction to this file. Edited series are reported as supplied.
 
     Raises
     ------
     ValueError
-        If the component is unknown, there are no samples, an epoch is
-        invalid or repeated, or the requested values are missing or nonfinite.
+        If the component or loading declaration is invalid, there are no
+        samples, an epoch is invalid or repeated, or the requested values
+        are missing or nonfinite.
     OSError
         If the file cannot be opened.
 
@@ -66,6 +76,9 @@ def prolet(fname, which="both"):
     -----
     PROLET gives the gravity effect, positive downwards. Negating the
     selected column and dividing by ten gives the correction in µGal.
+    The declaration never changes the samples. Confirm the prediction
+    settings with the producer. Subtracting Ocean from BODY cannot in
+    general undo loading included through group factors.
 
     Examples
     --------
@@ -74,12 +87,24 @@ def prolet(fname, which="both"):
     >>> with TemporaryDirectory() as directory:
     ...     path = Path(directory) / "tide.dat"
     ...     _ = path.write_text("20200101 000000 120 100 20\\n")
+    ...     body = prolet(path, "solid", ocean_loading="embedded")
+    ...     body.item()
     ...     prolet(path, which="ocean").item()
+    -10.0
     -2.0
     """
     if which not in _COLUMNS:
         raise ValueError("Expected a PROLET component of 'both', 'solid' or 'ocean'")
     column, name = _COLUMNS[which]
+    if ocean_loading is not None:
+        if which != "solid":
+            raise ValueError(
+                "ocean_loading applies only to PROLET BODY (which='solid')"
+            )
+        if ocean_loading not in PROLET_OCEAN_MODES:
+            raise ValueError(
+                f"Expected ocean_loading to be one of {PROLET_OCEAN_MODES}"
+            )
 
     epochs = []
     corrections = []
@@ -122,4 +147,6 @@ def prolet(fname, which="both"):
         "sha256": sha256(raw).hexdigest(),
         "samples_sha256": _sample_digest(samples),
     }
+    if which == "solid":
+        samples.attrs["prolet"]["ocean_loading"] = ocean_loading or "unknown"
     return samples

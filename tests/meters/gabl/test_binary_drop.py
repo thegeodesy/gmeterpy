@@ -227,17 +227,18 @@ def reports(monkeypatch):
 
 
 @pytest.mark.parametrize(
-    ("tide", "pole", "use_file"),
+    ("tide", "pole", "use_file", "prolet_ocean"),
     [
-        ("prolet", "legacy", True),
-        ("prolet", "iers", True),
-        ("pygtide", "legacy", True),
-        ("pygtide", "iers", True),
-        ("pygtide", "iers", False),
+        ("prolet", "legacy", True, "replay"),
+        ("prolet", "iers", True, "separate"),
+        ("prolet", "legacy", True, "embedded"),
+        ("pygtide", "legacy", True, None),
+        ("pygtide", "iers", True, None),
+        ("pygtide", "iers", False, None),
     ],
 )
 def test_cli_correction_sources(
-    tmp_path, monkeypatch, capsys, reports, tide, pole, use_file
+    tmp_path, monkeypatch, capsys, reports, tide, pole, use_file, prolet_ocean
 ):
     write_series(tmp_path / "data")
     monkeypatch.chdir(tmp_path)
@@ -255,6 +256,8 @@ def test_cli_correction_sources(
     args = ["data"]
     if use_file:
         args += ["--tide", "tide.dat"]
+    if prolet_ocean:
+        args += ["--prolet-ocean", prolet_ocean]
     if tide == "pygtide":
         args += ["--tide-model", "pygtide"]
     if pole == "iers":
@@ -295,11 +298,16 @@ def test_cli_correction_sources(
             == "final"
         )
 
-    assert ("Ocean loading omitted" in capsys.readouterr().err) == (not use_file)
-    assert ("c_ocean" in rows) == use_file
+    output = capsys.readouterr().err
+    assert ("Ocean loading omitted" in output) == (not use_file)
+    assert ("may count ocean loading twice" in output) == (prolet_ocean == "replay")
+    separate = use_file and prolet_ocean != "embedded"
+    assert ("c_ocean" in rows) == separate
     report = json.loads(Path("data/ocean_loading.json").read_text(encoding="utf-8"))
     assert report["body_tide"]["source"] == tide
-    if use_file:
+    if tide == "prolet":
+        assert report["body_tide"]["ocean_loading"] == prolet_ocean
+    if separate:
         np.testing.assert_array_equal(rows.c_ocean, -2)
         assert report["source"] == "prolet"
         assert report["component"] == "ocean"
@@ -311,7 +319,7 @@ def test_cli_correction_sources(
     expected = (
         rows.g + rows.c_polar + rows.c_vac + rows.c_atm + rows.c_dop + rows.c_tide
     )
-    if use_file:
+    if separate:
         expected -= 2
     np.testing.assert_array_equal(rows.g_result, expected)
 
@@ -365,6 +373,8 @@ def test_cli_predicts_blq_gravity_at_each_drop(tmp_path, capsys, reports, body):
         args += [
             "--tide",
             str(tide),
+            "--prolet-ocean",
+            "separate",
             "--ocean-station",
             "Site A",
             "--ocean-iers",
@@ -426,8 +436,9 @@ def test_cli_predicts_blq_gravity_at_each_drop(tmp_path, capsys, reports, body):
     assert report["body_tide"]["source"] == body
     if body == "prolet":
         np.testing.assert_array_equal(rows.c_tide, -10)
-        assert "BODY excludes ocean loading" in output
+        assert "BODY declared to exclude ocean loading" in output
         assert report["body_tide"]["component"] == "body"
+        assert report["body_tide"]["ocean_loading"] == "separate"
     else:
         assert project.corrections["c_tide"][0] is corrections.solid_earth_tide
 
@@ -456,6 +467,8 @@ def test_cli_expands_blq_once_per_drop(
         str(data),
         "--tide",
         str(tide),
+        "--prolet-ocean",
+        "separate",
         "--ocean-blq",
         str(blq),
         "--ocean-iers",
@@ -598,6 +611,8 @@ def test_cli_eot20_to_gabl_occupation(
         str(data),
         "--tide",
         str(tide),
+        "--prolet-ocean",
+        "separate",
         "--ocean-blq",
         str(blq),
         "--ocean-recorded-elevation",
@@ -699,8 +714,9 @@ def test_cli_blq_errors_leave_reports_untouched(
     tide = tmp_path / "tide.dat"
     tide.write_text("20250101 120000 120 100 20\n20250101 121500 120 100 20\n")
 
+    args = [str(data), "--tide", str(tide), "--prolet-ocean", "separate"]
     with pytest.raises(SystemExit) as error:
-        gabl.main([str(data), "--tide", str(tide), "--ocean-blq", str(blq), *options])
+        gabl.main([*args, "--ocean-blq", str(blq), *options])
 
     assert error.value.code == 2
     assert message in capsys.readouterr().err
@@ -720,8 +736,9 @@ def test_cli_blq_preserves_the_station_check_across_sessions(tmp_path, capsys):
     tide = tmp_path / "tide.dat"
     tide.write_text("20250101 120000 120 100 20\n20250101 121500 120 100 20\n")
 
+    args = [str(tmp_path), "--tide", str(tide), "--prolet-ocean", "separate"]
     with pytest.raises(SystemExit) as error:
-        gabl.main([str(tmp_path), "--tide", str(tide), "--ocean-blq", str(blq)])
+        gabl.main([*args, "--ocean-blq", str(blq)])
 
     assert error.value.code == 2
     assert "one GABL station" in capsys.readouterr().err

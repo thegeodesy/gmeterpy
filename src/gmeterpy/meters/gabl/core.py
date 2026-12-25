@@ -10,6 +10,7 @@ import gmeterpy.units as u
 from gmeterpy.analysis import sigma_clip_mask
 from gmeterpy.core.readings import Readings
 from gmeterpy.corrections import atmospheric_pressure_correction
+from gmeterpy.corrections.tides.prolet import _prolet_source
 from gmeterpy.meters.freefall.fsol import finite_speed_of_light_correction
 from gmeterpy.meters.gabl import corrections, processing
 from gmeterpy.meters.gabl._provenance import write_ocean_report
@@ -103,6 +104,61 @@ def _check_station(data):
             or not np.isfinite(values.iloc[0])
         ):
             raise ValueError(f"Expected one finite GABL station {label} for all drops")
+
+
+def _check_tide_sources(terms, *, complete=False):
+    """Allow sequential registration but require a complete replay for reduction."""
+    body = ocean = None
+    for name, term in terms.items():
+        if term is None:
+            continue
+        source, _ = term
+        if (
+            isinstance(source, str)
+            and source in ("c_tide", "c_ocean")
+            and source != name
+        ):
+            raise ValueError(f"Register the {source} column only as {source}")
+
+        if not isinstance(source, pd.Series) or "prolet" not in source.attrs:
+            continue
+
+        record = _prolet_source(source)
+        if record is None:
+            if name == "c_tide" and "c_ocean" in terms:
+                raise ValueError("Cannot verify ocean loading in edited PROLET samples")
+            continue
+
+        if record["component"] == "ocean":
+            if name != "c_ocean":
+                raise ValueError("Register PROLET Ocean as c_ocean")
+            ocean = record
+        else:
+            if name != "c_tide":
+                raise ValueError("Register PROLET BODY or Body+Ocean as c_tide")
+            body = record
+
+    if body is None:
+        return
+
+    mode = body.get("ocean_loading")
+    if "c_ocean" not in terms and not (complete and mode == "replay"):
+        return
+
+    if mode == "replay":
+        if ocean is None or ocean["sha256"] != body["sha256"]:
+            raise ValueError(
+                "PROLET replay requires the Ocean column from the same file"
+            )
+    elif body["component"] == "body_ocean":
+        raise ValueError("PROLET Body+Ocean already includes an ocean correction")
+    elif mode == "embedded":
+        raise ValueError("PROLET BODY already includes ocean loading. Remove c_ocean.")
+    elif mode != "separate":
+        raise ValueError(
+            "Unknown PROLET BODY loading. Confirm that BODY excludes ocean loading "
+            "before reading it with ocean_loading='separate'."
+        )
 
 
 class GABLProject(Readings):
@@ -235,6 +291,8 @@ class GABLProject(Readings):
         return source is corrections.polar_motion
 
     def _recalculate(self, changed):
+        _check_tide_sources(self.corrections)
+
         poles = {"xp", "yp"}
         if self._uses_iers_poles():
             if poles & (changed | self._corrections.keys()):
@@ -296,6 +354,8 @@ class GABLProject(Readings):
             raise ValueError("Register polar motion as c_polar")
 
         result = super()._evaluate_model(name, source, kwargs)
+        if isinstance(result, pd.Series) and "prolet" in result.attrs:
+            raise ValueError("Register the PROLET series directly with set_correction")
         if isinstance(result, corrections.PolarMotion):
             if source is not corrections.polar_motion:
                 raise ValueError(
@@ -386,6 +446,7 @@ class GABLProject(Readings):
         """Express the active pole coordinates in the report's arcseconds."""
         # A reviewed drop table can also be supplied without a trajectory fit.
         _check_station(self.data)
+        _check_tide_sources(self.corrections, complete=True)
         data = self._data.copy(deep=False)
         for key in ("xp", "yp"):
             if self.units.get(key, u.arcsec) != u.arcsec:
@@ -415,8 +476,9 @@ class GABLProject(Readings):
             If corrections changed the gravity used for the last screening.
             Call `filter` again before computing means.
         ValueError
-            If the station fields in the drop table are inconsistent or
-            a supplied station coordinate is nonfinite.
+            If the station fields in the drop table are inconsistent,
+            a supplied station coordinate is nonfinite or a PROLET
+            replay lacks the matching Ocean column.
         """
         if self._needs_filter:
             raise RuntimeError("Corrected gravity changed. Run filter() again first.")
@@ -481,6 +543,10 @@ class GABLProject(Readings):
         RuntimeError
             If the current drop table has no processed occupation. Compute
             means and process the set again after editing corrections.
+        ValueError
+            If the station fields in the drop table are inconsistent,
+            a supplied station coordinate is nonfinite or a PROLET
+            replay lacks the matching Ocean column.
         OSError
             If the output files cannot be written or read for hashing.
 
@@ -488,10 +554,11 @@ class GABLProject(Readings):
         -----
         A modelled solution includes the station geometry, downward
         gravity coefficients in µGal, prediction settings and actual
-        Earth orientation data. A PROLET series retains the file digest
-        and selected component. Other active values are marked supplied.
-        Removing the correction marks it omitted even if its old column
-        was kept. The report reads the active sources without evaluating
+        Earth orientation data. A PROLET series retains the file digest,
+        selected component and any BODY loading declaration. Other active
+        values are marked supplied. An omitted ``c_ocean`` means there was
+        no separate ocean correction. Loading can still be embedded in
+        ``body_tide``. The report reads the active sources without evaluating
         the models again.
         """
         if self._set is None or self._set._final is None:

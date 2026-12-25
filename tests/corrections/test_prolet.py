@@ -26,6 +26,20 @@ def test_prolet_components_cross_midnight(tmp_path):
     assert combined.tolist() == [-11.1, 1.7, -9.0]
     assert body.tolist() == [-12.0, 3.0, -5.0]
     assert ocean.tolist() == [1.0, -1.3, -4.0]
+    assert body.attrs["prolet"]["ocean_loading"] == "unknown"
+
+    declared = prolet(path, "solid", ocean_loading="embedded")
+    pd.testing.assert_series_equal(declared, body)
+    assert declared.attrs["prolet"]["ocean_loading"] == "embedded"
+
+
+@pytest.mark.parametrize(
+    ("component", "policy"),
+    [("both", "separate"), ("ocean", "embedded"), ("solid", "guess")],
+)
+def test_invalid_loading_declaration(tmp_path, component, policy):
+    with pytest.raises(ValueError, match="ocean_loading"):
+        prolet(tmp_path / "tide.dat", component, ocean_loading=policy)
 
 
 @pytest.mark.parametrize(
