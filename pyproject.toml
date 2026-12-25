@@ -32,6 +32,7 @@ dependencies = [
   "pyerfa",
   # Wave-group selection uses the KSM03 arrays exposed by this release.
   "pygtide==0.9.7",
+  "pyTMD==3.1.0",
   "scipy",
   "statsmodels",
   "tqdm",

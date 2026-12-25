@@ -1,8 +1,7 @@
 """Model inputs and signed corrections for GABL occupations.
 
-Fit the drops first. The two providers can replace their corresponding
-terms independently in the existing correction registry. Ocean loading
-remains a separate, explicitly supplied correction.
+Fit the drops first. Each provider replaces its own term in the correction
+registry. Ocean loading requires gravity harmonics for the observing site.
 
 Examples
 --------
@@ -37,9 +36,10 @@ import numpy as np
 from astropy import units as u
 from astropy.time import Time
 
+from gmeterpy.models import ocean_loading as loading
 from gmeterpy.models.polar_motion import get_polar_motion, polar_motion_correction
 
-__all__ = ["PolarMotion", "polar_motion", "solid_earth_tide"]
+__all__ = ["PolarMotion", "ocean_loading", "polar_motion", "solid_earth_tide"]
 
 
 class PolarMotion(NamedTuple):
@@ -149,6 +149,109 @@ def solid_earth_tide(
     return tides.solid_earth_tide(
         time, lat, lon, height, earth_orientation=earth_orientation
     )
+
+
+@u.quantity_input(latitude=u.deg, longitude=u.deg, elevation=u.m)
+def ocean_loading(
+    time, latitude, longitude, elevation, harmonics, *, earth_orientation="final"
+):
+    """Predict the ocean loading correction for one GABL occupation.
+
+    Register this provider as ``c_ocean`` after fitting the drops. Bind
+    the index and any recorded geometry by column name so edits refresh
+    the correction. It replaces a previous ocean term. Check whether a
+    vendor body tide already includes ocean loading before adding a
+    separate correction.
+
+    Parameters
+    ----------
+    time : astropy.time.Time
+        Nonempty vector of UTC drop epochs. Bind the observation index
+        with ``time="time"``.
+    latitude, longitude : astropy.units.Quantity
+        WGS84 geodetic latitude and east longitude, as scalars or the
+        constant drop columns ``lat`` and ``lon``. Both must match the
+        prepared station to within 1e-8 degrees.
+    elevation : astropy.units.Quantity
+        Recorded station elevation, as a scalar or the ``height`` column.
+        Each value must match the prepared record within 1e-5 m. When
+        the record has no separate elevation, the sensor height above
+        the water reference is used for this check.
+    harmonics : gmeterpy.models.ocean_loading.OceanLoadingHarmonics
+        Prepared gravity harmonics for this point. The instrument's
+        free-text station label can differ from the point identifier.
+    earth_orientation : {'final', 'rapid', 'predicted'}, optional
+        Use final IERS B by default. Allow observed IERS A UT1 estimates
+        with 'rapid' and additionally forecasts with 'predicted'.
+
+    Returns
+    -------
+    astropy.units.Quantity
+        Additive gravity correction in µGal, one per drop in input order.
+        Station and prediction provenance are available in ``info.meta``.
+
+    Raises
+    ------
+    TypeError
+        If harmonics are missing or coordinates lack physical units.
+    astropy.units.UnitsError
+        If an angle or elevation has incompatible units.
+    ValueError
+        If the geometry differs, the times are invalid or the selected
+        UT1 series cannot cover the observations.
+    RuntimeError
+        If the input files change or prediction fails.
+
+    Examples
+    --------
+    >>> from gmeterpy.meters.gabl.core import GABLProject
+    >>> from gmeterpy.meters.gabl.corrections import ocean_loading
+    >>> from gmeterpy.models.ocean_loading import OceanLoadingHarmonics
+    >>> import pandas as pd
+    >>> solution = OceanLoadingHarmonics(
+    ...     point="A", latitude_deg=48, longitude_deg=15, height_above_sea_m=250,
+    ...     model="Synthetic", method="Example", mass_policy="native",
+    ...     constituents=("M2",), coefficients_uGal=(1.25 - 0.75j,),
+    ... )
+    >>> data = pd.DataFrame(
+    ...     dict(g=[981000000.], lat=48., lon=15., height=250.),
+    ...     index=pd.to_datetime(["2020-06-01"]),
+    ... )
+    >>> project = GABLProject(data=data)
+    >>> project.set_correction(
+    ...     "c_ocean", ocean_loading, time="time", latitude="lat",
+    ...     longitude="lon", elevation="height", harmonics=solution,
+    ... )
+    >>> project.quantity("c_ocean").info.meta["point"]
+    'A'
+    """
+    if not isinstance(harmonics, loading.OceanLoadingHarmonics):
+        raise TypeError("Expected OceanLoadingHarmonics for one station")
+    if not isinstance(time, Time) or time.ndim != 1 or not time.size:
+        raise ValueError("Expected a nonempty vector of UTC drop times")
+
+    lat = _angle("latitude", latitude, time.shape, 90)
+    lon = _angle("longitude", longitude, time.shape, 180)
+    if not np.allclose(
+        [lat.value, lon.value],
+        [harmonics.latitude_deg, harmonics.longitude_deg],
+        rtol=0,
+        atol=1e-8,
+    ):
+        raise ValueError("Station coordinates differ from the ocean loading solution")
+
+    expected = harmonics.recorded_elevation_m
+    if expected is None:
+        expected = harmonics.height_above_sea_m
+    if (
+        elevation.shape not in ((), time.shape)
+        or not np.isrealobj(elevation)
+        or np.any(getattr(elevation, "mask", False))
+        or not np.allclose(elevation.to_value(u.m), expected, rtol=0, atol=1e-5)
+    ):
+        raise ValueError("Recorded elevation differs from the ocean loading solution")
+
+    return loading.ocean_loading(time, harmonics, earth_orientation=earth_orientation)
 
 
 def polar_motion(

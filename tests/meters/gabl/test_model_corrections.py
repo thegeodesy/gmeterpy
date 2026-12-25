@@ -10,11 +10,30 @@ from astropy.utils import iers
 
 from gmeterpy.meters.gabl import corrections
 from gmeterpy.meters.gabl.core import GABLProject
+from gmeterpy.models.ocean_loading import OceanLoadingHarmonics, ocean_loading
 from gmeterpy.models.polar_motion import get_polar_motion, polar_motion_correction
 from gmeterpy.models.tides import solid_earth_tide
 
 STATION = dict(
     time="time", latitude="lat", longitude="lon", ellipsoidal_height=280 * u.m
+)
+OCEAN = dict(
+    time="time",
+    latitude="lat",
+    longitude="lon",
+    elevation="height",
+    harmonics=OceanLoadingHarmonics(
+        point="A",
+        latitude_deg=48,
+        longitude_deg=15,
+        height_above_sea_m=249.7,
+        recorded_elevation_m=250,
+        model="Synthetic",
+        method="Example",
+        mass_policy="native",
+        constituents=("M2",),
+        coefficients_uGal=(1 - 0.5j,),
+    ),
 )
 
 
@@ -66,6 +85,86 @@ def test_tide_matches_model_at_utc_epochs_and_keeps_other_terms(project):
         original.g + expected.value + original.c_ocean + original.c_polar,
     )
     assert project.quantity("c_tide").info.meta == expected.info.meta
+
+
+def test_station_loading_replaces_only_the_ocean_term_and_follows_drops(project):
+    before = project.data.copy()
+    expected = ocean_loading(project.time, OCEAN["harmonics"])
+
+    project.set_correction("c_ocean", corrections.ocean_loading, **OCEAN)
+
+    np.testing.assert_array_equal(project.data.c_ocean, expected.value)
+    assert project.quantity("c_ocean").info.meta == expected.info.meta
+    np.testing.assert_array_equal(
+        project.data.g_result,
+        before.g + before.c_tide + expected.value + before.c_polar,
+    )
+    retained = ["g", "c_tide", "c_polar", "height", "xp", "yp"]
+    pd.testing.assert_frame_equal(project.data[retained], before[retained])
+
+    project.data = project.data.iloc[[1, 2, 0]].copy()
+    project.refresh_corrections("c_ocean")
+    np.testing.assert_array_equal(project.data.c_ocean, expected.value[[1, 2, 0]])
+
+
+@pytest.mark.parametrize(
+    ("column", "changed"),
+    [("lat", 49 * u.deg), ("lon", 16 * u.deg), ("height", [250, 250, 251] * u.m)],
+)
+def test_station_changes_invalidate_harmonics_atomically(project, column, changed):
+    project.set_correction("c_ocean", corrections.ocean_loading, **OCEAN)
+    before = project.data.copy()
+
+    with pytest.raises(ValueError, match="ocean loading solution"):
+        project.add_quantity_column(column, changed)
+
+    pd.testing.assert_frame_equal(project.data, before)
+    assert project.quantity("c_ocean").info.meta["point"] == "A"
+
+
+def test_loading_registration_cannot_bypass_site_checks(project):
+    before = project.data.copy()
+
+    with pytest.raises(ValueError, match="c_ocean"):
+        project.set_correction("c_tide", corrections.ocean_loading, **OCEAN)
+    with pytest.raises(ValueError, match=r"corrections\.ocean_loading"):
+        project.set_correction(
+            "c_ocean", ocean_loading, time="time", harmonics=OCEAN["harmonics"]
+        )
+    for key, literal in [("latitude", 48 * u.deg), ("time", project.time)]:
+        with pytest.raises(ValueError, match="Bind"):
+            project.set_correction(
+                "c_ocean", corrections.ocean_loading, **{**OCEAN, key: literal}
+            )
+    pd.testing.assert_frame_equal(project.data, before)
+
+    project.data["station"] = ["A", "A", "B"]
+    with pytest.raises(ValueError, match="one GABL station"):
+        project.set_correction("c_ocean", corrections.ocean_loading, **OCEAN)
+    assert project.corrections["c_ocean"] == ("c_ocean", {})
+
+
+def test_loading_at_a_station_without_separate_header_elevation(project):
+    station = OceanLoadingHarmonics(
+        point="B",
+        latitude_deg=48,
+        longitude_deg=15,
+        height_above_sea_m=250,
+        model="Synthetic",
+        method="Example",
+        mass_policy="native",
+        constituents=("S2",),
+        coefficients_uGal=(1j,),
+    )
+    geometry = dict(latitude=48 * u.deg, longitude=15 * u.deg, elevation=0.25 * u.km)
+
+    result = corrections.ocean_loading(project.time, **geometry, harmonics=station)
+
+    np.testing.assert_array_equal(result, ocean_loading(project.time, station))
+    with pytest.raises(TypeError, match="OceanLoadingHarmonics"):
+        corrections.ocean_loading(project.time, **geometry, harmonics={})
+    with pytest.raises(ValueError, match="UTC drop times"):
+        corrections.ocean_loading(project.time[0], **geometry, harmonics=station)
 
 
 def test_pole_replaces_instrument_term_using_station_geometry(project):
