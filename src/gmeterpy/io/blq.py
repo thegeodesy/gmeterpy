@@ -265,6 +265,7 @@ class BLQTable:
             amplitude A converted to µGal and Greenwich lag g in radians,
             the downward coefficient is −A exp(−i g). The predictor applies
             the correction sign. Tilt rows do not enter the result.
+            Header lines marked ``Credit:`` provide source attribution.
 
         Raises
         ------
@@ -325,6 +326,11 @@ class BLQTable:
             constituents=tuple(coefficients),
             coefficients_uGal=tuple(coefficients.values()),
             source_sha256=(("blq", self.source_sha256),) if self.source_sha256 else (),
+            attribution=tuple(
+                line.removeprefix("Credit: ")
+                for line in self.comments
+                if line.startswith("Credit: ")
+            ),
         )
 
     @classmethod
@@ -343,6 +349,7 @@ class BLQTable:
             Missing waves have zero amplitude and the unavailable lag 720.
             The station height is the height above sea level. BLQ has no
             separate field for instrument elevation or integration inputs.
+            Each source credit is retained as a ``Credit:`` header comment.
 
         Raises
         ------
@@ -378,6 +385,7 @@ class BLQTable:
             units=("nm/s2",),
             stations=(site,),
             model=harmonics.model,
+            comments=tuple(f"Credit: {line}" for line in harmonics.attribution),
         )
 
 

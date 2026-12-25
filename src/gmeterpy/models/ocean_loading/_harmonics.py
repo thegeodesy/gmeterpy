@@ -56,6 +56,9 @@ class OceanLoadingHarmonics:
         the atlas node used for its height, across all constituents.
         Zero indicates an entirely dry regional mesh. The default is
         None when no regional distances are available.
+    attribution : tuple of str, optional
+        Single-line source credits to retain in gravity BLQ output and
+        prediction metadata. Defaults to an empty tuple.
 
     Raises
     ------
@@ -87,6 +90,7 @@ class OceanLoadingHarmonics:
     recorded_elevation_m: float | None = None
     source_sha256: tuple[tuple[str, str], ...] = ()
     max_extrapolation_km: float | None = None
+    attribution: tuple[str, ...] = ()
 
     def __post_init__(self):
         for label in (self.point, self.model, self.method, self.mass_policy):
@@ -129,6 +133,12 @@ class OceanLoadingHarmonics:
             _check_digest(digest)
         if len(dict(self.source_sha256)) != len(self.source_sha256):
             raise ValueError("Duplicate source name")
+
+        if not isinstance(self.attribution, tuple) or any(
+            not isinstance(line, str) or not line.strip() or line.splitlines() != [line]
+            for line in self.attribution
+        ):
+            raise ValueError("Expected single-line source credits")
 
 
 def _finite(value, kind):

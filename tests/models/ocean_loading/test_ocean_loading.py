@@ -138,6 +138,8 @@ def test_register_as_one_correction_in_observation_units():
         {"constituents": ("M2",), "coefficients_uGal": (complex(1, np.nan),)},
         {"coefficients_uGal": (1,)},
         {"source_sha256": (("atlas", "unknown"),)},
+        {"attribution": "source"},
+        {"attribution": ("invalid\ncredit",)},
     ],
 )
 def test_invalid_station(changes):

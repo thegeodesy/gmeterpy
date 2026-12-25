@@ -84,6 +84,26 @@ Use the regional coastline at 110A to resolve the nearby land mask.
    otl --model dtu23 "$atlas" 110A-dtu23.blq --station 110A \
        --lat 55.855 --lon 37.516 --height 153 --coastline "$coast"
 
+For all eleven constituents from one atlas, download the non-extrapolated
+`FES2022b ocean heights <https://tds-odatis.aviso.altimetry.fr/thredds/catalog/dataset-auxiliary-fes-tide-model/fes2022b/ocean_tide_20241025/catalog.html>`_
+with your AVISO account. Keep one file per wave in the same directory.
+The required file names start with ``q1``, ``o1``, ``p1``, ``k1``, ``n2``,
+``m2``, ``s2``, ``k2``, ``mm``, ``mf`` and ``ssa`` and end in ``_fes2022.nc.xz``
+or ``_fes2022.nc``. The reader verifies the unpacked NetCDF files against
+the 25 October 2024 release. Extrapolated heights and load tide grids
+are incompatible. The calculation runs offline. For repeated station
+calculations, unpack the files once and keep the XZ copies elsewhere.
+
+.. code-block:: sh
+
+   otl --model fes2022b ocean_tide_20241025 110A-fes.blq --station 110A \
+       --lat 55.855 --lon 37.516 --height 153
+
+Keep the `FES2022 dataset credit <https://doi.org/10.24400/527896/A01-2024.004>`_
+and `AVISO licence <https://www.aviso.altimetry.fr/fileadmin/documents/data/License_Aviso.pdf>`_
+in the BLQ file when sharing results. The file contains station gravity
+harmonics calculated by gMeterPy from CNES ocean elevations.
+
 The ``--long-period`` option adds RE14 to either GOT5.5 or DTU23.
 EOT20 supplies its own Mm and Mf and leaves Ssa absent.
 All models support the same regional coastlines and local gauge options.
