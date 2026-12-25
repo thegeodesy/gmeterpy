@@ -239,6 +239,9 @@ values. Predicted also permits forecasts.""",
 
 
 def _validate_args(parser, args):
+    if not math.isfinite(args.sigma) or args.sigma <= 0:
+        parser.error("--sigma must be finite and positive")
+
     # argparse type-converts string defaults but skips its choices check.
     for key, choices in _CHOICES.items():
         value = getattr(args, key)
@@ -453,6 +456,8 @@ def _process(args):
     project.filter(by=_GROUPS[args.reject_by], sigma=args.sigma)
     project.mean(by=_GROUPS[args.mean_by])
     project._set.proc()
+    for note in project._set._direction_notes():
+        print(note, file=sys.stderr)
     return project
 
 

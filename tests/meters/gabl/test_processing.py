@@ -41,6 +41,188 @@ def test_reviewed_table_cannot_combine_stations():
         project.mean()
 
 
+@pytest.mark.parametrize(
+    "column, value",
+    [
+        ("azimuth", None),
+        ("azimuth", "NE"),
+        ("seance", " "),
+        ("series", np.nan),
+        ("accepted", None),
+    ],
+)
+def test_invalid_reviewed_drops_cannot_disappear(column, value):
+    drops = reviewed_drops([("north", "n", 1, 0, 1), ("south", "s", 1, 10, 1)])
+    drops[column] = drops[column].astype(object)
+    drops.loc[drops.index[-1], column] = value  # Already rejected.
+    project = core.GABLProject(corrections={})
+    project.data = drops
+
+    with pytest.raises(ValueError, match=column):
+        project.filter()
+    with pytest.raises(ValueError, match=column):
+        processing.aggregate_drops(drops, by=["azimuth"])
+
+
+def test_one_session_cannot_mix_azimuths():
+    drops = reviewed_drops([("same", "n", 1, 0, 1), ("same", "s", 2, 10, 1)])
+
+    with pytest.raises(ValueError, match="same"):
+        processing.aggregate_drops(drops)
+
+
+@pytest.mark.parametrize("sigma", [-1, 0, np.nan, np.inf])
+def test_invalid_limit_does_not_change_acceptance(sigma):
+    project = core.GABLProject(corrections={})
+    project.data = reviewed_drops([("north", "n", 1, 0, 1)])
+    original = project.data.copy()
+
+    with pytest.raises(ValueError, match="sigma"):
+        project.filter(sigma=sigma)
+
+    pd.testing.assert_frame_equal(project.data, original)
+
+
+@pytest.mark.parametrize("value", [np.nan, np.inf, -np.inf])
+def test_nonfinite_drops_never_enter_clipping_limits(value):
+    project = core.GABLProject(corrections={})
+    rows = reviewed_drops([("north", "n", 1, 0.0, 1), ("south", "s", 1, 10.0, 1)])
+    rows.loc[~rows.accepted, "g_result"] = value
+    rows.loc[rows.index[-1], "accepted"] = True
+    project.data = rows
+
+    with pytest.raises(ValueError, match="finite"):
+        project.mean()
+
+    project.filter().mean()
+    project._set.proc()
+
+    assert project.data.accepted.tolist() == [True, True, False] * 2
+    assert project.data._sigma_rejected.tolist() == [False] * 5 + [True]
+    final = project._set._final.iloc[0]
+    assert (final.g_result, final.accepted, final.rejected) == (5, 4, 2)
+
+
+@pytest.mark.parametrize("by", [None, ["azimuth", "seance"], ["azimuth"]])
+def test_counts_survive_fully_rejected_groups_and_directions(by):
+    drops = reviewed_drops(
+        [
+            ("north", "n", 1, 6, 2),
+            ("north", "n", 2, 999, 1),
+            ("south", "s", 1, 100, 1),
+            ("east", "e", 1, -100, 1),
+        ]
+    )
+    drops.loc[drops.index[3:], "accepted"] = False
+    drops.loc[~drops.accepted, "pres"] = 1234
+    means = processing.aggregate_drops(drops, by=by)
+    result = processing.process_occupation(means)
+
+    for table in (
+        means,
+        result.seances,
+        result.azimuths,
+        result.directions,
+        result.final,
+    ):
+        if table is None:
+            continue
+        assert (table.accepted.sum(), table.rejected.sum()) == (2, 10)
+        empty = table.loc[table.accepted == 0]
+        assert empty[["g_result", "err", "time"]].isna().all().all()
+    assert result.directions.set_index("azimuth").azimuths.to_dict() == {
+        "ns": 1,
+        "we": 0,
+    }
+    assert result.t_test is None
+    final = result.final.iloc[0]
+    assert (final.g_result, final.err, final.pres) == (6, 2, 750)
+    assert final.time == drops.index[0] + pd.Timedelta(seconds=30)
+    assert (final["set"], final.azimuths) == (1, 1)
+
+
+def test_all_rejected_has_counts_but_no_occupation():
+    project = core.GABLProject(corrections={})
+    project.data = reviewed_drops([("north", "n", 1, 0, 1)])
+    project.data["g_result"] = np.nan
+
+    project.filter().mean()
+
+    assert not project.data.accepted.any()
+    assert project._set._data.rejected.item() == 3
+    with pytest.raises(ValueError, match="No accepted"):
+        project._set.proc()
+
+
+def test_singleton_identifies_group_and_can_be_regrouped_explicitly():
+    drops = reviewed_drops([("north", "n", 1, 0, 1), ("north", "n", 2, 10, 1)])
+    drops.loc[drops.index[4], "accepted"] = False
+
+    with pytest.raises(ValueError, match=r"north.*one accepted drop"):
+        processing.process_occupation(processing.aggregate_drops(drops))
+
+    result = processing.process_occupation(
+        processing.aggregate_drops(drops, by="azimuth")
+    )
+    assert result.final.accepted.item() == 3
+    assert result.final.g_result.item() == 3
+
+
+@pytest.mark.parametrize("error", [0, -1, np.nan, np.inf])
+def test_invalid_uncertainty_must_not_enter_weighting(error):
+    drops = reviewed_drops([("north", "n", 1, 0, 1), ("north", "n", 2, 10, 1)])
+    means = processing.aggregate_drops(drops)
+    means.loc[("north", "n", 2), "err"] = error
+
+    with pytest.raises(ValueError, match=r"north.*standard error"):
+        processing.process_occupation(means)
+
+
+@pytest.mark.parametrize("column", ["err", "g_result"])
+def test_missing_nullable_estimate_cannot_propagate(column):
+    drops = reviewed_drops([("north", "n", 1, 0, 1)])
+    means = processing.aggregate_drops(drops)
+    means[column] = pd.array([pd.NA], dtype="Float64")
+
+    with pytest.raises(ValueError, match="finite gravity"):
+        processing.process_occupation(means)
+
+
+@pytest.mark.parametrize("value", [np.nan, -1, 1.5])
+def test_invalid_drop_counts(value):
+    drops = reviewed_drops([("north", "n", 1, 0, 1)])
+    means = processing.aggregate_drops(drops)
+    means["rejected"] = value
+
+    with pytest.raises(ValueError, match="counts"):
+        processing.process_occupation(means)
+
+
+def test_invalid_azimuth_in_supplied_means_cannot_be_lost():
+    drops = reviewed_drops([("north", "n", 1, 0, 1), ("south", "s", 1, 10, 1)])
+    means = processing.aggregate_drops(drops).rename(
+        index={"s": "other"}, level="azimuth"
+    )
+
+    with pytest.raises(ValueError, match="azimuth"):
+        processing.process_occupation(means)
+
+
+def test_two_drop_directions_retain_welch_decision_without_legacy_critical_value():
+    drops = reviewed_drops([("north", "n", 1, 0, 1), ("west", "w", 1, 10, 1)])
+
+    result = processing.process_occupation(processing.aggregate_drops(drops))
+
+    assert result.directions.azimuths.tolist() == [1, 1]
+    assert result.final.azimuths.item() == 2
+    statistic, p_value, critical, df, passed = result.t_test
+    assert statistic == pytest.approx(-10 / np.sqrt(2))
+    assert p_value == pytest.approx(0.0194193243)
+    assert not passed
+    assert critical is df is None
+    assert result.final.err.item() == pytest.approx(np.sqrt(102) / 2)
+
+
 def test_azimuth_weights_use_series_across_sessions():
     drops = reviewed_drops(
         [

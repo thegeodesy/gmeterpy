@@ -480,6 +480,8 @@ def test_cli_correction_sources(
         )
 
     output = capsys.readouterr().err
+    assert "Incomplete N-S pair. Only N contributes." in output
+    assert project._set._final.azimuths.item() == 1
     assert ("Ocean loading omitted" in output) == (not use_file)
     assert ("may count ocean loading twice" in output) == (prolet_ocean == "replay")
     separate = use_file and prolet_ocean != "embedded"

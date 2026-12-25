@@ -150,6 +150,98 @@ def test_drop_flags_follow_individual_fits_at_repeated_epochs():
     assert len(project.get_drops(seance="north_1")) == 11
 
 
+@pytest.mark.parametrize("failure", ["missing", "duplicate", "float"])
+def test_fitted_rows_must_match_original_drops(failure):
+    project, _, _ = make_occupation(we_shift=0)
+    if failure == "missing":
+        project.data = project.data.iloc[1:].copy()
+    elif failure == "duplicate":
+        project.data.loc[project.index[0], "_drop_index"] = 1
+    else:
+        project.data["_drop_index"] = project.data["_drop_index"].astype(float)
+
+    with pytest.raises(ValueError, match="one GABL row per fitted drop"):
+        project.mean()
+
+
+def test_deliberate_split_preserves_only_the_selected_fits():
+    project, _, _ = make_occupation(we_shift=0)
+    apply_tide_corrections(project)
+    project.filter().mean()
+    project._set.proc()
+
+    groups = project.split("seance")
+
+    assert len(groups) == 5
+    for group in groups:
+        assert group._set is None
+        group.filter().mean()
+        group._set.proc()
+        final = group._set._final.iloc[0]
+        assert final.accepted == len(group.get_drops())
+        assert final.accepted + final.rejected == len(group.get_drops(accepted=False))
+    assert len(project.get_drops()) == 80
+
+
+def test_duplicate_drop_numbers_are_distinct_from_repeated_times():
+    project, _, _ = make_occupation(we_shift=0)
+    project.data.loc[project.index[1], "nn"] = 1
+
+    with pytest.raises(ValueError, match="Duplicate GABL drop number"):
+        project.filter()
+
+
+@pytest.mark.parametrize("edit", ["flag", "swap", "total"])
+def test_report_checks_acceptance_before_replacing_any_file(
+    tmp_path, monkeypatch, edit
+):
+    project, _, _ = make_occupation(we_shift=0)
+    apply_tide_corrections(project)
+    project.filter().mean()
+    project._set.proc()
+    if edit == "total":
+        project._set._final.loc[0, "rejected"] -= 1
+    else:
+        project.data.loc[project.index[0], "accepted"] = False
+    if edit == "swap":
+        # Replacing one drop with another leaves all group counts intact.
+        project.data.loc[project.index[10], "accepted"] = True
+    monkeypatch.chdir(tmp_path)
+    previous = tmp_path / "drops.txt"
+    previous.write_text("previous report")
+
+    with pytest.raises(ValueError, match="counts" if edit == "total" else "decisions"):
+        project.report()
+
+    assert previous.read_text() == "previous report"
+    assert list(tmp_path.iterdir()) == [previous]
+
+
+def test_report_counts_rejected_sessions_without_averaging_them(tmp_path, monkeypatch):
+    project, _, _ = make_occupation(we_shift=0)
+    apply_tide_corrections(project)
+    project.data.loc[project.data.azimuth != "n", "accepted"] = False
+    project.filter().mean()
+    project._set.proc()
+
+    monkeypatch.chdir(tmp_path)
+    with pd.option_context("display.float_format", None):
+        project.report()
+
+    result = pd.read_csv(tmp_path / "final.txt", sep=r"\s+", index_col=0).iloc[0]
+    assert (result["set"], result.accepted, result.rejected) == (2, 20, 68)
+    assert result.g_result == pytest.approx(GRAVITY + 7, abs=0.01)
+    for file in ("set.txt", "seances.txt"):
+        assert "south" in (tmp_path / file).read_text()
+    report = (tmp_path / "azimuths.txt").read_text()
+    assert "Incomplete N-S pair. Only N contributes." in report
+    assert "W-E pair has no accepted drops." in report
+    assert "Welch" not in report
+
+    plots = project.plot_residuals()
+    assert [name for name, _ in plots] == ["n_north_1_1", "n_north_2_1"]
+
+
 def test_ocean_report_follows_replacement_and_removal(tmp_path, monkeypatch):
     project, _, _ = make_occupation(we_shift=0)
     site = OceanLoadingHarmonics(

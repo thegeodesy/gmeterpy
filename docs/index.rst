@@ -559,6 +559,38 @@ undeclared Python series. An ``omitted`` source means that no separate
 BODY. GABL labels edited PROLET samples and other manually supplied
 values as ``supplied``.
 
+GABL drop screening and averaging
+----------------------------------
+
+Each session directory needs a unique name after spaces are replaced
+by underscores. In ``seance.ini``, use one cardinal direction for
+``SeanceName``. For example, ``S``, ``South`` and ``Юг`` all mean south.
+Numbered labels such as ``North_2`` are valid. A nested session owns
+the files below its own header. Series numbers may restart in another
+session and drop numbers may restart in another series. Two drops may
+share a UTC epoch.
+
+The default ``--reject-by series --sigma 3`` screens corrected gravity
+within each series. GABL rejects nonfinite values before computing the
+clipping limits. Manually excluded finite values still affect those
+limits and stay excluded. In Python, set ``accepted=False`` on excluded
+rows to keep them in the report.
+
+By default, ``--mean-by series`` gives each contributing series an
+inverse-variance weight within its azimuth. A single accepted drop
+cannot provide a sample standard error. Review the exclusions before
+choosing to pool the drops with ``--mean-by seance`` or ``--mean-by azimuth``.
+Pooling changes the weights and can change final gravity. The screening
+groups stay the same unless you also change ``--reject-by``.
+
+Compare the counts in ``final.txt`` with ``drops.txt``. A fully rejected
+series contributes only to the rejection count. The ``set`` column counts
+groups that contributed to gravity. Opposite azimuths receive equal
+weight, then the available directions receive equal weight. With only
+one side of a pair, that azimuth represents the direction. The CLI and
+``azimuths.txt`` identify incomplete pairs. Welch's test compares the two
+directions only when both contribute.
+
 Examples and support
 --------------------
 
