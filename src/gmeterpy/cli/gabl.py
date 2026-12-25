@@ -16,6 +16,7 @@ from gmeterpy.corrections.tides.prolet import prolet
 from gmeterpy.io import read_blq
 from gmeterpy.meters.gabl import corrections
 from gmeterpy.meters.gabl.core import GABLProject
+from gmeterpy.models.ocean_loading._admittance import ADMITTANCE_MODES, check_admittance
 
 _GROUPS = {
     "series": ["azimuth", "seance", "series"],
@@ -28,6 +29,7 @@ _CHOICES = {
     "polar_model": ("legacy", "iers"),
     "tide_iers": _IERS,
     "ocean_iers": _IERS,
+    "ocean_admittance": ADMITTANCE_MODES,
     "polar_iers": _IERS,
     "reject_by": _GROUPS,
     "mean_by": _GROUPS,
@@ -69,6 +71,7 @@ def _parse_args(argv):
   gabl DATA --tide tide.dat --polar-model iers --ellipsoidal-height 280
   gabl DATA --tide-model pygtide --polar-model iers --ellipsoidal-height 280
   gabl DATA --tide-model pygtide --ellipsoidal-height 280 --ocean-blq site.blq
+  gabl DATA --tide tide.dat --ocean-blq site.blq --ocean-admittance full
 
 PyGTide and offline polar motion require the WGS84 ellipsoidal height.
 BLQ gravity uses the sensor height above the water reference.
@@ -132,6 +135,13 @@ values. Predicted also permits forecasts.""",
         metavar="FILE",
         help="predict ocean loading from gravity or gravity+tilt BLQ. "
         "When using PROLET BODY, check that it excludes ocean loading.",
+    )
+    models.add_argument(
+        "--ocean-admittance",
+        choices=_CHOICES["ocean_admittance"],
+        help="use supplied BLQ waves (default off), expand eight principal waves "
+        "to 263 lines and retain supplied long periods (short), or expand all "
+        "bands to 342 lines (full, requires Mm, Mf or Ssa)",
     )
     models.add_argument(
         "--ocean-station",
@@ -232,6 +242,7 @@ def _validate_args(parser, args):
 
     if args.ocean_blq is None:
         for key in (
+            "ocean_admittance",
             "ocean_station",
             "ocean_height",
             "ocean_recorded_elevation",
@@ -287,11 +298,13 @@ def _blq_harmonics(args):
     ):
         raise ValueError("Supply --ocean-height M for a BLQ station without height")
 
-    return table.gravity_harmonics(
+    harmonics = table.gravity_harmonics(
         args.ocean_station,
         height_above_sea_m=args.ocean_height,
         recorded_elevation_m=args.ocean_recorded_elevation,
     )
+    check_admittance(harmonics.constituents, args.ocean_admittance or "off")
+    return harmonics
 
 
 def _report_sources(project):
@@ -312,6 +325,20 @@ def _report_sources(project):
                 file=sys.stderr,
             )
             print(f"BLQ SHA-256 {metadata['source_sha256']['blq']}", file=sys.stderr)
+            if metadata["admittance"] != "off":
+                print(
+                    f"Ocean admittance {metadata['admittance']}, "
+                    f"{metadata['line_count']} lines, {metadata['potential_catalogue']}, "
+                    f"{metadata['nodal']}.",
+                    file=sys.stderr,
+                )
+                if (
+                    metadata["admittance"] == "full"
+                    and "SSA" not in metadata["constituents"]
+                ):
+                    print(
+                        "Ssa inferred from the supplied long periods.", file=sys.stderr
+                    )
 
         status = metadata["earth_orientation"]["status"]
         print(f"{name} uses {status} IERS data.", file=sys.stderr)
@@ -369,6 +396,7 @@ def _process(args):
             elevation="height",
             harmonics=harmonics,
             earth_orientation=args.ocean_iers or "final",
+            admittance=args.ocean_admittance or "off",
         )
     elif args.tide is not None:
         project.set_correction("c_ocean", _file_term(project, args.tide, "ocean"))
@@ -433,13 +461,21 @@ def main(argv=None):
     ocean loading. The polar motion source is independent.
 
     BLQ gravity is positive upward with Greenwich phase lags. The model
-    evaluates the available waves at each UTC drop and adds the resulting
+    evaluates the station response at each UTC drop and adds the resulting
     correction once before screening. Tilt rows are ignored. Select the
     full station label with ``--ocean-station`` for a multi-site file.
     Check the station coordinates and sensor height above the water
     reference. Use ``--ocean-height`` for a missing height and
     ``--ocean-recorded-elevation`` when the GABL elevation differs.
     Neither option changes the elevation used to correct pressure.
+
+    The default uses only the supplied waves. With ``--ocean-admittance short``,
+    interpolate the eight principal diurnal and semidiurnal waves to
+    263 lines, retaining any supplied long periods. The ``full`` mode also
+    interpolates 79 long-period lines from at least one of Mm, Mf and Ssa.
+    This can infer seasonal and 18.6-year signals. In both modes expanded
+    bands contain explicit nodal satellites. Missing BLQ waves have phase
+    720, while a supplied zero amplitude is an interpolation constraint.
 
     PyGTide and offline polar motion require WGS84 ellipsoidal height
     in metres. Each model defaults to final IERS B. Select rapid or
@@ -453,7 +489,7 @@ def main(argv=None):
     .. code-block:: console
 
         $ gabl DATA --tide-model pygtide --polar-model iers \\
-              --ellipsoidal-height 280 --ocean-blq site.blq
+              --ellipsoidal-height 280 --ocean-blq site.blq --ocean-admittance full
     """
     parser, args = _parse_args(argv)
     try:

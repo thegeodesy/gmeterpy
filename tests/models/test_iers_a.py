@@ -146,6 +146,47 @@ def test_ocean_uses_bracketing_ut1_values_across_bulletins(bulletin):
         _tide(times[1])
 
 
+def test_full_spectrum_uses_selected_ut1_and_independent_tt(bulletin):
+    from pyTMD.astro import mean_longitudes
+
+    from gmeterpy.models.ocean_loading._admittance import _expand
+
+    station = OceanLoadingHarmonics(
+        point="A",
+        latitude_deg=45,
+        longitude_deg=12,
+        height_above_sea_m=100,
+        model="Synthetic",
+        method="Example",
+        mass_policy="native",
+        constituents=("M2", "S2", "N2", "K2", "K1", "O1", "P1", "Q1", "MF", "MM"),
+        coefficients_uGal=tuple(complex(k, -0.5) for k in range(10)),
+    )
+    times = Time([59002.5, 58999.5, 59000.5], format="mjd")
+    # UT1 on a forecast interval, a final interval and the B/A boundary.
+    times.delta_ut1_utc = [-0.2525, -0.25, -0.2505]
+    s, h, p, node, peri = mean_longitudes(times.tt.mjd, method="ASTRO5")
+    tau = 360 * (times.ut1.mjd % 1) - s + h
+    angles = np.column_stack((tau, s, h, p, -node, peri))
+    codes, coefficients, _ = _expand(station, "full")
+    expected = -(np.exp(1j * np.deg2rad(angles @ codes.T)) @ coefficients).real
+
+    times.delta_ut1_utc = 0.8
+    result = ocean_loading(
+        times, station, earth_orientation="predicted", admittance="full"
+    )
+
+    np.testing.assert_allclose(result.value, expected, atol=2e-9, rtol=0)
+    assert result.info.meta["earth_orientation"]["status"] == "predicted"
+    assert set(result.info.meta["inputs_sha256"]) == {
+        "iers_b",
+        "iers_a",
+        "hw1995_tab.txt",
+    }
+    with pytest.raises(ValueError, match="rapid"):
+        ocean_loading(times, station, earth_orientation="rapid", admittance="full")
+
+
 def test_rapid_ut1_stops_before_forecasts(bulletin):
     epoch = Time(59001.5, format="mjd")
 

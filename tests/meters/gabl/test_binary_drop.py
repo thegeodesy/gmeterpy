@@ -12,10 +12,12 @@ from astropy import units as u
 from astropy.utils import iers
 
 from gmeterpy.cli import gabl
+from gmeterpy.io import read_blq
 from gmeterpy.meters.freefall.drop import FreeFallDrop
 from gmeterpy.meters.gabl import corrections
 from gmeterpy.meters.gabl.core import GABLProject
 from gmeterpy.meters.gabl.parser import load_from_path, read_binary_drop
+from gmeterpy.models.ocean_loading import ocean_loading
 
 GRAVITY = 9.81  # m/s², positive downwards
 VELOCITY = 0.45  # m/s at the first crossing
@@ -266,6 +268,11 @@ $$ Site A, GRAV lon/lat: 15 48 249.7
   0 20 0 0 0 0 0 0 0 0 0
   720 90 720 720 720 720 720 720 720 720 720
 """
+BLQ_TEN = """  Site A
+$$ Site A, GRAV lon/lat: 15 48 250
+  1 2 3 4 5 6 7 8 9 10 0
+  12 34 56 78 91 112 134 156 178 194 720
+"""
 
 
 @pytest.mark.parametrize("body", ["prolet", "pygtide"])
@@ -319,6 +326,7 @@ def test_cli_predicts_blq_gravity_at_each_drop(tmp_path, capsys, reports, body):
     provider, options = project.corrections["c_ocean"]
     assert provider is corrections.ocean_loading
     assert options["earth_orientation"] == ("rapid" if body == "prolet" else "final")
+    assert options["admittance"] == "off"
     assert rows.index[0] == datetime(2025, 1, 1, 10, 30)
     np.testing.assert_array_equal(rows.height, 250)
 
@@ -348,6 +356,51 @@ def test_cli_predicts_blq_gravity_at_each_drop(tmp_path, capsys, reports, body):
         assert project.corrections["c_tide"][0] is corrections.solid_earth_tide
 
 
+@pytest.mark.parametrize(("mode", "count"), [("short", 265), ("full", 342)])
+def test_cli_expands_blq_once_per_drop(tmp_path, capsys, reports, mode, count):
+    data = tmp_path / "data"
+    write_series(data)
+    blq = tmp_path / "station.blq"
+    blq.write_text(BLQ_HEADER + BLQ_TEN)
+    station = read_blq(blq).gravity_harmonics()
+    tide = tmp_path / "tide.dat"
+    tide.write_text("20250101 120000 120 100 20\n20250101 121500 120 100 20\n")
+
+    gabl.main(
+        [
+            str(data),
+            "--tide",
+            str(tide),
+            "--ocean-blq",
+            str(blq),
+            "--ocean-admittance",
+            mode,
+            "--ocean-iers",
+            "rapid",
+            "--polar-model",
+            "iers",
+            "--ellipsoidal-height",
+            "280",
+        ]
+    )
+
+    (project,) = reports
+    expected = ocean_loading(project.time, station, admittance=mode)
+    rows = project.data
+    np.testing.assert_allclose(rows.c_ocean, expected.value, atol=1e-12, rtol=0)
+    total = rows.g + rows.c_polar + rows.c_vac + rows.c_atm + rows.c_dop
+    np.testing.assert_array_equal(rows.g_result, total + rows.c_tide + rows.c_ocean)
+    assert project.corrections["c_ocean"][1]["earth_orientation"] == "rapid"
+    assert project.quantity("c_ocean").info.meta["line_count"] == count
+
+    output = capsys.readouterr().err
+    assert f"Ocean admittance {mode}, {count} lines, HW1995" in output
+    assert ("Ssa inferred" in output) == (mode == "full")
+
+    project.refresh_corrections("c_ocean")
+    np.testing.assert_allclose(project.data.c_ocean, expected.value, atol=1e-12, rtol=0)
+
+
 @pytest.mark.parametrize(
     ("site", "options", "message"),
     [
@@ -357,6 +410,12 @@ def test_cli_predicts_blq_gravity_at_each_drop(tmp_path, capsys, reports, body):
         (BLQ_SITE, ["--ocean-height", "250"], "conflicts"),
         (BLQ_SITE, [], "Recorded elevation differs"),
         (BLQ_SITE.replace("15 48", "15 49"), [], "coordinates differ"),
+        (BLQ_SITE, ["--ocean-admittance", "short"], "Missing waves"),
+        (
+            BLQ_TEN.replace("9 10 0", "0 0 0").replace("178 194 720", "720 720 720"),
+            ["--ocean-admittance", "full"],
+            "MM, MF or SSA",
+        ),
     ],
 )
 def test_cli_blq_errors_leave_reports_untouched(
