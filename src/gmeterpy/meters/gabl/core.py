@@ -21,7 +21,7 @@ from gmeterpy.models.polar_motion import polar_motion_correction
 _formatters = {
     "doy": "{:.0f}".format,
     "year": "{:.0f}".format,
-    "time": "{:%H:%M:%S}".format,
+    "time": lambda t: "-" if pd.isna(t) else f"{t:%H:%M:%S}",
     "temp": "{:.1f}".format,
     "h_eff": "{:.3f}".format,
     "v0": "{:.3f}".format,
@@ -32,7 +32,7 @@ _formatters = {
     "set": "{:.0f}".format,
     "accepted": "{:.0f}".format,
     "rejected": "{:.0f}".format,
-    "date": "{:%d.%m.%Y}".format,
+    "date": lambda t: "-" if pd.isna(t) else f"{t:%d.%m.%Y}",
 }
 
 _units = {
@@ -77,6 +77,15 @@ _corrections = {
 t_statistics = processing.t_statistics
 mean_time = processing.mean_time
 group_wmean = processing.group_wmean
+
+
+def _screen_gravity(values, sigma):
+    """Exclude nonfinite drops before estimating limits from finite gravity."""
+    gravity = values.to_numpy(dtype=float, na_value=np.nan)
+    keep = np.isfinite(gravity)
+    if keep.any():
+        keep[keep] = sigma_clip_mask(gravity[keep], sigma=sigma)
+    return keep
 
 
 def _check_station(data):
@@ -223,14 +232,16 @@ class GABLProject(Readings):
         -------
         GABLProject
             Unfitted drops in UTC order. Call `proc_drops` before selecting
-            corrections. A directory without sessions gives an empty project.
+            corrections. A directory without drops gives an empty project.
 
         Raises
         ------
         OSError
             If an observation file cannot be read.
         ValueError
-            If a session parameter or drop number is invalid.
+            If a drop lacks a session, a session has no unique cardinal
+            azimuth, the session or drop identifier is duplicated, or a
+            binary record has an invalid sample count.
         """
         drops = load_from_path(path, **kwargs)
         offset = float(kwargs.get("timezone", 0))
@@ -271,8 +282,9 @@ class GABLProject(Readings):
         ------
         ValueError
             If the drops disagree on station name, identifier, latitude,
-            longitude or recorded elevation, or a coordinate is missing
-            or nonfinite. This check uses the values after any overrides
+            longitude or recorded elevation, a coordinate is missing or
+            nonfinite, or a session, azimuth or series is invalid.
+            This check uses the values after any overrides
             passed to `load` and runs before truncating any trajectory.
 
         Notes
@@ -283,9 +295,22 @@ class GABLProject(Readings):
         """
         headers = pd.DataFrame.from_records(
             [drop._meta for drop in self._drops],
-            columns=["station", "sid", "lat", "lon", "height"],
-        )
+            columns=[
+                "station",
+                "sid",
+                "lat",
+                "lon",
+                "height",
+                "azimuth",
+                "seance",
+                "series",
+                "nn",
+                "time",
+                "accepted",
+            ],
+        ).set_index("time")
         _check_station(headers)
+        processing._reviewed_drops(headers, ["azimuth", "seance", "series"])
 
         data = []
         for nn, drop in tqdm(enumerate(self._drops), total=len(self._drops)):
@@ -512,6 +537,56 @@ class GABLProject(Readings):
             self._needs_filter = True
             self._sync_acceptance()
 
+    def _check_drop_indices(self):
+        """Require one reviewed row per fit, even when epochs repeat."""
+        if not self._drops:
+            return
+
+        indices = self._data.get("_drop_index")
+        expected = pd.RangeIndex(len(self._drops))
+        if (
+            indices is None
+            or not pd.api.types.is_integer_dtype(indices)
+            or not expected.equals(pd.Index(indices).sort_values())
+        ):
+            raise ValueError(
+                "Expected one GABL row per fitted drop. Mark exclusions with accepted=False."
+            )
+
+    def split(self, *args, **kwargs):
+        """Split a reviewed GABL project into independently reducible groups.
+
+        Parameters
+        ----------
+        *args, **kwargs
+            Arguments to pandas.DataFrame.groupby, for example "seance"
+            to review sessions separately. Missing keys are retained as
+            groups by default to keep every drop available for review.
+
+        Returns
+        -------
+        list of GABLProject
+            Each project holds its own rows, matching fits and correction
+            settings. Existing acceptance decisions are retained. Calculate
+            new means for each group before reporting it.
+
+        Raises
+        ------
+        ValueError
+            If fitted drops cannot be matched one-to-one with table rows.
+        """
+        self._check_drop_indices()
+        kwargs.setdefault("dropna", False)
+        projects = super().split(*args, **kwargs)
+        for project in projects:
+            project._set = None
+            if project._drops:
+                indices = project.data["_drop_index"]
+                project._drops = [project._drops[i] for i in indices]
+                project._data = project.data.assign(_drop_index=np.arange(len(indices)))
+
+        return projects
+
     def _sync_acceptance(self):
         if self._drops:
             for index, accepted in zip(
@@ -529,7 +604,8 @@ class GABLProject(Readings):
             within its azimuth and session.
         sigma : float, optional
             Symmetric clipping limit in population standard deviations.
-            The default is 3.0. Values on the limits are retained.
+            Must be positive and finite. The default is 3.0. Values on
+            the limits are retained.
 
         Returns
         -------
@@ -537,20 +613,29 @@ class GABLProject(Readings):
             This project, with acceptance flags updated in the table and
             fitted drops. Rows are sorted by time. Previous means expire.
 
+        Raises
+        ------
+        ValueError
+            If the limit, session identity, grouping keys, timestamps or
+            acceptance flags are invalid.
+
         Notes
         -----
-        Previously excluded drops contribute to the limits and remain
-        excluded. Changing corrected gravity clears only exclusions made
+        Nonfinite corrected gravity is rejected before clipping. Previously
+        excluded finite drops contribute to the limits and remain excluded.
+        Changing corrected gravity clears only exclusions made
         by this filter. Repeat the screening with the desired grouping and
         limit before calculating new means.
         """
         if by is None:
             by = ["azimuth", "seance", "series"]
+        if not np.isfinite(sigma) or sigma <= 0:
+            raise ValueError("GABL sigma must be finite and positive")
 
-        data = self._data.copy()
-        data["time"] = data.index
-        groups = data.groupby(by, dropna=False)
-        within_limits = groups.g_result.transform(sigma_clip_mask, sigma=sigma)
+        self._check_drop_indices()
+        data = processing._reviewed_drops(self._data, by)
+        groups = data.groupby(by, observed=True)
+        within_limits = groups.g_result.transform(_screen_gravity, sigma=sigma)
         newly_rejected = data.accepted & ~within_limits
         data["_sigma_rejected"] = data.get("_sigma_rejected", False) | newly_rejected
         data["accepted"] = data.accepted & within_limits
@@ -564,6 +649,7 @@ class GABLProject(Readings):
     def _reporting_data(self):
         """Express the active pole coordinates in the report's arcseconds."""
         # A reviewed drop table can also be supplied without a trajectory fit.
+        self._check_drop_indices()
         _check_station(self.data)
         _check_tide_sources(self.corrections, self.index, complete=True)
         data = self._data.copy(deep=False)
@@ -571,6 +657,19 @@ class GABLProject(Readings):
             if self.units.get(key, u.arcsec) != u.arcsec:
                 data[key] = self.quantity(key).to_value(u.arcsec)
         return data
+
+    def _drop_decisions(self):
+        """Retain drop identity as well as counts so swaps cannot go unnoticed."""
+        keys = [
+            "_drop_index",
+            "seance",
+            "azimuth",
+            "series",
+            "nn",
+            "g_result",
+            "accepted",
+        ]
+        return self._data[[key for key in keys if key in self._data]]
 
     def mean(self, by=None, corrections=True):
         """Summarise accepted drops using their current corrected gravity.
@@ -588,6 +687,9 @@ class GABLProject(Readings):
         -------
         GABLProject
             This project with a new set of means and standard errors in µGal.
+            Fully rejected groups retain their counts and have no estimate.
+            A singleton has no sample error and cannot enter an occupation
+            estimate. Check the rejection flags or select a coarser grouping.
 
         Raises
         ------
@@ -595,7 +697,8 @@ class GABLProject(Readings):
             If corrections changed the gravity used for the last screening.
             Call `filter` again before computing means.
         ValueError
-            If the station fields in the drop table are inconsistent,
+            If a fitted drop is missing, a group identifier is invalid,
+            accepted gravity is nonfinite, station fields are inconsistent,
             a supplied station coordinate is nonfinite, PROLET samples
             do not cover the drops or a replay lacks the matching Ocean column.
         """
@@ -606,6 +709,7 @@ class GABLProject(Readings):
         self._set = GABLSet(
             processing.aggregate_drops(self._reporting_data(), by, corrs)
         )
+        self._set._decisions = self._drop_decisions().copy()
         return self
 
     def get_residuals(self, by=None):
@@ -621,12 +725,30 @@ class GABLProject(Readings):
         return out
 
     def plot_residuals(self, by=None):
+        """Plot the mean trajectory residuals of accepted drops in each group.
+
+        Parameters
+        ----------
+        by : list of str, optional
+            Group on azimuth, optionally followed by seance and series.
+            The default uses all three columns.
+
+        Returns
+        -------
+        list of tuple
+            Group names and Matplotlib figures, in group order. Each curve
+            shows the mean residual at each sample index. Fully rejected
+            groups have no mean trajectory and produce no figure.
+        """
         from gmeterpy.plotting.absolute import plot_residuals
 
         if by is None:
             by = ["azimuth", "seance", "series"]
         plots = []
         for name, residuals in self.get_residuals(by=by):
+            if not residuals:
+                continue
+
             resid_mean = np.mean(np.array(residuals).T, axis=1) * 10e9
             fig = plot_residuals(resid_mean).figure
             fig_name = "_".join(str(x) for x in name)
@@ -665,7 +787,8 @@ class GABLProject(Readings):
             If the current drop table has no processed occupation. Compute
             means and process the set again after editing corrections.
         ValueError
-            If the station fields in the drop table are inconsistent,
+            If reviewed drop decisions or counts no longer match the
+            occupation, station fields in the drop table are inconsistent,
             a supplied station coordinate is nonfinite, PROLET samples
             do not cover the drops or a replay lacks the matching Ocean column.
         OSError
@@ -680,12 +803,24 @@ class GABLProject(Readings):
         values are marked supplied. An omitted ``c_ocean`` means there was
         no separate ocean correction. Loading can still be embedded in
         ``body_tide``. The report reads the active sources without evaluating
-        the models again.
+        the models again. Incomplete pairs and directions without accepted
+        drops are identified in the azimuth report.
         """
         if self._set is None or self._set._final is None:
             raise RuntimeError("Calculate means and process the occupation first.")
 
-        data = self._reporting_data().reset_index(drop=True)
+        data = processing._reviewed_drops(
+            self._reporting_data(), self._set._data.index.names
+        )
+        if not self._drop_decisions().equals(self._set._decisions):
+            raise ValueError(
+                "GABL drop decisions changed. Recalculate the occupation before reporting."
+            )
+
+        counts = (data.accepted.sum(), (~data.accepted).sum())
+        processing._check_counts(self._set._data, *counts)
+        processing._check_counts(self._set._final, *counts)
+        data = data.reset_index(drop=True)
         corrs = sorted(self.corrections.keys())
 
         cols = [
@@ -780,16 +915,19 @@ class GABLProject(Readings):
                 .to_string(formatters=_formatters)
             )
             f.write("\n\n")
-            if len(self._set._directions) > 1:
+            for note in self._set._direction_notes():
+                f.write(f"{note}\n\n")
+            if self._set._t_test is not None:
                 t_exp, pval, t_crit, _dof, passed = self._set._t_test
                 f.write("Welch's t-test\n")
                 f.write(f"t = {t_exp:.3f}, p-value = {pval:.3f}\n")
-                f.write(f"t_critical = {t_crit:.3f}, alpha = {0.05}\n")
-                if not passed:
-                    f.write("NOT Passed! (p-value < alpha and |t| > t_critical)\n")
-                    f.write("The mean values are significantly different!")
+                if t_crit is None:
+                    f.write("Legacy critical value undefined for two accepted drops.\n")
                 else:
-                    f.write("Passed! (p-value > alpha and |t| < t_critical)")
+                    f.write(f"t_critical = {t_crit:.3f}\n")
+                f.write(
+                    "Passed (p-value > 0.05)" if passed else "Failed (p-value <= 0.05)"
+                )
                 f.write("\n\n")
             f.write(self._set._final[cols[1:]].to_string(formatters=_formatters))
 
@@ -801,7 +939,7 @@ class GABLProject(Readings):
 
 class GABLSet:
     def __init__(self, data):
-        # self._date = datetime.datetime.utcnow()
+        self._decisions = None
         self._data = data
         self._seances = None
         self._azimuths = None
@@ -809,7 +947,33 @@ class GABLSet:
         self._t_test = None
         self._final = None
 
+    def _direction_notes(self):
+        """Describe partial or fully rejected pairs in the CLI and text report."""
+        contributing = set(self._azimuths.loc[self._azimuths.accepted > 0, "azimuth"])
+        for pair in self._directions.azimuth:
+            label = "-".join(pair.upper())
+            present = contributing.intersection(pair)
+            if not present:
+                yield f"{label} pair has no accepted drops."
+            elif len(present) == 1:
+                yield f"Incomplete {label} pair. Only {present.pop().upper()} contributes."
+
     def proc(self):
+        """Combine the group means and retain all GABL occupation tables.
+
+        Returns
+        -------
+        None
+            Stores session, azimuth, direction and final gravity estimates
+            in µGal, with accepted and rejected counts. A comparison is
+            available only when both directions contribute.
+
+        Raises
+        ------
+        ValueError
+            If no group contributes or a contributing group has fewer
+            than two accepted drops or an invalid gravity or standard error.
+        """
         result = processing.process_occupation(self._data)
         self._seances = result.seances
         self._azimuths = result.azimuths

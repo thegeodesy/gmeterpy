@@ -118,6 +118,8 @@ def test_unknown_ini_model_is_not_a_fallback(tmp_path, capsys, key):
     ("options", "message"),
     [
         ([], "--tide FILE"),
+        (["--tide", "tide.dat", "--sigma", "nan"], "--sigma"),
+        (["--tide", "tide.dat", "--sigma", "0"], "--sigma"),
         (["--tide-model", "pygtide", "--elev", "230"], "--ellipsoidal-height"),
         (["--tide", "tide.dat", "--polar-model", "iers"], "--ellipsoidal-height"),
         (["--tide-model", "pygtide", "--ellipsoidal-height", "nan"], "finite"),
