@@ -62,7 +62,7 @@ omit the ``gmeterpy.`` prefix. Command names and options are unchanged.
 
    * - Previous import
      - Current import
-   * - ``stats`` functions
+   * - ``stats.rms``, ``stats.interpolate`` and ``stats.tau_outlier_test``
      - ``analysis`` (same names)
    * - ``core.adjustment`` and ``core.dmatrices``
      - ``analysis.adjustment`` and ``analysis.dmatrices``
@@ -80,12 +80,15 @@ omit the ``gmeterpy.`` prefix. Command names and options are unchanged.
      - ``io.read_prolet``
    * - ``meters.tsoft.read_tsf``
      - ``io.read_tsf``
-   * - ``corrections.vgrad`` fitting functions
-     - ``analysis.vgrad``
+   * - ``corrections.fit_gravity`` and ``corrections.fit_floating_gravity``
+     - ``analysis`` (same names)
    * - ``corrections.vgrad`` polynomial corrections
      - ``models.vgrad``
    * - ``corrections.generate_report``
      - ``cli.vgfit.generate_report``
+
+The functions ``grubbs_outlier_test``, ``lstsqadj``, ``lstsqadj_free_datum``
+and ``fit_gravity_differences`` have been removed without replacement.
 
 Use ``gm.models.get_polar_motion_auto`` to retain Astropy's automatic
 table selection. The separate ``gm.models.get_polar_motion`` lookup uses

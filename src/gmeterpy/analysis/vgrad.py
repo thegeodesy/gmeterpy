@@ -68,47 +68,6 @@ def fit_floating_gravity(data, deg=2, **kwargs):
     return df, results
 
 
-def fit_gravity_differences(data, deg=2, **kwargs):
-    """Estimate a vertical profile from directed gravity differences.
-
-    Parameters
-    ----------
-    data : pandas.DataFrame
-        One row per tie with ``level_1``, ``level_2`` and ``delta_g`` equal
-        to gravity at the second level minus gravity at the first. Use a
-        common height reference and consistent units throughout.
-    deg : int, optional
-        Highest power of height to fit, from 1 to 26. Default is 2.
-    **kwargs
-        Passed to statsmodels WLS, including optional weights per tie.
-
-    Returns
-    -------
-    statsmodels.regression.linear_model.RegressionResultsWrapper
-        Coefficients in increasing order, starting with the linear term.
-        The constant cancels in the difference. Heights retain their input
-        units, so heights in metres and differences in µGal give a linear
-        coefficient in µGal/m.
-    """
-
-    # endog
-    endog = np.asarray(data.delta_g)
-
-    # design_matrix
-    exog_1 = np.vander(data.level_1.values, N=deg + 1, increasing=True)[:, 1:]
-    exog_2 = np.vander(data.level_2.values, N=deg + 1, increasing=True)[:, 1:]
-    exog = exog_2 - exog_1
-
-    # rename unknowns
-    poly_cnames = [x for x in ascii_lowercase[:deg]]
-    exog = pd.DataFrame(exog, columns=poly_cnames)
-
-    # fit
-    results = WLS(endog, exog, **kwargs).fit()
-
-    return results
-
-
 def fit_gravity(data, deg=2, **kwargs):
     """Fit relative gravity as a polynomial constrained to zero at height zero.
 

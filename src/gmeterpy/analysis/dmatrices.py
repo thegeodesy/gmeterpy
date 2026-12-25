@@ -18,9 +18,8 @@ def dmatrix_dummy(data, return_type="dataframe"):
     if len(data) == 1:
         dm, names = [1], {0: data[0]}
     else:
-        # dm, names = get_dummies(data, drop=True, dictnames=True)
-        dm = get_dummies(data)
-        # names = {c: i for i, c in enumerate(dm.columns)}
+        # Tie equations subtract the indicator for the starting station.
+        dm = get_dummies(data, dtype=float)
         names = {key: value for key, value in enumerate(dm.columns)}
 
     return _common_output(dm, names, return_type=return_type)
@@ -235,7 +234,31 @@ def dmatrix_gravity_values(data, ag_shift=False, fix_meters="all", **kwargs):
 
 
 def dmvstack(dm1, wm1, l1, dm2, wm2, l2):
-    dm = dm1.append(dm2, sort=True).fillna(0)
+    """Stack two independent observation groups for a joint adjustment.
+
+    Parameters
+    ----------
+    dm1, dm2 : pandas.DataFrame
+        Design matrices with one row per observation. Columns with the
+        same label must describe the same unknown in the same units.
+    wm1, wm2 : array_like
+        Square weight matrices in the respective design row orders.
+    l1, l2 : array_like
+        Observation columns of shape ``(n1, 1)`` and ``(n2, 1)``.
+
+    Returns
+    -------
+    dm : pandas.DataFrame
+        The first group followed by the second, retaining their row
+        labels. Columns are the sorted union of the unknowns. Missing
+        coefficients are zero.
+    wm : numpy.ndarray
+        Block diagonal weight matrix of shape ``(n1 + n2, n1 + n2)``.
+        This combination assumes no correlation between the groups.
+    l : numpy.ndarray
+        Stacked observations with shape ``(n1 + n2, 1)`` in design row order.
+    """
+    dm = concat([dm1, dm2], sort=True).fillna(0)
     wm = block_diag(wm1, wm2)
     l = np.vstack((l1, l2))
 
