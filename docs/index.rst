@@ -363,9 +363,9 @@ data used final values throughout.
 
 A ``prolet`` source identifies the file digest and component. Check
 ``body_tide`` separately. When combining PROLET BODY with BLQ gravity,
-confirm that BODY excludes ocean loading. Other corrections supplied
-directly are labelled ``supplied``. An ``omitted`` source means that no
-separate ``c_ocean`` term entered the reduction.
+confirm that BODY excludes ocean loading. GABL labels edited PROLET
+samples and other manually supplied values as ``supplied``. An ``omitted``
+source means that no separate ``c_ocean`` term entered the reduction.
 
 Examples and support
 --------------------

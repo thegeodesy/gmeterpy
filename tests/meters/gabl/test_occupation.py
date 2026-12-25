@@ -2,12 +2,14 @@
 
 import json
 from datetime import datetime, timedelta
+from hashlib import sha256
 
 import numpy as np
 import pandas as pd
 import pytest
 from astropy import units as u
 
+from gmeterpy.corrections.tides.prolet import prolet
 from gmeterpy.meters.freefall.drop import FreeFallDrop
 from gmeterpy.meters.gabl import corrections
 from gmeterpy.meters.gabl.core import GABLProject
@@ -161,6 +163,7 @@ def test_ocean_report_follows_replacement_and_removal(tmp_path, monkeypatch):
         mass_policy="native",
         constituents=("M2",),
         coefficients_uGal=(1 - 2j,),
+        source_sha256=(("/local/a/m2.nc", "a" * 64), (r"C:\local\b\m2.nc", "b" * 64)),
         attribution=("Example source",),
     )
     project.set_correction(
@@ -183,6 +186,11 @@ def test_ocean_report_follows_replacement_and_removal(tmp_path, monkeypatch):
 
     first = report()
     assert first["source"] == "harmonics"
+    assert first["source_sha256"] == {"m2.nc": "a" * 64, "m2.nc (2)": "b" * 64}
+    assert (
+        dict(site.source_sha256)
+        == project.quantity("c_ocean").info.meta["source_sha256"]
+    )
     assert first["coefficients_uGal"] == [[1, -2]]
     assert first["attribution"] == ["Example source"]
     assert first["instrument_minus_utc_hours"] is None
@@ -197,6 +205,35 @@ def test_ocean_report_follows_replacement_and_removal(tmp_path, monkeypatch):
     supplied = report()
     assert supplied["source"] == "supplied"
     assert "coefficients_uGal" not in supplied
+
+
+def test_prolet_report_identifies_original_samples_only(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    project, _, _ = make_occupation(we_shift=0)
+    raw = b"20250101 120000 120 100 20\r\n20250101 200000 120 100 20\r\n"
+    path = tmp_path / "tide.dat"
+    path.write_bytes(raw)
+    samples = prolet(path, "ocean")
+    path.unlink()
+
+    for edited in (False, True):
+        if edited:
+            samples.iloc[0] += 1
+        project.set_correction("c_ocean", samples)
+        project.filter().mean()
+        project._set.proc()
+        with pd.option_context("display.float_format", None):
+            project.report()
+
+        result = json.loads(
+            (tmp_path / "ocean_loading.json").read_text(encoding="utf-8")
+        )
+        if edited:
+            assert result["source"] == "supplied"
+            assert "source_sha256" not in result
+        else:
+            assert result["source"] == "prolet"
+            assert result["source_sha256"] == {"prolet": sha256(raw).hexdigest()}
 
 
 def test_modelled_occupation_and_report(tmp_path, monkeypatch):

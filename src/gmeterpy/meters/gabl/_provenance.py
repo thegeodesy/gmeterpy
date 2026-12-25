@@ -2,14 +2,32 @@
 
 import json
 from hashlib import file_digest
+from ntpath import basename
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 
 import pandas as pd
 
 from gmeterpy import __version__
+from gmeterpy.corrections.tides.prolet import _prolet_source
 
 from . import corrections
+
+
+def _input_labels(digests):
+    """Keep input names without copying local directories into reports."""
+    labels = {}
+    for key, digest in digests.items():
+        # ntpath also recognises POSIX separators. Two source directories
+        # can contain different inputs under the same filename.
+        name = basename(key) or "input"
+        label = name
+        suffix = 2
+        while label in labels:
+            label = f"{name} ({suffix})"
+            suffix += 1
+        labels[label] = digest
+    return labels
 
 
 def _source(project, name):
@@ -21,6 +39,9 @@ def _source(project, name):
     if provider is corrections.ocean_loading:
         metadata = project.quantity(name).info.meta
         origin = "blq" if "blq" in metadata["source_sha256"] else "harmonics"
+        for key in ("source_sha256", "declared_sha256"):
+            if key in metadata:
+                metadata[key] = _input_labels(metadata[key])
         return {"source": origin, **metadata}
 
     if provider is corrections.solid_earth_tide:
@@ -28,8 +49,8 @@ def _source(project, name):
 
     # Interpolation produces a numeric column. The registered samples
     # retain the component and the digest captured when reading PROLET.
-    record = provider.attrs.get("prolet") if isinstance(provider, pd.Series) else None
-    if isinstance(record, dict) and {"component", "sha256"} <= record.keys():
+    record = _prolet_source(provider) if isinstance(provider, pd.Series) else None
+    if record is not None:
         return {
             "source": "prolet",
             "component": record["component"],
