@@ -335,8 +335,30 @@ GABL rejects a separate ``c_ocean`` with embedded or undeclared BODY
 and with the combined ``prolet("tide.dat")`` series. For replay, register
 ``prolet("tide.dat", "solid", ocean_loading="replay")`` as ``c_tide`` and
 ``prolet("tide.dat", "ocean")`` as ``c_ocean``. Both series must come from
-the same file and remain unedited. For manually supplied numbers, the
-caller must establish which effects are already included.
+the same file and remain unedited. The PROLET samples must cover every
+UTC drop time, including rejected drops. A drop can fall exactly on the
+first or last sample. GABL checks coverage again on refresh.
+
+To compare reductions with and without a term, keep its column and
+reactivate it by name. GABL retains the original samples and BODY
+declaration in memory and checks that the column still matches them.
+
+.. code-block:: python
+
+   project.del_correction("c_tide", drop=False)
+   project.set_correction("c_tide", "c_tide")
+
+If the column has changed, register the original series again. Passing
+the interpolated quantity back to ``set_correction`` cannot recover the
+sample grid. Repeat screening and calculate new means after changing
+the corrections.
+
+Register a precomputed ocean loading quantity only as ``c_ocean``.
+GABL reports it as ``supplied`` because it cannot verify the prediction
+epochs. Register ``gmeterpy.meters.gabl.corrections.ocean_loading``
+directly for automatic station checks, prediction at the current drop
+times and full model provenance. For plain numbers or arrays stripped
+of metadata, the caller must identify which effects are already included.
 
 Each occupation must refer to one station. GABL checks the station
 name, identifier, latitude, longitude and recorded elevation across

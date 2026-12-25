@@ -56,7 +56,8 @@ def prolet(fname, which="both", *, ocean_loading=None):
     pandas.Series
         One signed correction in µGal per sample, indexed by the file's
         timestamps without any clock conversion. For GABL processing the
-        file must use UTC. Add these values once to observed gravity.
+        file must use UTC and span every drop, including rejected drops.
+        Both endpoints are valid. Add these values once to observed gravity.
         The ``prolet`` entry in ``Series.attrs`` identifies the selected
         component, any BODY declaration and the SHA-256 digest of the
         original file bytes.
@@ -79,6 +80,11 @@ def prolet(fname, which="both", *, ocean_loading=None):
     The declaration never changes the samples. Confirm the prediction
     settings with the producer. Subtracting Ocean from BODY cannot in
     general undo loading included through group factors.
+
+    Register the series directly with `GABLProject.set_correction` as
+    ``c_tide`` for BODY or the combined column and ``c_ocean`` for Ocean.
+    After ``del_correction(..., drop=False)``, reactivate the unchanged
+    column by name to reuse the samples and their original declaration.
 
     Examples
     --------

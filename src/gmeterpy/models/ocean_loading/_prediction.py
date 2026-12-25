@@ -86,7 +86,8 @@ def ocean_loading(time, harmonics, *, earth_orientation="final", admittance="off
     -------
     astropy.units.Quantity
         Signed correction in µGal in the shape and order of `time`.
-        Its ``info.meta`` records station geometry, loading conventions,
+        Its ``info.meta`` identifies the effect as ``ocean_tide_loading``
+        and records station geometry, loading conventions,
         supplied coefficients, the requested mode (``requested_admittance``),
         the mode used (``admittance``), total line count, Earth
         orientation policy, the IERS data actually used and source
@@ -222,6 +223,7 @@ def ocean_loading(time, harmonics, *, earth_orientation="final", admittance="off
 
     correction = values.reshape(time.shape) * u.uGal
     correction.info.meta = {
+        "effect": "ocean_tide_loading",
         "point": harmonics.point,
         "latitude_deg": float(harmonics.latitude_deg),
         "longitude_deg": float(harmonics.longitude_deg),

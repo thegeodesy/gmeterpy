@@ -226,6 +226,20 @@ def reports(monkeypatch):
         yield projects
 
 
+@pytest.mark.parametrize(("start", "end"), [("120001", "121310"), ("120000", "121309")])
+def test_cli_prolet_must_bracket_every_drop(tmp_path, capsys, start, end):
+    write_series(tmp_path)
+    path = tmp_path / "tide.dat"
+    path.write_text(f"20250101 {start} 110 100 10\n20250101 {end} 120 100 20\n")
+
+    with pytest.raises(SystemExit) as error:
+        gabl.main([str(tmp_path), "--tide", str(path), "--prolet-ocean", "embedded"])
+
+    assert error.value.code == 2
+    assert "cover all UTC drop times" in capsys.readouterr().err
+    assert not (tmp_path / "drops.txt").exists()
+
+
 @pytest.mark.parametrize(
     ("tide", "pole", "use_file", "prolet_ocean"),
     [

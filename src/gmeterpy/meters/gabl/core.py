@@ -106,25 +106,48 @@ def _check_station(data):
             raise ValueError(f"Expected one finite GABL station {label} for all drops")
 
 
-def _check_tide_sources(terms, *, complete=False):
+def _is_prolet(source):
+    return isinstance(source, pd.Series) and "prolet" in source.attrs
+
+
+def _check_prolet_coverage(samples, epochs):
+    """Require every drop to fall inside the sample interval, including its ends."""
+    grid = samples.index
+    if (
+        not isinstance(grid, pd.DatetimeIndex)
+        or not isinstance(epochs, pd.DatetimeIndex)
+        or grid.empty
+        or grid.hasnans
+        or epochs.hasnans
+        or not grid.is_unique
+        or samples.hasnans
+        or not np.isfinite(samples).all()
+    ):
+        raise ValueError("Expected finite PROLET samples and valid UTC drop times")
+
+    if grid.tz is not None:
+        grid = grid.tz_convert(None)
+    if epochs.tz is not None:
+        epochs = epochs.tz_convert(None)
+    if grid.min() > epochs.min() or grid.max() < epochs.max():
+        raise ValueError(f"PROLET {samples.name} samples must cover all UTC drop times")
+
+
+def _check_tide_sources(terms, epochs, *, complete=False):
     """Allow sequential registration but require a complete replay for reduction."""
     body = ocean = None
     for name, term in terms.items():
         if term is None:
             continue
         source, _ = term
-        if (
-            isinstance(source, str)
-            and source in ("c_tide", "c_ocean")
-            and source != name
-        ):
-            raise ValueError(f"Register the {source} column only as {source}")
-
-        if not isinstance(source, pd.Series) or "prolet" not in source.attrs:
+        if not _is_prolet(source):
             continue
 
+        _check_prolet_coverage(source, epochs)
         record = _prolet_source(source)
         if record is None:
+            if name not in ("c_tide", "c_ocean"):
+                raise ValueError("Cannot register edited PROLET samples under an alias")
             if name == "c_tide" and "c_ocean" in terms:
                 raise ValueError("Cannot verify ocean loading in edited PROLET samples")
             continue
@@ -178,6 +201,7 @@ class GABLProject(Readings):
         self._set = None
         self._needs_filter = False
         self._path = None
+        self._prolet_samples = {}
 
         super().__init__(*args, **kwargs)
 
@@ -290,8 +314,35 @@ class GABLProject(Readings):
         source, _ = self._corrections.get("c_polar", (None, {}))
         return source is corrections.polar_motion
 
+    def _bind_tide_columns(self, changed):
+        """Restore the original grid when reactivating an interpolated column."""
+        rebound = {}
+        for name in changed & self.corrections.keys():
+            source, _ = self.corrections[name]
+            # Selecting a DataFrame column loses the original Series.attrs.
+            # Match the named column, its epochs and its values together.
+            if (
+                isinstance(source, pd.Series)
+                and source.name in ("c_tide", "c_ocean")
+                and source.name in self.data
+                and source.equals(self.data[source.name])
+                and not _is_prolet(source)
+            ):
+                source = source.name
+
+            if not isinstance(source, str) or source not in ("c_tide", "c_ocean"):
+                continue
+            if source != name:
+                raise ValueError(f"Register the {source} column only as {source}")
+            if name in self._prolet_samples:
+                rebound[name] = self.data[name]
+                self._corrections[name] = (self._prolet_samples[name], {})
+
+        return rebound
+
     def _recalculate(self, changed):
-        _check_tide_sources(self.corrections)
+        rebound = self._bind_tide_columns(changed)
+        _check_tide_sources(self.corrections, self.index)
 
         poles = {"xp", "yp"}
         if self._uses_iers_poles():
@@ -316,7 +367,69 @@ class GABLProject(Readings):
             changed.update(poles)
 
         super()._recalculate(changed)
+        for name, previous in rebound.items():
+            if not self.data[name].equals(previous):
+                raise ValueError(f"Cannot reactivate edited PROLET column {name}")
         _check_station(self.data)
+
+    def _update_correction(self, name):
+        super()._update_correction(name)
+
+        source, _ = self.corrections[name]
+        if _is_prolet(source):
+            # Retain the sample grid privately. A quantity copied out of
+            # the table has only the interpolated values at drop times.
+            self._prolet_samples[name] = source
+            self._column_meta[name] = {"prolet": _prolet_source(source)}
+            return
+
+        # This also sees model results passed by value, through another
+        # column or returned by a user-supplied callable.
+        metadata = self._column_meta.get(name) or {}
+        if "prolet" in metadata:
+            raise ValueError("Register the PROLET series directly with set_correction")
+        if metadata.get("effect") == "ocean_tide_loading" and name != "c_ocean":
+            raise ValueError("Register ocean loading as c_ocean")
+
+    def interpolate_from_ts(self, ts):
+        """Interpolate signed corrections at the current GABL drop epochs.
+
+        Parameters
+        ----------
+        ts : pandas.Series
+            Time-indexed correction samples. PROLET times without a timezone
+            are UTC and their values are in µGal, additive to downward gravity.
+
+        Returns
+        -------
+        pandas.Series
+            Linear interpolation in time, in the original units and drop
+            order. Repeated drop epochs receive the same correction.
+
+        Raises
+        ------
+        ValueError
+            If PROLET samples are missing, repeated, nonfinite or do not
+            bracket all drop times. Both endpoints are valid.
+
+        Examples
+        --------
+        >>> import pandas as pd
+        >>> from gmeterpy.meters.gabl.core import GABLProject
+        >>> times = pd.date_range("2025-01-01", periods=2, freq="min")
+        >>> samples = pd.Series([-2., -4.], index=times)
+        >>> drops = pd.DataFrame({"g": [100.]}, index=[times[0] + pd.Timedelta("15s")])
+        >>> GABLProject(data=drops).interpolate_from_ts(samples).item()
+        -2.5
+        """
+        if _is_prolet(ts):
+            _check_prolet_coverage(ts, self.index)
+            if ts.index.tz != self.index.tz:
+                if ts.index.tz is None:
+                    ts = ts.tz_localize("UTC")
+                ts = ts.tz_convert(self.index.tz)
+
+        return super().interpolate_from_ts(ts)
 
     def _inputs(self, name):
         inputs = super()._inputs(name)
@@ -354,7 +467,7 @@ class GABLProject(Readings):
             raise ValueError("Register polar motion as c_polar")
 
         result = super()._evaluate_model(name, source, kwargs)
-        if isinstance(result, pd.Series) and "prolet" in result.attrs:
+        if _is_prolet(result):
             raise ValueError("Register the PROLET series directly with set_correction")
         if isinstance(result, corrections.PolarMotion):
             if source is not corrections.polar_motion:
@@ -370,6 +483,7 @@ class GABLProject(Readings):
     def _correction_edit(self):
         """Discard derived results only after a successful correction edit."""
         with super()._correction_edit() as edited:
+            edited._prolet_samples = self._prolet_samples.copy()
             edited._had_iers_poles = (
                 self._uses_iers_poles() and "c_polar" in self._column_meta
             )
@@ -388,6 +502,12 @@ class GABLProject(Readings):
                 rejected = edited._data.pop("_sigma_rejected")
                 edited._data["accepted"] = edited._data.accepted | rejected
 
+        # Keep the grid while its column survives, including drop=False.
+        self._prolet_samples = {
+            name: series
+            for name, series in edited._prolet_samples.items()
+            if "prolet" in (self._column_meta.get(name) or {})
+        }
         self._set = None
         if rescreen:
             self._needs_filter = True
@@ -446,7 +566,7 @@ class GABLProject(Readings):
         """Express the active pole coordinates in the report's arcseconds."""
         # A reviewed drop table can also be supplied without a trajectory fit.
         _check_station(self.data)
-        _check_tide_sources(self.corrections, complete=True)
+        _check_tide_sources(self.corrections, self.index, complete=True)
         data = self._data.copy(deep=False)
         for key in ("xp", "yp"):
             if self.units.get(key, u.arcsec) != u.arcsec:
@@ -477,8 +597,8 @@ class GABLProject(Readings):
             Call `filter` again before computing means.
         ValueError
             If the station fields in the drop table are inconsistent,
-            a supplied station coordinate is nonfinite or a PROLET
-            replay lacks the matching Ocean column.
+            a supplied station coordinate is nonfinite, PROLET samples
+            do not cover the drops or a replay lacks the matching Ocean column.
         """
         if self._needs_filter:
             raise RuntimeError("Corrected gravity changed. Run filter() again first.")
@@ -545,8 +665,8 @@ class GABLProject(Readings):
             means and process the set again after editing corrections.
         ValueError
             If the station fields in the drop table are inconsistent,
-            a supplied station coordinate is nonfinite or a PROLET
-            replay lacks the matching Ocean column.
+            a supplied station coordinate is nonfinite, PROLET samples
+            do not cover the drops or a replay lacks the matching Ocean column.
         OSError
             If the output files cannot be written or read for hashing.
 

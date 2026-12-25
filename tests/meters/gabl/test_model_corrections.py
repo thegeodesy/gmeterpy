@@ -208,6 +208,35 @@ def test_loading_registration_cannot_bypass_site_checks(project):
     assert project.corrections["c_ocean"] == ("c_ocean", {})
 
 
+def test_precomputed_loading_cannot_be_added_twice(project):
+    prediction = ocean_loading(project.time, OCEAN["harmonics"])
+    scalar = ocean_loading(project.time[0], OCEAN["harmonics"])
+    project.set_correction("c_ocean", corrections.ocean_loading, **OCEAN)
+    project.add_quantity_column("preview", prediction)
+    before = project.data.copy()
+
+    for source in (prediction, scalar, "preview", lambda: prediction):
+        with pytest.raises(ValueError, match="c_ocean"):
+            project.set_correction("c_extra", source)
+
+    with pytest.raises(ValueError, match="c_ocean"):
+        GABLProject(data=before, corrections={"c_extra": (scalar, {})})
+
+    pd.testing.assert_frame_equal(project.data, before)
+    assert "c_extra" not in project.corrections
+
+    project.set_correction("c_ocean", prediction)
+    project.refresh_corrections()
+    np.testing.assert_array_equal(project.data.c_ocean, prediction.value)
+    np.testing.assert_array_equal(project.data.g_result, before.g_result)
+
+    # Unrelated corrections can carry model and station metadata too.
+    bias = 1 * u.uGal
+    bias.info.meta = {"point": "A", "model": "Synthetic"}
+    project.set_correction("c_bias", bias)
+    np.testing.assert_array_equal(project.data.g_result, before.g_result + 1)
+
+
 def test_loading_at_a_station_without_separate_header_elevation(project):
     station = OceanLoadingHarmonics(
         point="B",
