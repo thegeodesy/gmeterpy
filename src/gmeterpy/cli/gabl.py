@@ -304,16 +304,6 @@ def _validate_args(parser, args):
         )
 
 
-def _file_term(project, path, component, *, ocean_loading=None):
-    samples = prolet(path, which=component, ocean_loading=ocean_loading)
-    if (
-        samples.index.min() > project.index.min()
-        or samples.index.max() < project.index.max()
-    ):
-        raise ValueError(f"PROLET {component} samples must cover all UTC drop times")
-    return samples
-
-
 def _blq_harmonics(args):
     """Select and validate one gravity solution before fitting the drops."""
     if args.ocean_blq is None:
@@ -414,7 +404,7 @@ def _process(args):
             earth_orientation=args.tide_iers or "final",
         )
     else:
-        body = _file_term(project, args.tide, "solid", ocean_loading=args.prolet_ocean)
+        body = prolet(args.tide, "solid", ocean_loading=args.prolet_ocean)
         project.set_correction("c_tide", body)
 
         if args.prolet_ocean == "replay":
@@ -441,7 +431,7 @@ def _process(args):
             admittance=args.ocean_admittance,
         )
     elif args.tide is not None:
-        project.set_correction("c_ocean", _file_term(project, args.tide, "ocean"))
+        project.set_correction("c_ocean", prolet(args.tide, "ocean"))
     else:
         print(
             "Ocean loading omitted. Supply --ocean-blq FILE or --tide FILE.",

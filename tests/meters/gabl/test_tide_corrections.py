@@ -22,6 +22,73 @@ def drops():
     return pd.DataFrame({"g": [100.0]}, index=epochs)
 
 
+@pytest.mark.parametrize("seconds", [-31, 31])
+@pytest.mark.parametrize(
+    ("component", "name"),
+    [("solid", "c_tide"), ("both", "c_tide"), ("ocean", "c_ocean")],
+)
+def test_prolet_must_cover_every_drop(tide_file, drops, component, name, seconds):
+    outside = drops.shift(seconds, freq="s")
+    project = GABLProject(data=pd.concat([drops, outside, drops]))
+    project.set_correction(name, 1.0)
+    before = project.data.copy()
+
+    with pytest.raises(ValueError, match="cover all UTC drop times"):
+        project.set_correction(name, prolet(tide_file, component))
+
+    pd.testing.assert_frame_equal(project.data, before)
+    assert project.corrections[name] == (1.0, {})
+
+
+def test_prolet_interpolates_in_utc_and_rechecks_coverage_on_refresh(tide_file):
+    tide_file.write_text("20250101 120000 120 100 20\n20250101 120100 140 100 40\n")
+    start = pd.Timestamp("2025-01-01 12:00", tz="UTC")
+    epochs = start + pd.to_timedelta([60, 0, 15, 15], unit="s")
+    drops = pd.DataFrame({"g": 100.0}, index=epochs.tz_convert("Europe/Vienna"))
+    samples = prolet(tide_file, "ocean")
+
+    project = GABLProject(data=drops, corrections={"c_ocean": (samples, {})})
+
+    np.testing.assert_array_equal(project.data.c_ocean, [-4, -2, -2.5, -2.5])
+    pd.testing.assert_index_equal(project.index, drops.index)
+    assert samples.index.tz is None
+
+    project.data.index += pd.Timedelta(milliseconds=1)
+    before = project.data.copy()
+    with pytest.raises(ValueError, match="cover all UTC drop times"):
+        project.refresh_corrections()
+    pd.testing.assert_frame_equal(project.data, before)
+    with pytest.raises(ValueError, match="cover all UTC drop times"):
+        project.mean()
+
+
+def test_retained_prolet_grid_follows_reordered_drops_and_refresh(tide_file):
+    tide_file.write_text("20250101 120000 120 100 20\n20250101 120100 140 100 40\n")
+    epochs = pd.date_range("2025-01-01 12:00", periods=3, freq="15s")
+    project = GABLProject(data=pd.DataFrame({"g": 100.0}, index=epochs))
+    project.set_correction("c_ocean", prolet(tide_file, "ocean"))
+    project.del_correction("c_ocean", drop=False)
+    tide_file.unlink()
+
+    project.data = project.data.iloc[[2, 0]].copy()
+    project.set_correction("c_ocean", "c_ocean")
+    np.testing.assert_array_equal(project.data.c_ocean, [-3, -2])
+
+    project.data.index += pd.Timedelta(seconds=15)
+    project.refresh_corrections()
+    np.testing.assert_array_equal(project.data.c_ocean, [-3.5, -2.5])
+
+
+def test_prolet_cannot_interpolate_through_missing_samples(tide_file, drops):
+    samples = prolet(tide_file, "ocean").astype("Float64")
+    samples.iloc[0] = pd.NA
+    project = GABLProject(data=drops)
+
+    with pytest.raises(ValueError, match="finite PROLET"):
+        project.set_correction("c_ocean", samples)
+    assert not project.corrections
+
+
 @pytest.mark.parametrize("ocean_first", [False, True])
 @pytest.mark.parametrize(
     ("component", "mode", "message"),
@@ -76,6 +143,24 @@ def test_callable_cannot_hide_a_prolet_source(tide_file, drops):
     assert project.data.g_result.item() == 98
 
 
+def test_copied_prolet_values_cannot_hide_their_source(tide_file, drops):
+    project = GABLProject(data=drops)
+    body = prolet(tide_file, "solid", ocean_loading="embedded")
+    project.set_correction("c_tide", body)
+    copied = project.quantity("c_tide")
+    project.del_correction("c_tide", drop=False)
+    project.set_correction("c_ocean", -2.0)
+
+    for name in ("c_tide", "c_extra"):
+        with pytest.raises(ValueError, match="PROLET series directly"):
+            project.set_correction(name, copied)
+
+    body.iloc[0] += 1
+    with pytest.raises(ValueError, match="edited PROLET"):
+        project.set_correction("c_extra", body)
+    assert project.data.g_result.item() == 98
+
+
 def test_historical_replay_requires_original_ocean_column(tide_file, drops):
     body = prolet(tide_file, "solid", ocean_loading="replay")
     original = prolet(tide_file, "ocean")
@@ -99,6 +184,57 @@ def test_historical_replay_requires_original_ocean_column(tide_file, drops):
     project.del_correction("c_ocean", drop=False)
     with pytest.raises(ValueError, match="same file"):
         project.mean()
+
+    project.set_correction("c_ocean", "c_ocean")
+    assert project.data.g_result.item() == 88
+
+
+@pytest.mark.parametrize("disable", [False, True])
+@pytest.mark.parametrize("by_name", [False, True])
+def test_rebinding_prolet_body_preserves_embedded_loading(
+    tide_file, drops, disable, by_name
+):
+    project = GABLProject(data=drops)
+    body = prolet(tide_file, "solid", ocean_loading="embedded")
+    project.set_correction("c_tide", body)
+    if disable:
+        project.del_correction("c_tide", drop=False)
+
+    source = "c_tide" if by_name else project.data.c_tide
+    with pytest.raises(ValueError, match="only as c_tide"):
+        project.set_correction("c_extra", source)
+
+    project.set_correction("c_tide", source)
+    with pytest.raises(ValueError, match="already includes"):
+        project.set_correction("c_ocean", -2.0)
+
+    assert project.data.g_result.item() == 90
+    assert list(project.corrections) == ["c_tide"]
+
+
+def test_retained_body_cannot_hide_loading_or_reuse_edited_values(tide_file, drops):
+    project = GABLProject(data=drops)
+    project.set_correction("c_tide", prolet(tide_file))
+    project.del_correction("c_tide", drop=False)
+    project.set_correction("c_ocean", -2.0)
+
+    with pytest.raises(ValueError, match=r"Body\+Ocean"):
+        project.set_correction("c_tide", "c_tide")
+    assert project.data.g_result.item() == 98
+
+    project.del_correction("c_ocean")
+    project.data["c_tide"] += 1
+    with pytest.raises(ValueError, match="edited PROLET"):
+        project.set_correction("c_tide", "c_tide")
+    assert project.data.c_tide.item() == -39
+    assert not project.corrections
+
+    # Explicit replacement clears the original loading declaration.
+    project.set_correction("c_tide", 1.0)
+    project.del_correction("c_tide", drop=False)
+    project.set_correction("c_tide", "c_tide")
+    project.set_correction("c_ocean", -2.0)
+    assert project.data.g_result.item() == 99
 
 
 def test_replacing_or_removing_a_prolet_term_rechecks_only_active_sources(

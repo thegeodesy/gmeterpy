@@ -2,12 +2,10 @@
 
 from pathlib import Path
 
-import pandas as pd
 import pytest
 
 from gmeterpy.cli import gabl
 from gmeterpy.io import BLQStation, BLQTable, write_blq
-from gmeterpy.meters.gabl.core import GABLProject
 
 
 def test_project_settings_and_command_line_precedence(tmp_path):
@@ -223,14 +221,3 @@ def test_displacement_blq_is_rejected_before_loading_drops(tmp_path, capsys):
 
     assert error.value.code == 2
     assert "gravity or gravity+tilt" in capsys.readouterr().err
-
-
-@pytest.mark.parametrize("epoch", ["2024-12-31 23:59:59", "2025-01-01 00:01:01"])
-def test_prolet_must_bracket_every_drop(tmp_path, epoch):
-    path = tmp_path / "tide.dat"
-    path.write_text("20250101 000000 110 100 10\n20250101 000100 120 100 20\n")
-    data = pd.DataFrame({"g": [10.0]}, index=pd.to_datetime([epoch]))
-    project = GABLProject(data=data)
-
-    with pytest.raises(ValueError, match="cover all UTC drop times"):
-        gabl._file_term(project, path, "ocean")

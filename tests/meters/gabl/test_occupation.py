@@ -195,11 +195,17 @@ def test_ocean_report_follows_replacement_and_removal(tmp_path, monkeypatch):
     assert first["attribution"] == ["Example source"]
     assert first["instrument_minus_utc_hours"] is None
 
+    prediction = project.quantity("c_ocean")
     project.del_correction("c_ocean", drop=False)
     assert "c_ocean" in project.data
     omitted = report()
     assert omitted["source"] == "omitted"
     assert "point" not in omitted
+
+    project.set_correction("c_ocean", prediction)
+    supplied = report()
+    assert supplied["source"] == "supplied"
+    assert "coefficients_uGal" not in supplied
 
     project.set_correction("c_ocean", pd.Series(0.0, index=project.index, name="ocean"))
     supplied = report()
@@ -214,7 +220,12 @@ def test_prolet_report_identifies_original_samples_only(tmp_path, monkeypatch):
     path = tmp_path / "tide.dat"
     path.write_bytes(raw)
     samples = prolet(path, "ocean")
+    body = prolet(path, "solid", ocean_loading="separate")
     path.unlink()
+
+    project.set_correction("c_tide", body)
+    project.del_correction("c_tide", drop=False)
+    project.set_correction("c_tide", "c_tide")
 
     for edited in (False, True):
         if edited:
@@ -228,6 +239,11 @@ def test_prolet_report_identifies_original_samples_only(tmp_path, monkeypatch):
         result = json.loads(
             (tmp_path / "ocean_loading.json").read_text(encoding="utf-8")
         )
+        assert result["body_tide"]["source"] == "prolet"
+        assert result["body_tide"]["ocean_loading"] == "separate"
+        assert result["body_tide"]["source_sha256"] == {
+            "prolet": sha256(raw).hexdigest()
+        }
         if edited:
             assert result["source"] == "supplied"
             assert "source_sha256" not in result
