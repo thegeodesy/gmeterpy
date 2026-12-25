@@ -66,6 +66,30 @@ def project():
     return GABLProject(data=data)
 
 
+@pytest.mark.parametrize(
+    ("key", "value", "message"),
+    [
+        ("lat", np.nan * u.deg, "latitude"),
+        ("lon", np.inf * u.deg, "longitude"),
+        ("height", [250, 251, 250] * u.m, "elevation"),
+    ],
+)
+def test_station_edits_are_checked_without_a_model(project, key, value, message):
+    before = project.data.copy()
+
+    with pytest.raises(ValueError, match=message):
+        project.add_quantity_column(key, value)
+
+    pd.testing.assert_frame_equal(project.data, before)
+
+
+def test_station_ids_must_agree_in_an_existing_drop_table(project):
+    rows = project.data.assign(sid=["0001", "0001", "0002"])
+
+    with pytest.raises(ValueError, match="station identifier"):
+        GABLProject(data=rows)
+
+
 def test_tide_matches_model_at_utc_epochs_and_keeps_other_terms(project):
     original = project.data.copy()
     utc = Time(

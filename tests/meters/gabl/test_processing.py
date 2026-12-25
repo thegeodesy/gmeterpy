@@ -32,6 +32,15 @@ def reviewed_drops(series):
     return data
 
 
+def test_reviewed_table_cannot_combine_stations():
+    project = core.GABLProject(corrections={})
+    project.data = reviewed_drops([("first", "n", 1, 0, 1), ("second", "s", 1, 2, 1)])
+    project.data["lat"] = np.repeat([48.0, 49.0], 3)
+
+    with pytest.raises(ValueError, match="latitude"):
+        project.mean()
+
+
 def test_azimuth_weights_use_series_across_sessions():
     drops = reviewed_drops(
         [

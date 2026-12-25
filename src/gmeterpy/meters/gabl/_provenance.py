@@ -51,12 +51,15 @@ def _source(project, name):
     # retain the component and the digest captured when reading PROLET.
     record = _prolet_source(provider) if isinstance(provider, pd.Series) else None
     if record is not None:
-        return {
+        result = {
             "source": "prolet",
             "component": record["component"],
             "source_sha256": {"prolet": record["sha256"]},
             "interpolation": "linear in time",
         }
+        if record["component"] == "body":
+            result["ocean_loading"] = record.get("ocean_loading", "unknown")
+        return result
 
     return {"source": "supplied"}
 

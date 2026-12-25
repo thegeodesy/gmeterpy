@@ -1,5 +1,7 @@
 """Validate GABL correction settings before fitting or writing reports."""
 
+from pathlib import Path
+
 import pandas as pd
 import pytest
 
@@ -89,7 +91,20 @@ def test_blq_settings_are_relative_to_the_ini_file(tmp_path):
     assert automatic.ocean_admittance == "auto"
 
 
-@pytest.mark.parametrize("key", ["polar_model", "ocean_admittance"])
+def test_prolet_loading_setting_and_cli_override(tmp_path):
+    (tmp_path / "tide.dat").touch()
+    config = tmp_path / "project.ini"
+    config.write_text("[ProjectParams]\ntide = tide.dat\nprolet_ocean = embedded\n")
+    base = [str(tmp_path), "-c", str(config)]
+
+    _, settings = gabl._parse_args(base)
+    _, override = gabl._parse_args([*base, "--prolet-ocean", "replay"])
+
+    assert settings.prolet_ocean == "embedded"
+    assert override.prolet_ocean == "replay"
+
+
+@pytest.mark.parametrize("key", ["polar_model", "ocean_admittance", "prolet_ocean"])
 def test_unknown_ini_model_is_not_a_fallback(tmp_path, capsys, key):
     path = tmp_path / "gabl.ini"
     path.write_text(f"[ProjectParams]\n{key} = bogus\n")
@@ -146,6 +161,50 @@ def test_invalid_model_options(tmp_path, monkeypatch, capsys, options, message):
     assert not list(tmp_path.glob("*.txt"))
 
 
+@pytest.mark.parametrize(
+    ("options", "message"),
+    [
+        ([], "--prolet-ocean embedded"),
+        (["--ocean-blq", "site.blq"], "--prolet-ocean separate"),
+        (
+            ["--prolet-ocean", "embedded", "--ocean-blq", "site.blq"],
+            "--prolet-ocean separate",
+        ),
+        (
+            ["--prolet-ocean", "replay", "--ocean-blq", "site.blq"],
+            "--prolet-ocean separate",
+        ),
+        (
+            [
+                "--tide-model",
+                "pygtide",
+                "--ellipsoidal-height",
+                "280",
+                "--prolet-ocean",
+                "separate",
+            ],
+            "only to PROLET BODY",
+        ),
+    ],
+)
+def test_ambiguous_ocean_sources_leave_existing_reports_untouched(
+    tmp_path, monkeypatch, capsys, options, message
+):
+    monkeypatch.chdir(tmp_path)
+    Path("tide.dat").touch()
+    Path("site.blq").touch()
+    Path("final.txt").write_text("previous result")
+    Path("ocean_loading.json").write_text("{}")
+
+    with pytest.raises(SystemExit) as error:
+        gabl.main([".", "--tide", "tide.dat", *options])
+
+    assert error.value.code == 2
+    assert message in capsys.readouterr().err
+    assert Path("final.txt").read_text() == "previous result"
+    assert Path("ocean_loading.json").read_text() == "{}"
+
+
 def test_displacement_blq_is_rejected_before_loading_drops(tmp_path, capsys):
     rows = ((0.0,) * 11,) * 3
     site = BLQStation(
@@ -158,8 +217,9 @@ def test_displacement_blq_is_rejected_before_loading_drops(tmp_path, capsys):
     tide = tmp_path / "tide.dat"
     tide.touch()
 
+    args = [str(tmp_path), "--tide", str(tide), "--prolet-ocean", "separate"]
     with pytest.raises(SystemExit) as error:
-        gabl.main([str(tmp_path), "--tide", str(tide), "--ocean-blq", str(path)])
+        gabl.main([*args, "--ocean-blq", str(path)])
 
     assert error.value.code == 2
     assert "gravity or gravity+tilt" in capsys.readouterr().err

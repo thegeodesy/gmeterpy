@@ -273,6 +273,77 @@ near coastlines. Compare the complex station coefficients at several
 degrees and check them against spatial convolution before selecting a
 cutoff for a survey.
 
+Using PROLET tide files in GABL
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+**Existing projects using PROLET BODY need a loading declaration.**
+The BODY column can include ocean loading through the tidal group
+factors. A separate Ocean column may describe the same loading with
+different constituents. Check how the prediction was made. Subtracting
+Ocean from BODY cannot reliably recover a solid Earth tide.
+
+Choose ``--prolet-ocean`` on the command line or ``prolet_ocean`` in
+``[ProjectParams]``. GABL stops before fitting drops if the choice
+is missing or conflicts with a BLQ file.
+
+.. list-table::
+   :header-rows: 1
+
+   * - Setting
+     - When to use it
+     - Corrections applied
+   * - ``embedded``
+     - BODY includes loading
+     - BODY alone
+   * - ``separate``
+     - BODY excludes loading
+     - BODY plus Ocean, or BODY plus BLQ if specified
+   * - ``replay``
+     - Reproduce the previous GABL calculation
+     - BODY plus Ocean from the same file, even if they overlap
+
+For example, when the producer confirms that BODY excludes loading,
+replace the tabulated Ocean column with a station prediction.
+
+.. code-block:: sh
+
+   gabl DATA --tide tide.dat --prolet-ocean separate --ocean-blq site.blq
+
+For a historical replay of ``gabl DATA --tide tide.dat``, append
+``--prolet-ocean replay``. This reads the two individual columns,
+ignores the combined column and warns that loading may be counted twice.
+If the contents of BODY are uncertain, use an independent solid Earth
+prediction for a new reduction. With ``--tide-model pygtide``, omit
+``--prolet-ocean`` and choose either ``--tide`` for the Ocean column
+or ``--ocean-blq`` for a station prediction.
+
+In Python, declare the loading content when reading BODY and register
+the original series with ``set_correction``. This example assumes the
+producer confirms that BODY includes loading.
+
+.. code-block:: python
+
+   from gmeterpy.corrections.tides.prolet import prolet
+   from gmeterpy.meters.gabl.core import GABLProject
+
+   project = GABLProject.load("DATA")
+   project.proc_drops()
+   body = prolet("tide.dat", which="solid", ocean_loading="embedded")
+   project.set_correction("c_tide", body)
+
+GABL rejects a separate ``c_ocean`` with embedded or undeclared BODY
+and with the combined ``prolet("tide.dat")`` series. For replay, register
+``prolet("tide.dat", "solid", ocean_loading="replay")`` as ``c_tide`` and
+``prolet("tide.dat", "ocean")`` as ``c_ocean``. Both series must come from
+the same file and remain unedited. For manually supplied numbers, the
+caller must establish which effects are already included.
+
+Each occupation must refer to one station. GABL checks the station
+name, identifier, latitude, longitude and recorded elevation across
+sessions before fitting any drops. Explicit station overrides apply
+before this check. The BLQ station label can differ from the session
+label. GABL checks the BLQ coordinates and elevation separately.
+
 Tidal admittance prediction
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
@@ -391,11 +462,12 @@ the tables used for prediction. Compare ``earth_orientation_policy``
 with ``earth_orientation.status`` to see whether a run allowing rapid
 data used final values throughout.
 
-A ``prolet`` source identifies the file digest and component. Check
-``body_tide`` separately. When combining PROLET BODY with BLQ gravity,
-confirm that BODY excludes ocean loading. GABL labels edited PROLET
-samples and other manually supplied values as ``supplied``. An ``omitted``
-source means that no separate ``c_ocean`` term entered the reduction.
+A ``prolet`` source identifies the file digest and component. For BODY,
+``body_tide.ocean_loading`` records the declaration or ``unknown`` for an
+undeclared Python series. An ``omitted`` source means that no separate
+``c_ocean`` term entered the reduction. Loading may still be embedded in
+BODY. GABL labels edited PROLET samples and other manually supplied
+values as ``supplied``.
 
 Examples and support
 --------------------

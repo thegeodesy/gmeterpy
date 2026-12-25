@@ -12,7 +12,7 @@ from pathlib import Path
 from astropy import units as u
 
 from gmeterpy.corrections import get_polar_motion
-from gmeterpy.corrections.tides.prolet import prolet
+from gmeterpy.corrections.tides.prolet import PROLET_OCEAN_MODES, prolet
 from gmeterpy.io import read_blq
 from gmeterpy.meters.gabl import corrections
 from gmeterpy.meters.gabl.core import GABLProject
@@ -29,6 +29,7 @@ _GROUPS = {
 _IERS = ("final", "rapid", "predicted")
 _CHOICES = {
     "tide_model": ("prolet", "pygtide"),
+    "prolet_ocean": PROLET_OCEAN_MODES,
     "polar_model": ("legacy", "iers"),
     "tide_iers": _IERS,
     "ocean_iers": _IERS,
@@ -70,12 +71,14 @@ def _parse_args(argv):
         parents=[conf_parser],
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog="""Examples:
-  gabl DATA --tide tide.dat
-  gabl DATA --tide tide.dat --polar-model iers --ellipsoidal-height 280
+  gabl DATA --tide tide.dat --prolet-ocean embedded
+  gabl DATA --tide tide.dat --prolet-ocean separate
+  gabl DATA --tide tide.dat --prolet-ocean separate --ocean-blq site.blq
+  gabl DATA --tide tide.dat --prolet-ocean replay
   gabl DATA --tide-model pygtide --polar-model iers --ellipsoidal-height 280
   gabl DATA --tide-model pygtide --ellipsoidal-height 280 --ocean-blq site.blq
-  gabl DATA --tide tide.dat --ocean-blq site.blq --ocean-admittance full
 
+Check how PROLET BODY was predicted. Historical replay can count loading twice.
 PyGTide and offline polar motion require the WGS84 ellipsoidal height.
 BLQ gravity uses the sensor height above the water reference.
 Use otl to prepare a gravity BLQ file from a local ocean tide model.
@@ -124,8 +127,8 @@ values. Predicted also permits forecasts.""",
         "--tide",
         type=Path,
         metavar="FILE",
-        help="UTC PROLET file supplying BODY and Ocean by default. "
-        "PyGTide replaces BODY. Gravity BLQ replaces Ocean.",
+        help="UTC PROLET file. Declare --prolet-ocean when using BODY. "
+        "With PyGTide only the Ocean column is used.",
     )
     models.add_argument(
         "--tide-model",
@@ -134,11 +137,18 @@ values. Predicted also permits forecasts.""",
         help="solid Earth tide source (default prolet)",
     )
     models.add_argument(
+        "--prolet-ocean",
+        choices=_CHOICES["prolet_ocean"],
+        help="Use embedded for BODY with loading, separate for BODY without "
+        "loading plus Ocean or BLQ, or replay for the historical BODY and "
+        "Ocean pair even if they overlap.",
+    )
+    models.add_argument(
         "--ocean-blq",
         type=Path,
         metavar="FILE",
         help="predict ocean loading from gravity or gravity+tilt BLQ. "
-        "When using PROLET BODY, check that it excludes ocean loading.",
+        "With PROLET BODY this requires --prolet-ocean separate.",
     )
     models.add_argument(
         "--ocean-admittance",
@@ -278,9 +288,24 @@ def _validate_args(parser, args):
     if not args.path.is_dir():
         parser.error(f"GABL directory not found: {args.path}")
 
+    if args.tide_model == "pygtide":
+        if args.prolet_ocean is not None:
+            parser.error("--prolet-ocean applies only to PROLET BODY")
+    elif args.ocean_blq is not None and args.prolet_ocean != "separate":
+        parser.error(
+            "PROLET BODY with --ocean-blq requires --prolet-ocean separate. "
+            "First confirm that BODY excludes ocean loading."
+        )
+    elif args.prolet_ocean is None:
+        parser.error(
+            "Declare --prolet-ocean embedded if BODY includes loading or separate "
+            "if it excludes loading. Use replay only to reproduce the historical "
+            "BODY and Ocean pair, which may count loading twice."
+        )
 
-def _file_term(project, path, component):
-    samples = prolet(path, which=component)
+
+def _file_term(project, path, component, *, ocean_loading=None):
+    samples = prolet(path, which=component, ocean_loading=ocean_loading)
     if (
         samples.index.min() > project.index.min()
         or samples.index.max() < project.index.max()
@@ -389,14 +414,21 @@ def _process(args):
             earth_orientation=args.tide_iers or "final",
         )
     else:
-        project.set_correction("c_tide", _file_term(project, args.tide, "solid"))
+        body = _file_term(project, args.tide, "solid", ocean_loading=args.prolet_ocean)
+        project.set_correction("c_tide", body)
 
-    if harmonics is not None:
-        if args.tide_model == "prolet":
+        if args.prolet_ocean == "replay":
             print(
-                "Using only PROLET BODY. Check that BODY excludes ocean loading.",
+                "Historical PROLET replay uses BODY and Ocean together. "
+                "This may count ocean loading twice.",
                 file=sys.stderr,
             )
+        elif args.prolet_ocean == "separate":
+            print("PROLET BODY declared to exclude ocean loading.", file=sys.stderr)
+
+    if args.prolet_ocean == "embedded":
+        print("Ocean loading included in PROLET BODY only.", file=sys.stderr)
+    elif harmonics is not None:
         project.set_correction(
             "c_ocean",
             corrections.ocean_loading,
@@ -468,12 +500,17 @@ def main(argv=None):
 
     Notes
     -----
-    By default, use the PROLET BODY and Ocean columns and the historical
-    automatic pole lookup. Selecting PyGTide replaces BODY. With PyGTide,
-    choose a PROLET file for its Ocean column, a gravity BLQ file for
-    prediction, or neither to omit ocean loading. With PROLET BODY and
-    BLQ, the Ocean column is ignored. Check that BODY itself excludes
-    ocean loading. The polar motion source is independent.
+    With PROLET BODY, declare the ocean loading treatment using
+    ``--prolet-ocean`` or ``prolet_ocean`` in the INI file. Choose
+    ``embedded`` to use BODY alone if it includes loading. Choose
+    ``separate`` if BODY excludes loading. GABL then adds the file's Ocean
+    column or replaces it with a BLQ prediction. Historical ``replay``
+    adds BODY and Ocean from the same file even if they overlap. Only
+    ``separate`` allows a BLQ file with BODY.
+
+    Selecting PyGTide replaces BODY. With PyGTide, choose a PROLET file
+    for its Ocean column, a gravity BLQ file for prediction, or neither
+    to omit ocean loading. The polar motion source is independent.
 
     BLQ gravity is positive upward with Greenwich phase lags. The model
     evaluates the station response at each UTC drop and adds the resulting
