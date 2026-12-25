@@ -7,7 +7,7 @@ from astropy import units as u
 from scipy.interpolate import CubicSpline
 
 from ._response import gravity_response
-from ._spectral import surface_kernel
+from ._spectral import direct_kernel, surface_kernel
 
 _RADIUS_M = 6_371_000.0
 _DEGREE = 16_384
@@ -92,6 +92,63 @@ def _height_increment(chord, height_m):
     )
 
 
+def _chords(latitude, lat, east):
+    north = latitude[:, None]
+    haversine = np.sin((north - lat) / 2) ** 2 + np.cos(north) * np.cos(lat) * east
+    return 2 * np.sqrt(np.clip(haversine, 0, 1))
+
+
+def _taper(area, chord):
+    """Reduce the global weights where the regional mesh contributes."""
+    nearby = chord <= 2 * np.sin(REGIONAL_RADIUS_M / (2 * _RADIUS_M))
+    distance = 2 * _RADIUS_M * np.arcsin(chord[nearby] / 2)
+    area[nearby] *= 1 - regional_fraction(distance)
+
+
+def split_weights(weights, chord, area, height_m, *, direct=None, scale=None):
+    """Separate sea-level attraction, elastic response and height in µGal/cm.
+
+    Subtract the water attraction cell by cell from the combined response.
+    Evaluate the small height increment directly to retain its precision.
+    """
+    if scale is None:
+        scale = _response()[0]
+    surface = scale * area / chord if direct is None else area * direct
+    height = scale * area * _height_increment(chord, height_m)
+    return surface, weights - surface - height, height
+
+
+def station_components(
+    latitude, longitude, lat_deg, lon_deg, height_m, excluded, spectrum
+):
+    """Split diagnostic weights one strip at a time without retaining three grids."""
+    lat, lon = np.deg2rad([lat_deg, lon_deg])
+    phi, lam = np.deg2rad(latitude), np.deg2rad(longitude)
+    east = np.sin((lam - lon) / 2) ** 2
+    direct = None if spectrum is None else direct_kernel(phi, lam, lat, lon, spectrum)
+    scale = None if spectrum is None else spectrum.direct[0].to_value(u.uGal / u.cm)
+
+    def components(rows, weights, source_area):
+        chord = _chords(phi[rows], lat, east)
+        area = source_area.copy()
+        if excluded is None:
+            _taper(area, chord)
+        else:
+            area[excluded[rows]] = 0
+        chord[area == 0] = 1
+
+        return split_weights(
+            weights,
+            chord,
+            area,
+            height_m,
+            direct=None if direct is None else direct(rows),
+            scale=scale,
+        )
+
+    return components
+
+
 def station_weights(
     latitude,
     longitude,
@@ -120,15 +177,11 @@ def station_weights(
     # and harmonic orders to a strip.
     for start in range(0, phi.size, 96):
         rows = slice(start, start + 96)
-        north = phi[rows, None]
-        haversine = np.sin((north - lat) / 2) ** 2 + np.cos(north) * np.cos(lat) * east
-        chord = 2 * np.sqrt(np.clip(haversine, 0, 1))
+        chord = _chords(phi[rows], lat, east)
         area = _area(phi, lam, rows)
 
         if regional:
-            nearby = chord <= 2 * np.sin(REGIONAL_RADIUS_M / (2 * _RADIUS_M))
-            distance = 2 * _RADIUS_M * np.arcsin(chord[nearby] / 2)
-            area[nearby] *= 1 - regional_fraction(distance)
+            _taper(area, chord)
         else:
             excluded[rows] = chord <= 2 * np.sin(exclusion_m / (2 * _RADIUS_M))
             area[excluded[rows]] = 0

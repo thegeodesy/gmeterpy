@@ -11,7 +11,7 @@ from zipfile import Path as ZipPath
 
 import numpy as np
 
-from ._atlas import Grid, HeightIntegral, attribute, integrate_station
+from ._atlas import Grid, attribute, integrate_station
 from ._harmonics import MAJOR
 
 WAVES = (*MAJOR, "MM", "MF")
@@ -102,10 +102,9 @@ def _fields(grid, wave):
     return fields
 
 
-def _integrate(grid, wave, weights, excluded, regional=None, *, cell_area=None):
+def _integrate(grid, wave, integral, excluded, regional=None):
     """Accumulate the complex response in latitude strips to bound memory."""
     real, imag, amplitude, phase = _fields(grid, wave)
-    integral = HeightIntegral(weights, cell_area)
     has_water = False
     for start in range(0, _LAT.size, 96):
         rows = slice(start, start + 96)
@@ -141,7 +140,7 @@ def _integrate(grid, wave, weights, excluded, regional=None, *, cell_area=None):
 
     rows = regional.rows
     heights = real[rows, :] - 1j * imag[rows, :]
-    local, distance = regional.integrate(heights, wave, mean=mean)
+    local, distance = regional.integrate(heights, wave, mean=mean, integral=integral)
     return complex(total + local), distance
 
 
@@ -172,6 +171,7 @@ def eot20_harmonics(
     local_radius_m=None,
     spherical_harmonic_degree=None,
     mass_policy="native",
+    diagnostics=False,
 ):
     """Calculate ten ocean loading gravity harmonics from EOT20 ocean heights.
 
@@ -250,6 +250,12 @@ def eot20_harmonics(
         of its source grid.
         The same offset applies to regional atlas samples. Local gauge
         heights are unchanged. See the notes below for the assumptions.
+    diagnostics : bool, optional
+        Set True to retain one `OceanLoadingDiagnostic` per constituent
+        in the result's `diagnostics` tuple. Each record gives the terms
+        in µGal, wet area fraction, source water balance in cm and
+        regional sampling distance in km. This requires extra work and
+        memory during integration. The default is False.
 
     Returns
     -------
@@ -266,7 +272,8 @@ def eot20_harmonics(
     Raises
     ------
     TypeError
-        If `spherical_harmonic_degree` is supplied and is not an integer.
+        For a non-integer spherical harmonic degree or non-boolean
+        `diagnostics` option.
     ValueError
         If the mass policy or degree is unsupported. Also raised if
         the station, grids or shoreline are invalid, the site is outside
@@ -398,10 +405,13 @@ def eot20_harmonics(
     >>> site = eot20_harmonics(  # doctest: +SKIP
     ...     "EOT20.zip", point="110A", latitude_deg=55.855,
     ...     longitude_deg=37.516, height_above_sea_m=153,
-    ...     spherical_harmonic_degree=1120, mass_policy="wet",
+    ...     spherical_harmonic_degree=1120, mass_policy="wet", diagnostics=True,
     ... )
     >>> site.mass_policy, len(site.constituents)  # doctest: +SKIP
     ('wet', 10)
+    >>> m2 = next(r for r in site.diagnostics if r.constituent == "M2")  # doctest: +SKIP
+    >>> abs(m2.mass_residual_cm) < 1e-12  # doctest: +SKIP
+    True
 
     Prepare regional harmonics and check how far the atlas was extrapolated.
 
@@ -454,4 +464,5 @@ def eot20_harmonics(
         local_radius_m=local_radius_m,
         spherical_harmonic_degree=spherical_harmonic_degree,
         mass_policy=mass_policy,
+        diagnostics=diagnostics,
     )

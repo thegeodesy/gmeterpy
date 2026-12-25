@@ -21,7 +21,7 @@ from gmeterpy.models.ocean_loading import (
     fes2022b_harmonics,
     ocean_loading,
 )
-from gmeterpy.models.ocean_loading._atlas import integrate_heights
+from gmeterpy.models.ocean_loading._atlas import HeightIntegral, integrate_heights
 
 WAVES = ("Q1", "O1", "P1", "K1", "N2", "M2", "S2", "K2", "MM", "MF", "SSA")
 STATION = dict(point="Test", latitude_deg=0, longitude_deg=180, height_above_sea_m=250)
@@ -93,10 +93,16 @@ def test_wet_mean_uses_signed_phases_and_the_fill_mask(atlas):
     east = _convolution.gravity_weights(np.sqrt(2), area, 250)
     expected = np.r_[5j * np.arange(1, 11), -55] * (west - east)
 
-    site = fes2022b_harmonics(atlas, **STATION, mass_policy="wet")
+    site = fes2022b_harmonics(atlas, **STATION, mass_policy="wet", diagnostics=True)
 
     assert site.mass_policy == "wet"
     np.testing.assert_allclose(site.coefficients_uGal, expected, atol=1e-14, rtol=0)
+    means = np.r_[5j * np.arange(1, 11), -55]
+    for row, mean in zip(site.diagnostics, means, strict=True):
+        assert row.wet_fraction == pytest.approx(2 * area)
+        assert row.wet_mean_cm == pytest.approx(mean)
+        assert row.applied_mean_cm == row.wet_mean_cm
+        assert abs(row.mass_residual_cm) < 1e-14
 
 
 @pytest.mark.parametrize("degree", [None, 3])
@@ -164,7 +170,9 @@ def test_reject_incompatible_metadata(atlas, field, key, value, error):
         target.attrs[key] = value
 
         with pytest.raises(ValueError, match=error):
-            _fes2022b._integrate(grid, "Q1", np.ones((5, 9)), None, None)
+            _fes2022b._integrate(
+                grid, "Q1", HeightIntegral(np.ones((5, 9))), None, None
+            )
 
 
 def test_regional_signed_phase_and_local_replacement(atlas, monkeypatch, tmp_path):
@@ -261,7 +269,7 @@ def test_keep_distinct_lag_conventions(lag, limits):
             phase,
             999,
             "M2",
-            np.ones_like(amplitude),
+            HeightIntegral(np.ones_like(amplitude)),
             None,
             None,
             lag_range=limits,

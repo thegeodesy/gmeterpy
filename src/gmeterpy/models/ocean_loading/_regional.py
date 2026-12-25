@@ -11,6 +11,7 @@ from ._convolution import (
     REGIONAL_RADIUS_M,
     gravity_weights,
     regional_fraction,
+    split_weights,
 )
 
 if TYPE_CHECKING:
@@ -67,8 +68,9 @@ class RegionalWater:
     weights: np.ndarray
     local: "LocalAttraction | None"
     inner_height: np.ndarray | None
+    components: tuple[np.ndarray, ...] | None = None
 
-    def integrate(self, heights, wave, *, support=None, mean=0j):
+    def integrate(self, heights, wave, *, support=None, mean=0j, integral=None):
         """Integrate one wave and report the largest sample distance in km.
 
         `heights` holds the selected latitude rows at all atlas longitudes,
@@ -79,6 +81,10 @@ class RegionalWater:
         only from sampled atlas heights, leaving gauge observations intact.
         """
         replacement = self.local.effects_uGal.get(wave) if self.local else None
+        collect = self.components is not None and integral is not None
+        if collect and replacement is not None:
+            integral.replacement = replacement
+
         if not self.weights.size:
             return replacement or 0j, 0.0
 
@@ -107,14 +113,30 @@ class RegionalWater:
 
         value = self.weights @ samples
         if replacement is not None:
-            value += replacement - self.inner_height @ samples
+            removed = self.inner_height @ samples
+            value += replacement - removed
+            if collect:
+                integral.removed = removed
+
+        if collect:
+            # Samples already have the source mean removed for the wet
+            # policy. Only the global terms still need that adjustment.
+            integral.terms += [part @ samples for part in self.components]
 
         max_km = np.deg2rad(distance.max()) * _RADIUS_M / 1000
         return complex(value), float(max_km)
 
 
 def regional_water(
-    is_land, latitude, longitude, lat_deg, lon_deg, height_m, local=None
+    is_land,
+    latitude,
+    longitude,
+    lat_deg,
+    lon_deg,
+    height_m,
+    local=None,
+    *,
+    diagnostics=False,
 ):
     """Prepare the wet mesh and the atlas search window for one station."""
     radius = local.radius_m if local else None
@@ -151,4 +173,5 @@ def regional_water(
         weights,
         local,
         inner_height,
+        split_weights(weights, chord, area, height_m) if diagnostics else None,
     )

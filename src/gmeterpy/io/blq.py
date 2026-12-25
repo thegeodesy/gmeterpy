@@ -866,5 +866,13 @@ def write_blq(path, table):
             lines.append("  " + "".join(value.rjust(width) for value in next(rows)))
     lines.append("$$ END TABLE")
 
-    with Path(path).open("x", encoding="utf-8", newline="\n") as stream:
-        stream.write("\n".join(lines) + "\n")
+    # Only remove a partial file if this call created it. In particular,
+    # an exclusive-open failure must leave the existing station file alone.
+    path = Path(path)
+    stream = path.open("x", encoding="utf-8", newline="\n")
+    try:
+        with stream as destination:
+            destination.write("\n".join(lines) + "\n")
+    except (OSError, ValueError):
+        path.unlink(missing_ok=True)
+        raise

@@ -93,10 +93,33 @@ def surface_kernel(latitude, longitude, lat, lon, response):
     """
     factors = response.total.to_value(u.uGal / u.cm) * (2 * response.degree + 1)
     orders = _orders(latitude, lat, factors)
+    return _synthesize(orders, longitude, lon, response.degree)
+
+
+def direct_kernel(latitude, longitude, lat, lon, response):
+    """Prepare the truncated direct term for reuse across diagnostic waves.
+
+    Keep real Fourier orders instead of another full global grid. The
+    Clenshaw recurrence needs only one latitude strip of working memory.
+    """
+    factors = response.direct.to_value(u.uGal / u.cm) * (2 * response.degree + 1)
+    orders = np.empty((latitude.size, factors.size))
+    for start in range(0, latitude.size, 96):
+        rows = slice(start, start + 96)
+        orders[rows] = _orders(latitude[rows], lat, factors)
+
+    def kernel(rows):
+        return _synthesize(orders[rows], longitude, lon, response.degree)
+
+    return kernel
+
+
+def _synthesize(orders, longitude, lon, degree):
+    """Evaluate one strip of real Fourier orders at the grid meridians."""
 
     # The first meridian need not be Greenwich. The unscaled inverse FFT
     # supplies both signs of each order for this real station kernel.
-    phase = np.exp(1j * response.degree * (longitude[0] - lon))
+    phase = np.exp(1j * degree * (longitude[0] - lon))
     count = _longitude_count(longitude)
     kernel = irfft(orders * phase, n=count, axis=1, norm="forward")
     if count != longitude.size:

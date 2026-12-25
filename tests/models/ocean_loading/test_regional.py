@@ -56,6 +56,24 @@ def atlas(monkeypatch):
     return ATLAS
 
 
+def test_regional_distances_follow_each_constituent_mask(shoreline, atlas, monkeypatch):
+    monkeypatch.setattr(_eot20, "_LON", np.linspace(0, 360, 361))
+
+    def fields(grid, wave):
+        height = np.zeros((5, 361))
+        # The only Mf donor lies one degree east of the other waves.
+        height[2, 1 if wave == "MF" else 0] = 1
+        return height, np.zeros_like(height), height, np.zeros_like(height)
+
+    monkeypatch.setattr(_eot20, "_fields", fields)
+    site = eot20_harmonics(atlas, **STATION, coastline=shoreline, diagnostics=True)
+
+    distances = {row.constituent: row.max_extrapolation_km for row in site.diagnostics}
+    assert 79 < distances["M2"] < 81
+    assert distances["MF"] > 180
+    assert distances["MF"] == site.max_extrapolation_km
+
+
 def test_global_weights_are_complementary_to_the_regional_mesh():
     lat = np.array([-0.125, 0, 0.125])
     lon = np.linspace(0, 360, 2881)
@@ -301,11 +319,20 @@ def test_spherical_harmonics_keep_regional_and_gauge_effects(
 
     spatial = eot20_harmonics(atlas, **station, **local)
     spectral = eot20_harmonics(atlas, **station, **local, spherical_harmonic_degree=0)
+    detailed = eot20_harmonics(
+        atlas, **station, **local, spherical_harmonic_degree=0, diagnostics=True
+    )
     balanced = eot20_harmonics(
-        atlas, **station, **local, spherical_harmonic_degree=0, mass_policy="wet"
+        atlas,
+        **station,
+        **local,
+        spherical_harmonic_degree=0,
+        mass_policy="wet",
+        diagnostics=True,
     )
 
     assert spatial.coefficients_uGal == spectral.coefficients_uGal
+    assert replace(detailed, diagnostics=()) == spectral
     assert spatial.source_sha256 == spectral.source_sha256
     assert spatial.max_extrapolation_km == spectral.max_extrapolation_km
     assert "degree and order 0" in spectral.method
@@ -317,6 +344,22 @@ def test_spherical_harmonics_keep_regional_and_gauge_effects(
     expected = [gauge_effect.get(wave, 0j) for wave in balanced.constituents]
     assert balanced.max_extrapolation_km == spatial.max_extrapolation_km
     np.testing.assert_allclose(balanced.coefficients_uGal, expected, atol=1e-12, rtol=0)
+    for row, wet, value in zip(
+        detailed.diagnostics,
+        balanced.diagnostics,
+        spatial.coefficients_uGal,
+        strict=True,
+    ):
+        assert row.gravity_uGal == pytest.approx(value, abs=1e-12)
+        assert row.max_extrapolation_km == spatial.max_extrapolation_km
+        assert row.local_attraction_uGal == wet.local_attraction_uGal
+        assert row.local_attraction_uGal == gauge_effect.get(row.constituent, 0j)
+        assert abs(wet.removed_inner_height_uGal) < 1e-12
+        assert wet.gravity_uGal == pytest.approx(wet.local_attraction_uGal, abs=1e-12)
+        if row.constituent == "M2":
+            assert abs(row.removed_inner_height_uGal) > 0
+        else:
+            assert row.removed_inner_height_uGal == 0
 
 
 def test_local_water_with_dry_regional_mesh(shoreline, atlas, tmp_path):
@@ -339,6 +382,7 @@ def test_local_water_with_dry_regional_mesh(shoreline, atlas, tmp_path):
         local_shoreline=survey,
         tide_gauge=gauge,
         local_radius_m=1000,
+        diagnostics=True,
         **station,
     )
 
@@ -347,6 +391,9 @@ def test_local_water_with_dry_regional_mesh(shoreline, atlas, tmp_path):
     delta = local.coefficients_uGal[i] - regional.coefficients_uGal[i]
     assert delta.real == pytest.approx(0, abs=1e-12)
     assert delta.imag < 0
+    assert local.diagnostics[i].max_extrapolation_km == 0
+    assert local.diagnostics[i].removed_inner_height_uGal == 0
+    assert local.diagnostics[i].local_attraction_uGal == pytest.approx(delta)
 
 
 def test_observed_levels_in_blq_keep_the_regional_long_waves(

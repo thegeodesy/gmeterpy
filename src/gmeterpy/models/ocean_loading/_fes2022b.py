@@ -52,7 +52,7 @@ def _read_grid(path):
     return raw
 
 
-def _integrate(grid, wave, weights, excluded, regional, *, cell_area=None):
+def _integrate(grid, wave, integral, excluded, regional):
     """Read signed lags and the CF missing value, preserving wet zeros."""
     if (
         attribute(grid, "title") != "FES2022 tide elevations"
@@ -95,11 +95,10 @@ def _integrate(grid, wave, weights, excluded, regional, *, cell_area=None):
         phase,
         missing,
         wave,
-        weights,
+        integral,
         excluded,
         regional,
         lag_range=(-180, 180),
-        cell_area=cell_area,
     )
 
 
@@ -145,6 +144,7 @@ def fes2022b_harmonics(
     local_radius_m=None,
     spherical_harmonic_degree=None,
     mass_policy="native",
+    diagnostics=False,
 ):
     """Calculate eleven station gravity harmonics from FES2022b ocean heights.
 
@@ -204,6 +204,12 @@ def fes2022b_harmonics(
         of its source grid.
         The same offset applies to regional atlas samples. Local gauge
         heights are unchanged. See `eot20_harmonics` for the assumptions.
+    diagnostics : bool, optional
+        Set True to retain one `OceanLoadingDiagnostic` per constituent
+        in the result's `diagnostics` tuple. Each record gives the terms
+        in µGal, wet area fraction, source water balance in cm and
+        regional sampling distance in km. This requires extra work and
+        memory during integration. The default is False.
 
     Returns
     -------
@@ -216,7 +222,8 @@ def fes2022b_harmonics(
     Raises
     ------
     TypeError
-        If `spherical_harmonic_degree` is supplied and is not an integer.
+        For a non-integer spherical harmonic degree or non-boolean
+        `diagnostics` option.
     OSError
         If an input cannot be read.
     ValueError
@@ -273,4 +280,5 @@ def fes2022b_harmonics(
         local_radius_m=local_radius_m,
         spherical_harmonic_degree=spherical_harmonic_degree,
         mass_policy=mass_policy,
+        diagnostics=diagnostics,
     )

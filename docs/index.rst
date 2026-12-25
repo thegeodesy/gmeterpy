@@ -139,6 +139,55 @@ choice. GABL reports it and uses the supplied coefficients directly.
 Files without this comment have policy ``unspecified``. To change the
 policy, recalculate the station coefficients from the atlas.
 
+Inspecting the integration
+~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+To see how each wave contributes to gravity, add ``--diagnostics`` when
+preparing the station. Choose new paths for both files. The optional
+CSV keeps the integration details separate from the standard BLQ file.
+
+.. code-block:: sh
+
+   otl --model eot20 EOT20.zip 110A-diagnostics.blq --station 110A \
+       --lat 55.855 --lon 37.516 --height 153 --mass-policy wet \
+       --diagnostics 110A-diagnostics.csv
+
+In Python, pass ``diagnostics=True`` to any atlas function. The records
+follow the station's constituent order. For example, check how closely
+the separate terms reconstruct the M2 coefficient.
+
+.. code-block:: python
+
+   from gmeterpy.models.ocean_loading import eot20_harmonics
+
+   site = eot20_harmonics(
+       "EOT20.zip", point="110A", latitude_deg=55.855, longitude_deg=37.516,
+       height_above_sea_m=153, mass_policy="wet", diagnostics=True,
+   )
+   i = site.constituents.index("M2")
+   m2 = site.diagnostics[i]
+   print(m2.mass_residual_cm, m2.max_extrapolation_km)
+   print(abs(m2.gravity_uGal - site.coefficients_uGal[i]))
+
+The CSV splits complex values into ``_real`` and ``_imag`` columns.
+The convention is amplitude times exp(−i g), with Greenwich lag g.
+For each part, add ``surface_attraction_uGal``, ``elastic_uGal`` and
+``height_increment_uGal``. Then subtract ``removed_inner_height_uGal``
+and add ``local_attraction_uGal``. The result should agree with the
+CSV's ``gravity_uGal`` to roundoff. This is the downward gravity
+effect in µGal. BLQ stores upward gravity in nm/s².
+
+``wet_fraction`` is the fraction of the sphere covered by the wave's
+source ocean. Multiply it by the difference between ``wet_mean_cm`` and
+``applied_mean_cm`` to check ``mass_residual_cm``, the remaining volume
+per unit area of the whole sphere. The residual is evaluated from
+latitude sums before shoreline or gauge changes. With native heights it
+can be nonzero. The maximum regional sampling distance is blank without
+a regional mesh and zero for a dry mesh.
+
+Diagnostics require extra work during preparation. GABL needs only
+the BLQ file. Reading it back cannot recover the separate contributions.
+
 Spherical harmonic loading
 ~~~~~~~~~~~~~~~~~~~~~~~~~~
 

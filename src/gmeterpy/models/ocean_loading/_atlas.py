@@ -11,7 +11,7 @@ from io import BytesIO
 
 import numpy as np
 
-from ._harmonics import OceanLoadingHarmonics, _check_geometry
+from ._harmonics import OceanLoadingDiagnostic, OceanLoadingHarmonics, _check_geometry
 
 
 def attribute(obj, name):
@@ -88,13 +88,26 @@ def _complex_heights(amplitude, phase, missing, wave, lag_range):
 class HeightIntegral:
     """Accumulate a wave's gravity effect and optional wet-area mean in one pass."""
 
-    def __init__(self, weights, cell_area):
+    def __init__(
+        self, weights, cell_area=None, *, mass_policy="native", components=None
+    ):
         self.weights = weights
         self.cell_area = cell_area
+        self.mass_policy = mass_policy
         self.gravity = 0j
         self.wet_area = 0.0
         self.height_integral = 0j
         self.wet_response = 0.0
+        self.mean = 0j
+
+        self.components = components
+        if components is not None:
+            self.terms = np.zeros(3, dtype=complex)
+            self.responses = np.zeros(3)
+            self.row_areas = np.empty(weights.shape[0])
+            self.row_heights = np.empty(weights.shape[0], dtype=complex)
+            self.removed = 0j
+            self.replacement = 0j
 
     def add(self, rows, height, wet=None):
         """Sum one strip of complex heights in cm with dry nodes set to zero."""
@@ -113,17 +126,46 @@ class HeightIntegral:
         area = self.cell_area(rows)
         self.wet_area += np.einsum("ij,ij->", area, wet)
         self.height_integral += np.einsum("ij,ij->", area, height)
-        self.wet_response += np.einsum("ij,ij->", weights, wet)
+        if self.mass_policy == "wet":
+            self.wet_response += np.einsum("ij,ij->", weights, wet)
+
+        if self.components is not None:
+            # Retain independent latitude sums to check water balance
+            # after the global mean is known, without rereading the grid.
+            self.row_areas[rows] = np.einsum("ij,ij->i", area, wet)
+            self.row_heights[rows] = np.einsum("ij,ij->i", area, height)
+            for i, part in enumerate(self.components(rows, weights, area)):
+                self.terms[i] += np.einsum("ij,ij->", part, height)
+                if self.mass_policy == "wet":
+                    self.responses[i] += np.einsum("ij,ij->", part, wet)
 
     def result(self):
         """Return the global effect in µGal and the mean to remove regionally in cm."""
-        if self.cell_area is None:
+        if self.mass_policy == "native":
             return complex(self.gravity), 0j
 
         # By linearity, subtract the response to a uniform layer over
         # the wet mask without reading the atlas a second time.
-        mean = self.height_integral / self.wet_area
-        return complex(self.gravity - mean * self.wet_response), mean
+        self.mean = self.height_integral / self.wet_area
+        return complex(self.gravity - self.mean * self.wet_response), self.mean
+
+    def diagnostic(self, wave, distance):
+        """Resolve the signed components after regional and local integration."""
+        surface, elastic, height = self.terms - self.mean * self.responses
+        residual = np.sum(self.row_heights - self.mean * self.row_areas)
+        return OceanLoadingDiagnostic(
+            constituent=wave,
+            surface_attraction_uGal=complex(surface),
+            elastic_uGal=complex(elastic),
+            height_increment_uGal=complex(height),
+            removed_inner_height_uGal=complex(self.removed),
+            local_attraction_uGal=complex(self.replacement),
+            wet_fraction=float(self.wet_area),
+            wet_mean_cm=complex(self.height_integral / self.wet_area),
+            applied_mean_cm=complex(self.mean),
+            mass_residual_cm=complex(residual),
+            max_extrapolation_km=distance,
+        )
 
 
 def integrate_heights(
@@ -131,17 +173,15 @@ def integrate_heights(
     phase,
     missing,
     wave,
-    weights,
+    integral,
     excluded,
     regional,
     *,
     lag_range=(0, 360),
-    cell_area=None,
 ):
     """Integrate amplitude and lag fields while preserving supported zeros."""
-    integral = HeightIntegral(weights, cell_area)
     wet_count = 0
-    for start in range(0, weights.shape[0], 96):
+    for start in range(0, integral.weights.shape[0], 96):
         rows = slice(start, start + 96)
         height, wet = _complex_heights(
             amplitude[rows], phase[rows], missing, wave, lag_range
@@ -153,7 +193,7 @@ def integrate_heights(
         wet_count += np.count_nonzero(wet)
         integral.add(rows, height, wet)
 
-    if wet_count == 0 or wet_count == weights.size:
+    if wet_count == 0 or wet_count == integral.weights.size:
         raise ValueError(f"Invalid {wave} ocean mask")
 
     total, mean = integral.result()
@@ -164,7 +204,9 @@ def integrate_heights(
     height, wet = _complex_heights(
         amplitude[rows], phase[rows], missing, wave, lag_range
     )
-    nearby, distance = regional.integrate(height, wave, support=wet, mean=mean)
+    nearby, distance = regional.integrate(
+        height, wave, support=wet, mean=mean, integral=integral
+    )
     return complex(total + nearby), distance
 
 
@@ -183,6 +225,7 @@ def integrate_station(
     local_radius_m,
     spherical_harmonic_degree=None,
     mass_policy="native",
+    diagnostics=False,
     polar_note=None,
     attribution=(),
 ):
@@ -192,7 +235,10 @@ def integrate_station(
     gravity coefficient and maximum sampling distance. Reuse the shoreline
     and local gauge across grids, but compute weights on each native mesh.
     """
-    from ._convolution import _area, station_weights
+    from ._convolution import _area, station_components, station_weights
+
+    if not isinstance(diagnostics, bool):
+        raise TypeError("Expected a boolean for diagnostics")
 
     if not isinstance(mass_policy, str) or mass_policy not in ("native", "wet"):
         raise ValueError("Expected mass_policy to be 'native' or 'wet'")
@@ -272,11 +318,19 @@ def integrate_station(
     values = {}
     digests = {}
     distances = []
+    records = {}
     for grid in grids:
         regional = None
         if is_land is not None:
             regional = regional_water(
-                is_land, grid.latitude, grid.longitude, lat, lon, height, local
+                is_land,
+                grid.latitude,
+                grid.longitude,
+                lat,
+                lon,
+                height,
+                local,
+                diagnostics=diagnostics,
             )
         weights, excluded, sources = station_weights(
             grid.latitude,
@@ -290,9 +344,15 @@ def integrate_station(
         )
 
         cell_area = None
-        if mass_policy == "wet":
+        if mass_policy == "wet" or diagnostics:
             cell_area = partial(
                 _area, np.deg2rad(grid.latitude), np.deg2rad(grid.longitude)
+            )
+
+        components = None
+        if diagnostics:
+            components = station_components(
+                grid.latitude, grid.longitude, lat, lon, height, excluded, spectrum
             )
 
         with closing(grid.files):
@@ -306,9 +366,12 @@ def integrate_station(
                         f"SHA-256 mismatch for {model} ocean height grid {name}"
                     )
 
+                integral = HeightIntegral(
+                    weights, cell_area, mass_policy=mass_policy, components=components
+                )
                 with grid.open_file(raw, name) as field:
                     value, distance = grid.integrate(
-                        field, wave, weights, excluded, regional, cell_area=cell_area
+                        field, wave, integral, excluded, regional
                     )
                 # Release large NetCDF buffers before expanding the next wave.
                 del raw
@@ -317,6 +380,8 @@ def integrate_station(
                 digests[wave] = (name, digest)
                 if distance is not None:
                     distances.append(distance)
+                if diagnostics:
+                    records[wave] = integral.diagnostic(wave, distance)
 
     if shoreline is not None:
         sources += shoreline.sources
@@ -340,4 +405,5 @@ def integrate_station(
         source_sha256=sources,
         attribution=attribution,
         max_extrapolation_km=max(distances, default=None),
+        diagnostics=tuple(records[wave] for wave in waves) if diagnostics else (),
     )

@@ -64,15 +64,13 @@ def _field(stream, wave, quantity, unit):
     return result
 
 
-def _integrate(stream, wave, weights, excluded, regional, *, cell_area=None):
+def _integrate(stream, wave, integral, excluded, regional):
     amplitude = _field(stream, wave, b"Amplitude", b"(cm)")
     phase = _field(stream, wave, b"Phase", b"(degrees)")
     if stream.read(1):
         raise ValueError(f"Unexpected data after the DTU23 {wave} phase grid")
 
-    return integrate_heights(
-        amplitude, phase, 999, wave, weights, excluded, regional, cell_area=cell_area
-    )
+    return integrate_heights(amplitude, phase, 999, wave, integral, excluded, regional)
 
 
 def _grids(source, long_period):
@@ -106,6 +104,7 @@ def dtu23_harmonics(
     local_radius_m=None,
     spherical_harmonic_degree=None,
     mass_policy="native",
+    diagnostics=False,
 ):
     """Calculate station gravity harmonics from DTU23 ocean elevations.
 
@@ -169,6 +168,12 @@ def dtu23_harmonics(
         of its source grid, including the separate RE14 grid when used.
         The same offset applies to regional atlas samples. Local gauge
         heights are unchanged. See `eot20_harmonics` for the assumptions.
+    diagnostics : bool, optional
+        Set True to retain one `OceanLoadingDiagnostic` per constituent
+        in the result's `diagnostics` tuple. Each record gives the terms
+        in µGal, wet area fraction, source water balance in cm and
+        regional sampling distance in km. This requires extra work and
+        memory during integration. The default is False.
 
     Returns
     -------
@@ -181,7 +186,8 @@ def dtu23_harmonics(
     Raises
     ------
     TypeError
-        If `spherical_harmonic_degree` is supplied and is not an integer.
+        For a non-integer spherical harmonic degree or non-boolean
+        `diagnostics` option.
     OSError
         If an input cannot be read.
     ValueError
@@ -244,4 +250,5 @@ def dtu23_harmonics(
         local_radius_m=local_radius_m,
         spherical_harmonic_degree=spherical_harmonic_degree,
         mass_policy=mass_policy,
+        diagnostics=diagnostics,
     )

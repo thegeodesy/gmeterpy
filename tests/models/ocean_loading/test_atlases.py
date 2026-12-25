@@ -24,7 +24,7 @@ from gmeterpy.models.ocean_loading import (
     got55_harmonics,
     ocean_loading,
 )
-from gmeterpy.models.ocean_loading._atlas import integrate_heights
+from gmeterpy.models.ocean_loading._atlas import HeightIntegral, integrate_heights
 from gmeterpy.models.ocean_loading._convolution import _area, gravity_weights
 
 EXAMPLES = Path(__file__).parent / "data"
@@ -143,11 +143,23 @@ def test_wet_mean_includes_supported_zeros_on_both_grids(archives, name, calcula
     expected = -5j * np.arange(1, 12) * (west - east)
 
     site = calculate(
-        archives[name], **SITE, long_period=archives["re14"], mass_policy="wet"
+        archives[name],
+        **SITE,
+        long_period=archives["re14"],
+        mass_policy="wet",
+        diagnostics=True,
     )
 
     assert site.mass_policy == "wet"
     np.testing.assert_allclose(site.coefficients_uGal, expected, rtol=0, atol=1e-14)
+    for i, (row, wave) in enumerate(
+        zip(site.diagnostics, site.constituents, strict=True)
+    ):
+        assert row.constituent == wave
+        assert row.wet_fraction == pytest.approx(2 * areas[i])
+        assert row.wet_mean_cm == pytest.approx(-5j * (i + 1))
+        assert abs(row.mass_residual_cm) < 1e-14
+        assert row.gravity_uGal == pytest.approx(expected[i], abs=1e-14)
 
 
 @pytest.mark.parametrize("name", ["got5.5", "dtu23"])
@@ -214,19 +226,21 @@ def test_invalid_heights(amplitude, phase, error):
     lag = np.array([[phase, 999]])
 
     with pytest.raises(ValueError, match=error):
-        integrate_heights(amp, lag, 999, "MF", np.ones_like(amp), None, None)
+        integrate_heights(
+            amp, lag, 999, "MF", HeightIntegral(np.ones_like(amp)), None, None
+        )
 
 
 def test_dtu23_validates_the_phase_header_and_row_count(archives):
     raw = _ascii("M2", 1)
-    weights = np.ones((5, 9))
+    integral = HeightIntegral(np.ones((5, 9)))
 
     with pytest.raises(ValueError, match="Phase header"):
         _dtu23._integrate(
-            BytesIO(raw.replace(b"degrees", b"radians")), "M2", weights, None, None
+            BytesIO(raw.replace(b"degrees", b"radians")), "M2", integral, None, None
         )
     with pytest.raises(ValueError, match="Incomplete"):
-        _dtu23._integrate(BytesIO(raw[:-78]), "M2", weights, None, None)
+        _dtu23._integrate(BytesIO(raw[:-78]), "M2", integral, None, None)
 
 
 def test_dtu23_line_wrap_and_latitude_strip_boundary(monkeypatch):
