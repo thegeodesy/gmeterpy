@@ -205,7 +205,9 @@ def predict(time, latitude_deg, longitude_deg, height_m, *, earth_orientation="f
         if np.any(time < Time("1972-01-01", scale="utc")):
             raise ValueError("The correction requires UTC dates from 1972 onwards")
 
-        table = select_earth_orientation(time, earth_orientation, component="ut1")
+        table = select_earth_orientation(
+            time, earth_orientation, component="ut1", previous_day=True
+        )
 
         if (time.ymdhms.second >= 60).any():
             raise ValueError("PyGTide cannot represent a UTC leap second")

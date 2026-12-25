@@ -11,12 +11,28 @@ from astropy.time import Time
 from astropy.utils import iers
 
 from gmeterpy.models._earth_orientation import final_earth_orientation
+from gmeterpy.models.ocean_loading import OceanLoadingHarmonics, ocean_loading
 from gmeterpy.models.polar_motion import get_polar_motion
 from gmeterpy.models.tides import _pygtide, solid_earth_tide
 
 
 def _tide(time, longitude=12, **kwargs):
     return solid_earth_tide(time, 45 * u.deg, longitude * u.deg, 100 * u.m, **kwargs)
+
+
+def _ocean(time, **kwargs):
+    station = OceanLoadingHarmonics(
+        point="A",
+        latitude_deg=45,
+        longitude_deg=12,
+        height_above_sea_m=100,
+        model="Synthetic",
+        method="Example",
+        mass_policy="native",
+        constituents=("S2",),
+        coefficients_uGal=(1j,),
+    )
+    return ocean_loading(time, station, **kwargs)
 
 
 @pytest.fixture
@@ -52,7 +68,7 @@ def bulletin(tmp_path, monkeypatch):
     return extension
 
 
-@pytest.mark.parametrize("model", [get_polar_motion, _tide])
+@pytest.mark.parametrize("model", [get_polar_motion, _tide, _ocean])
 def test_final_is_offline_and_preferred(monkeypatch, tmp_path, model):
     # Even a permissive request for historical observations needs only B.
     monkeypatch.setattr(iers, "IERS_A_FILE", str(tmp_path / "absent"))
@@ -105,6 +121,29 @@ def test_independent_ut1_and_pole_flags(bulletin):
 
     with pytest.raises(ValueError, match="rapid"):
         _tide(epoch, earth_orientation="rapid")
+    with pytest.raises(ValueError, match="rapid"):
+        _ocean(epoch, earth_orientation="rapid")
+
+
+def test_ocean_uses_bracketing_ut1_values_across_bulletins(bulletin):
+    # The first B day is sufficient for the ocean model. The B/A boundary
+    # retains the B value at the shared midnight despite a different A row.
+    times = Time([59002.5, 58996.0, 59000.5], format="mjd")
+    offsets = np.array([-0.2525, -0.25, -0.2505])
+    expected = np.sin(4 * np.pi * (times.mjd % 1 + offsets / 86400))
+
+    result = _ocean(times, earth_orientation="predicted")
+    rapid = _ocean(times[2], earth_orientation="rapid")
+
+    np.testing.assert_allclose(result.value, expected, atol=1e-10, rtol=0)
+    assert result.info.meta["earth_orientation"]["status"] == "predicted"
+    assert rapid.info.meta["earth_orientation"]["status"] == "rapid"
+    assert result[2] == rapid
+    assert set(result.info.meta["inputs_sha256"]) == {"iers_b", "iers_a"}
+    with pytest.raises(ValueError, match="final IERS B"):
+        _ocean(times[2])
+    with pytest.raises(ValueError, match="final IERS B"):
+        _tide(times[1])
 
 
 def test_rapid_ut1_stops_before_forecasts(bulletin):
@@ -170,7 +209,7 @@ def test_updated_predictions_reach_eterna(bulletin):
     np.testing.assert_allclose(after.value, reference.value, atol=2e-7, rtol=0)
 
 
-@pytest.mark.parametrize("model", [get_polar_motion, _tide])
+@pytest.mark.parametrize("model", [get_polar_motion, _tide, _ocean])
 def test_last_prediction_is_an_endpoint(bulletin, model):
     end = Time(59006, format="mjd")
     model(end - 1 * u.s, earth_orientation="predicted")

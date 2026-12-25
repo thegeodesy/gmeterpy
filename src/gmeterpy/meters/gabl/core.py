@@ -13,6 +13,7 @@ from gmeterpy.corrections import atmospheric_pressure_correction
 from gmeterpy.meters.freefall.fsol import finite_speed_of_light_correction
 from gmeterpy.meters.gabl import corrections, processing
 from gmeterpy.meters.gabl.parser import load_from_path
+from gmeterpy.models.ocean_loading import ocean_loading
 from gmeterpy.models.polar_motion import polar_motion_correction
 from gmeterpy.plotting.absolute import plot_residuals
 
@@ -207,9 +208,33 @@ class GABLProject(Readings):
             inputs.add("c_polar")
         return inputs
 
+    def _check_ocean_inputs(self, name, kwargs):
+        """Require the prepared solution to follow the current GABL drop geometry."""
+        if name != "c_ocean":
+            raise ValueError("Register ocean loading as c_ocean")
+        if "station" in self.data and self.data["station"].nunique(dropna=False) != 1:
+            raise ValueError("Expected one GABL station for ocean loading")
+
+        # Bind recorded values by column so that edits trigger a new station
+        # check and reordered drops use the correct epochs.
+        bindings = dict(
+            time="time", latitude="lat", longitude="lon", elevation="height"
+        )
+        for argument, column in bindings.items():
+            if column == "time" or column in self.data:
+                value = kwargs.get(argument)
+                if not isinstance(value, str) or value != column:
+                    raise ValueError(f"Bind {argument} to {column!r} for ocean loading")
+
     def _evaluate_model(self, name, source, kwargs):
         if source is corrections.solid_earth_tide and name != "c_tide":
             raise ValueError("Register the solid Earth tide as c_tide")
+        if source is ocean_loading:
+            raise ValueError(
+                "Use corrections.ocean_loading to check GABL station geometry"
+            )
+        if source is corrections.ocean_loading:
+            self._check_ocean_inputs(name, kwargs)
         if source is corrections.polar_motion and name != "c_polar":
             raise ValueError("Register polar motion as c_polar")
 

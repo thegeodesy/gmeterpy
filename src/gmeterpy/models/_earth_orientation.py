@@ -249,7 +249,7 @@ def _extend(final, path, checksum, rapid_count, stop):
     )
 
 
-def select_earth_orientation(time, policy, *, component):
+def select_earth_orientation(time, policy, *, component, previous_day=False):
     """Select the most precise offline series that covers every UTC interval.
 
     Parameters
@@ -262,12 +262,15 @@ def select_earth_orientation(time, policy, *, component):
     component : {'ut1', 'pole'}
         Use the Bulletin A quality flag for UT1 minus UTC or for polar
         motion. The two quantities may enter prediction on different days.
+    previous_day : bool, optional
+        Require the preceding midnight as well for ETERNA. Direct
+        interpolation needs only the two bracketing rows by default.
 
     Returns
     -------
     EarthOrientation
         Cached read-only grid covering both midnights of each observation
-        day, plus the previous midnight for ETERNA when selecting UT1.
+        day, plus the previous midnight if requested.
 
     Raises
     ------
@@ -299,5 +302,5 @@ def select_earth_orientation(time, policy, *, component):
         if stop:
             table = _extend(table, path, checksum, rapid_count, stop)
 
-    table.check_coverage(time, previous_day=component == "ut1")
+    table.check_coverage(time, previous_day=previous_day)
     return table
