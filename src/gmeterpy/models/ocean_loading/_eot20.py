@@ -14,9 +14,9 @@ from zipfile import Path as ZipPath
 
 import numpy as np
 
-from ._harmonics import OceanLoadingHarmonics, _check_geometry
+from ._harmonics import MAJOR, OceanLoadingHarmonics, _check_geometry
 
-WAVES = ("Q1", "O1", "P1", "K1", "N2", "M2", "S2", "K2", "MM", "MF")
+WAVES = (*MAJOR, "MM", "MF")
 _LAT = np.linspace(-90, 90, 1441)
 _LON = np.linspace(0, 360, 2881)
 
@@ -183,7 +183,9 @@ def _read_wave(path, wave, weights, excluded, regional):
     return value, distance, (path.name, sha256(raw).hexdigest())
 
 
-def _station_coefficients(source, latitude_deg, longitude_deg, height_m, coastline):
+def _station_coefficients(
+    source, latitude_deg, longitude_deg, height_m, coastline, local
+):
     """Prepare the ten native gravity waves with their grid and response hashes."""
     from ._convolution import station_weights
 
@@ -195,7 +197,7 @@ def _station_coefficients(source, latitude_deg, longitude_deg, height_m, coastli
 
         land, shoreline = gshhg_land(coastline, latitude_deg, longitude_deg)
         regional = regional_water(
-            land, _LAT, _LON, latitude_deg, longitude_deg, height_m
+            land, _LAT, _LON, latitude_deg, longitude_deg, height_m, local
         )
 
     with _grids(source) as folder:
@@ -239,6 +241,9 @@ def eot20_harmonics(
     height_above_sea_m,
     recorded_elevation_m=None,
     coastline=None,
+    local_shoreline=None,
+    tide_gauge=None,
+    local_radius_m=None,
 ):
     """Calculate ten ocean loading gravity harmonics from EOT20 ocean heights.
 
@@ -273,6 +278,32 @@ def eot20_harmonics(
         full-resolution level 1 geometry is checked by SHA-256. The site
         must be on land between 60° S and 66° N. The default (None) keeps
         the inland calculation and its 90 km exclusion.
+    local_shoreline : str or path-like, optional
+        GeoJSON land polygons [4]_ in WGS84 longitude, latitude order
+        (degrees). Supply a 2D Polygon, MultiPolygon, Feature or
+        FeatureCollection without a CRS override. The station must lie
+        strictly inside land in both maps. Include all land within the
+        local disk. Unmapped areas and holes are treated as tidal water.
+        Fill lakes and any basins isolated from the sea before use.
+    tide_gauge : str or path-like, optional
+        UTF-8 CSV for one representative gauge. The header selects the
+        input type. Use ``time_utc,water_level_m`` for quality-controlled
+        observations such as ``2020-03-13T00:00:00Z,4.73``. Supply finite
+        levels relative to a single datum, in strictly increasing UTC
+        order, spanning at least 365 days. Omit gaps. Hourly sampling
+        is suitable. The fit requires final IERS B coverage.
+
+        Alternatively, use ``constituent,amplitude_m,greenwich_lag_deg``
+        for harmonic constants such as ``M2,1.1,310.1``. Supply one row
+        per selected Q1, O1, P1, K1, N2, M2, S2 or K2 wave. Amplitudes
+        are nonnegative metres. Lags are degrees from 0 through 360,
+        positive for delayed high water relative to Greenwich. Remove
+        nodal modulation before supplying these constants.
+    local_radius_m : float, optional
+        Radius of the station-centred disk in metres, greater than zero
+        and at most 40,000. Choose it within the area covered by the map
+        and represented by the gauge. Supply all three local arguments
+        together with `coastline`. By default there is no local replacement.
 
     Returns
     -------
@@ -283,6 +314,8 @@ def eot20_harmonics(
         ten grids and the two load Love number tables. Regional results
         also include the shoreline digest and ``max_extrapolation_km``,
         the greatest sample-to-atlas distance across the ten waves.
+        A local solution records the disk radius, replaced waves, gauge
+        method, planar response in µGal/m and digests of the local inputs.
 
     Raises
     ------
@@ -290,9 +323,12 @@ def eot20_harmonics(
         If the station, grids or shoreline are invalid, the site is outside
         the supported area, regional water lacks height data, or a nonzero
         ocean node lies within 90 km and no coastline was supplied.
+        Also raised for incomplete local inputs, a dry local disk or
+        observations that cannot resolve the fitted constituents.
     OSError
-        If the grids, shoreline or response tables cannot be read or temporary
-        storage is unavailable.
+        If inputs cannot be read or temporary storage is unavailable.
+    RuntimeError
+        If the installed Earth orientation data change during the gauge fit.
 
     Notes
     -----
@@ -309,10 +345,38 @@ def eot20_harmonics(
     2.5° in each scaled direction. Inspect the reported distance, especially
     near islands or narrow channels where the nearest node may lie across
     land. The regional mask excludes inland water and omits Antarctica.
-    Harbours and very close shorelines can require surveyed geometry and
-    local water levels that this regional calculation does not resolve.
 
-    The convolution retains native water heights and their mean. It uses
+    Local attraction
+    ~~~~~~~~~~~~~~~~
+    At a harbour the height of the sensor above nearby water can dominate
+    the attraction [5]_. For each supplied principal wave, first subtract
+    the attraction at sensor height minus that at sea level in the disk,
+    using the original regional cells and fractional boundary ring. Then
+    add the attraction of a uniform local tide with the gauge amplitude
+    and lag. The surface attraction and elastic loading remain regional.
+    Unlisted waves and both long-period terms Mm and Mf are unchanged.
+
+    The local water response is G times density times the solid angle
+    subtended by water at the sensor [6]_. The calculation joins projected
+    vertices by straight segments in a WGS84 azimuthal equidistant plane.
+    It assumes a horizontal surface, a fixed shoreline and a linear
+    response about mean sea level. It cannot account for drying flats,
+    nonlinear attraction or spatial phase changes across the disk.
+
+    For observations the fit uses equal weights, a constant, a trend
+    and 31 harmonics with the same UT1, TT and FES nodal convention as
+    `ocean_loading`. The additional lines are Mm, Mf, MSf, Mtm, M1, S1,
+    J1, OO1, 2N2, Mu2, Nu2, L2, T2, MN4, M4, MS4, S4, M6, 2MS6, 2SM6,
+    M8, Sa and Ssa. They absorb other water-level variations during the
+    fit. Only the eight principal waves enter the local gravity term.
+    The fit rejects a design condition number of 1,000 or more. Screen
+    observations for datum shifts, missing-value codes and outliers
+    before use. The first pyTMD import may create its cache directory.
+
+    Earth response
+    ~~~~~~~~~~~~~~
+
+    The atlas convolution retains native water heights and their mean. It uses
     spherical cell areas on a 6,371 km sphere with half weights at both
     copies of the Greenwich meridian. Direct attraction uses the sensor
     height. The elastic term uses the surface Wang PREM response from
@@ -326,6 +390,9 @@ def eot20_harmonics(
     .. [1] EOT20 data, https://doi.org/10.17882/79489
     .. [2] Hart-Davis et al. (2021), https://doi.org/10.5194/essd-13-3869-2021
     .. [3] Wessel and Smith, GSHHG, https://www.soest.hawaii.edu/pwessel/gshhg/
+    .. [4] GeoJSON, https://www.rfc-editor.org/rfc/rfc7946
+    .. [5] Voigt et al. (2023), https://doi.org/10.1093/gji/ggad147
+    .. [6] Van Oosterom and Strackee (1983), https://doi.org/10.1109/TBME.1983.325207
 
     Examples
     --------
@@ -348,6 +415,15 @@ def eot20_harmonics(
     ... )
     >>> round(coast.max_extrapolation_km, 2)  # doctest: +SKIP
     22.52
+
+    At a harbour, use a detailed land map and nearby gauge within 2,224 m.
+
+    >>> harbour = eot20_harmonics(  # doctest: +SKIP
+    ...     "EOT20.zip", point="AWI", latitude_deg=54.17790, longitude_deg=7.89176,
+    ...     height_above_sea_m=2.31, coastline="gshhg.zip",
+    ...     local_shoreline="land.geojson", tide_gauge="hourly.csv",
+    ...     local_radius_m=2224,
+    ... )
     """
     if (
         not isinstance(point, str)
@@ -368,16 +444,38 @@ def eot20_harmonics(
     if height_above_sea_m < 0:
         raise ValueError("Expected a nonnegative sensor height above sea level")
 
+    local = None
+    inputs = (local_shoreline, tide_gauge, local_radius_m)
+    if any(value is not None for value in inputs):
+        if coastline is None or any(value is None for value in inputs):
+            raise ValueError(
+                "Local attraction requires coastline, local_shoreline, tide_gauge and local_radius_m"
+            )
+        from ._local import local_attraction
+
+        local = local_attraction(
+            local_shoreline,
+            tide_gauge,
+            local_radius_m,
+            latitude_deg,
+            longitude_deg,
+            height_above_sea_m,
+        )
+
     values, sources, distance = _station_coefficients(
         source,
         float(latitude_deg),
         float(longitude_deg),
         float(height_above_sea_m),
         coastline,
+        local,
     )
     method = "Spherical convolution with Wang PREM and finite-height attraction"
     if coastline is not None:
         method += ", GSHHG 2.3.7 full-resolution L1 (40-80 km taper)"
+    if local is not None:
+        method += ". " + local.method
+        sources += local.sources
 
     return OceanLoadingHarmonics(
         point=point,

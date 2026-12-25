@@ -4,7 +4,8 @@ from cmath import isfinite
 from dataclasses import dataclass
 from numbers import Complex, Real
 
-_WAVES = {"Q1", "O1", "P1", "K1", "N2", "M2", "S2", "K2", "MM", "MF", "SSA"}
+MAJOR = ("Q1", "O1", "P1", "K1", "N2", "M2", "S2", "K2")
+_WAVES = {*MAJOR, "MM", "MF", "SSA"}
 
 
 @dataclass(frozen=True, kw_only=True)

@@ -55,6 +55,12 @@ def regional_fraction(distance_m):
     return 0.5 + 0.5 * np.cos(np.pi * fraction)
 
 
+def plane_response(solid_angle):
+    """Return Gρ times the water solid angle in µGal per metre of rise."""
+    scale = _response()[0]  # 2πGρ in µGal/cm
+    return scale * 100 * solid_angle / (2 * np.pi)
+
+
 def gravity_weights(chord, area, height_m):
     """Convert normalized areas and nonzero unit-sphere chords to µGal/cm."""
     # Only the water attraction is continued to the sensor height. The
