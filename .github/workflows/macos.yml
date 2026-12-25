@@ -1,0 +1,30 @@
+name: macOS
+
+on:
+  pull_request:
+    paths:
+      - "src/gmeterpy/models/**"
+      - "tests/models/**"
+      - "src/gmeterpy/__init__.py"
+      - "src/gmeterpy/constants.py"
+      - "src/gmeterpy/units.py"
+      - "src/gmeterpy/corrections/polar_motion.py"
+      - "pyproject.toml"
+      - ".github/workflows/**"
+      - ".github/scripts/**"
+      - ".github/dependabot.yml"
+  schedule:
+    - cron: "17 6 * * 1"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: macos-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  tide-wheels:
+    uses: ./.github/workflows/tide-wheels.yml
+    with:
+      os: macos-26
