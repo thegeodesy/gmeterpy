@@ -33,52 +33,21 @@ gMeterPy
 Overview
 --------
 
-*gMeterPy* is a free and open-source Python library for processing measurement
-data from gravimeters used in gravity field surveys across geodesy, geophysics
-and other Earth and planetary sciences.
-
-Its goal is to process **raw** measurements from the ground up, with as much
-detail as possible, and to support all types of gravimeters,
-corrections, common file formats and processing procedures.
-
-The project is under **active development**.
-APIs may change between releases.
+*gMeterPy* is an open-source Python library for processing raw gravimeter
+measurements in geodesy and geophysics. The API may change before version 1.0.
 
 Installation
 ------------
-
-gMeterPy requires Python 3.12 or newer and `PyGTide 0.9.7
-<https://pypi.org/project/pygtide/0.9.7/#files>`_. If PyGTide has no wheel
-for your platform and Python version, install C and Fortran compilers
-before running pip. On Ubuntu, install ``build-essential`` and ``gfortran``.
-
-Install the latest release from PyPI.
 
 .. code:: bash
 
    python -m pip install gmeterpy
 
-To install the development version, use Git and pip.
-
-.. code:: bash
-
-   python -m pip install -U "git+https://github.com/thegeodesy/gmeterpy@main"
-
-Documentation
--------------
-
-https://gmeterpy.thegeodesy.com
-
 Citation
 --------
 
-If you use gMeterPy in academic work, please cite it.
-
-Citation metadata is available in ``CITATION.cff``.
-
-The `concept DOI <https://doi.org/10.5281/zenodo.24301038>`_ represents all
-releases. To cite the exact software used in your work, use the version-specific
-DOI from the corresponding Zenodo record.
+See ``CITATION.cff`` or cite the version you used on
+`Zenodo <https://doi.org/10.5281/zenodo.24301038>`_.
 
 License
 -------
