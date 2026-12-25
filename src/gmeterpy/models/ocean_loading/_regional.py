@@ -1,7 +1,6 @@
 """Station-centred quadrature and local sampling of complex tide heights."""
 
 from dataclasses import dataclass
-from typing import TYPE_CHECKING
 
 import numpy as np
 from scipy.spatial import cKDTree
@@ -13,9 +12,7 @@ from ._convolution import (
     regional_fraction,
     split_weights,
 )
-
-if TYPE_CHECKING:
-    from ._local import LocalAttraction
+from ._local import LocalAttraction, LocalDisk
 
 
 def _water_nodes(is_land, lat_deg, lon_deg, *, resolution=2, radius_m=None):
@@ -66,27 +63,14 @@ class RegionalWater:
     east: np.ndarray
     locations: np.ndarray
     weights: np.ndarray
-    local: "LocalAttraction | None"
+    local: LocalAttraction | LocalDisk | None
     inner_height: np.ndarray | None
     components: tuple[np.ndarray, ...] | None = None
 
-    def integrate(self, heights, wave, *, support=None, mean=0j, integral=None):
-        """Integrate one wave and report the largest sample distance in km.
-
-        `heights` holds the selected latitude rows at all atlas longitudes,
-        in complex centimetres. An explicit boolean `support` mask of
-        the same shape retains genuine wet zeros. Without it, zero marks
-        missing data as in EOT20. Support can differ among constituents.
-        Subtract the source grid's complex wet-area mean in centimetres
-        only from sampled atlas heights, leaving gauge observations intact.
-        """
-        replacement = self.local.effects_uGal.get(wave) if self.local else None
-        collect = self.components is not None and integral is not None
-        if collect and replacement is not None:
-            integral.replacement = replacement
-
-        if not self.weights.size:
-            return replacement or 0j, 0.0
+    def _sample(self, heights, wave, support, mean, locations):
+        """Return adjusted heights in cm and search distances in degrees."""
+        if not locations.size:
+            return np.empty(0, dtype=complex), np.empty(0)
 
         local = heights[:, self.columns]
         wet = local != 0 if support is None else support[:, self.columns]
@@ -105,26 +89,69 @@ class RegionalWater:
         if not i.size:
             raise ValueError(f"No supported regional ocean heights for {wave}")
         tree = cKDTree(np.column_stack((self.north[i], self.east[j])))
-        distance, index = tree.query(self.locations)
+        distance, index = tree.query(locations)
 
         samples = local[i, j][index]
         if mean:
             samples = samples - mean
 
-        value = self.weights @ samples
-        if replacement is not None:
-            removed = self.inner_height @ samples
-            value += replacement - removed
-            if collect:
-                integral.removed = removed
+        return samples, distance
 
+    def integrate(self, heights, wave, *, support=None, mean=0j, integral=None):
+        """Integrate one wave and report the largest sample distance in km.
+
+        `heights` holds the selected latitude rows at all atlas longitudes,
+        in complex centimetres. An explicit boolean `support` mask of
+        the same shape retains genuine wet zeros. Without it, zero marks
+        missing data as in EOT20. Support can differ among constituents.
+        Subtract the source grid's complex wet-area mean in centimetres
+        only from sampled atlas heights, leaving gauge observations intact.
+        """
+        disk = self.local if isinstance(self.local, LocalDisk) else None
+        sample_disk = disk is not None and wave not in disk.gauge_terms
+        locations = self.locations
+        if sample_disk:
+            locations = np.vstack((locations, disk.locations))
+
+        heights_cm, distances = self._sample(heights, wave, support, mean, locations)
+        count = self.weights.size
+        samples = heights_cm[:count]
+        value = self.weights @ samples
+
+        collect = self.components is not None and integral is not None
         if collect:
             # Samples already have the source mean removed for the wet
             # policy. Only the global terms still need that adjustment.
             integral.terms += [part @ samples for part in self.components]
 
-        max_km = np.deg2rad(distance.max()) * _RADIUS_M / 1000
-        return complex(value), float(max_km)
+        if disk is not None:
+            if sample_disk:
+                terms = disk.components @ heights_cm[count:]
+            else:
+                terms = disk.gauge_terms[wave]
+            value += terms.sum()
+
+            if collect:
+                integral.terms += terms
+                integral.local_terms = terms
+                integral.local_source = "atlas" if sample_disk else "gauge"
+                if sample_disk:
+                    integral.local_distance = _max_distance_km(distances[count:])
+
+        elif self.local is not None and wave in self.local.effects_uGal:
+            removed = self.inner_height @ samples
+            replacement = self.local.effects_uGal[wave]
+            value += replacement - removed
+            if collect:
+                integral.removed = removed
+                integral.replacement = replacement
+
+        return complex(value), _max_distance_km(distances)
+
+
+def _max_distance_km(distances):
+    """Convert the greatest plane distance in degrees to kilometres."""
+    return float(np.deg2rad(distances.max(initial=0)) * _RADIUS_M / 1000)
 
 
 def regional_water(
@@ -143,6 +170,14 @@ def regional_water(
     phi, lam, angle, area, inner = _water_nodes(
         is_land, lat_deg, lon_deg, radius_m=radius
     )
+    if isinstance(local, LocalDisk):
+        # The surveyed mask replaces all three regional terms inside
+        # the disk. Only sample the retained area of the boundary ring.
+        area = area - inner
+        keep = area > 0
+        phi, lam, angle, area = phi[keep], lam[keep], angle[keep], area[keep]
+        inner = None
+
     chord = 2 * np.sin(angle / 2)
     weights = gravity_weights(chord, area, height_m)
 

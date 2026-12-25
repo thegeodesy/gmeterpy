@@ -280,8 +280,9 @@ def test_check_long_period_archive_before_decoding_primary(archives, monkeypatch
 @pytest.mark.parametrize(
     ("name", "calculate"), [("got5.5", got55_harmonics), ("dtu23", dtu23_harmonics)]
 )
-def test_regional_sampling_and_gauge_leave_re14_unchanged(
-    archives, name, calculate, monkeypatch, tmp_path
+@pytest.mark.parametrize("mode", ["height", "full"])
+def test_shoreline_and_gauge_with_re14(
+    archives, name, calculate, mode, monkeypatch, tmp_path
 ):
     def island(*args):
         return lambda lon, lat: np.abs(lon) < 0.1, _coastline._GSHHG
@@ -303,9 +304,11 @@ def test_regional_sampling_and_gauge_leave_re14_unchanged(
     local = calculate(
         archives[name],
         **site,
+        local_integration=mode,
         local_shoreline=survey,
         tide_gauge=gauge,
         local_radius_m=2000,
+        diagnostics=True,
     )
 
     assert regional.max_extrapolation_km == local.max_extrapolation_km
@@ -320,7 +323,17 @@ def test_regional_sampling_and_gauge_leave_re14_unchanged(
         )
         if before != after
     ]
-    assert changed == ["M2"]
+    if mode == "height":
+        assert changed == ["M2"]
+    else:
+        assert tuple(changed) == local.constituents
+        for row in local.diagnostics:
+            assert row.local_source == ("gauge" if row.constituent == "M2" else "atlas")
+        np.testing.assert_allclose(
+            [row.gravity_uGal for row in local.diagnostics],
+            local.coefficients_uGal,
+            atol=1e-11,
+        )
     assert local.constituents[-3:] == LONG_PERIOD
     assert len(dict(local.source_sha256)) == 16
 

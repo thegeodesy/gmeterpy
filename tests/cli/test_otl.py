@@ -178,3 +178,27 @@ def test_partial_local_inputs_leave_no_output(tmp_path, capsys, missing):
     assert exc.value.code == 2
     assert missing in capsys.readouterr().err
     assert not output.exists()
+
+
+@pytest.mark.parametrize("mode", ["full", "height", "unknown"])
+def test_explicit_local_mode_requires_survey(tmp_path, capsys, mode):
+    output = tmp_path / "site.blq"
+    report = tmp_path / "site.csv"
+    args = [
+        "--model",
+        "eot20",
+        "atlas",
+        str(output),
+        *STATION,
+        "--diagnostics",
+        str(report),
+    ]
+
+    with pytest.raises(SystemExit) as exc:
+        otl.main([*args, "--local-integration", mode])
+
+    assert exc.value.code == 2
+    message = capsys.readouterr().err
+    assert ("invalid choice" if mode == "unknown" else "--local-shoreline") in message
+    assert not output.exists()
+    assert not report.exists()

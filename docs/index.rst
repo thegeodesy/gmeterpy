@@ -106,9 +106,52 @@ harmonics calculated by gMeterPy from CNES ocean elevations.
 
 The ``--long-period`` option adds RE14 to either GOT5.5 or DTU23.
 EOT20 supplies its own Mm and Mf and leaves Ssa absent.
-All models support the same regional coastlines and local gauge options.
+All models support the same regional and local shoreline options.
 The BLQ file records the model and can be used offline with
 ``gabl --ocean-blq``.
+
+Detailed local shorelines
+~~~~~~~~~~~~~~~~~~~~~~~~~
+
+If the regional map misses a harbour wall or a nearby island, use
+``--local-integration full`` to recompute the attraction at sea level,
+elastic loading and sensor-height increment inside a surveyed disk.
+The following example uses EOT20 heights for every wave.
+
+.. code-block:: sh
+
+   otl --model eot20 EOT20.zip island.blq --station AWI \
+       --lat 54.17790 --lon 7.89176 --height 2.31 --coastline gshhg.zip \
+       --local-integration full --local-shoreline land.geojson \
+       --local-radius 2224 --diagnostics island.csv
+
+Supply WGS84 GeoJSON **land** polygons in longitude, latitude order.
+Include all land, isolated lakes and other areas without ocean tides.
+The station must lie inside land on both maps. Omitted areas and holes
+count as water. Choose a positive radius in metres, at most 40,000,
+within the survey coverage. The regional mesh continues outside the disk.
+
+If a gauge represents the whole disk, add ``--tide-gauge hourly.csv``.
+Use the header ``time_utc,water_level_m`` with at least a year of screened
+UTC levels, or ``constituent,amplitude_m,greenwich_lag_deg`` with harmonic
+constants. In full mode each supplied Q1, O1, P1, K1, N2, M2, S2 or K2
+height is uniform over the local water. The remaining waves, including
+any Mm, Mf and Ssa, use the nearest supported heights on their own grids.
+The ``eot20_harmonics`` docstring describes the gauge fit, phase convention
+and limits of the fixed shoreline assumption.
+
+In Python, set ``local_integration="full"`` and pass ``coastline``,
+``local_shoreline`` and ``local_radius_m``. The ``tide_gauge`` argument is
+optional in this mode. The default ``height`` mode keeps the existing
+calculation. With local inputs it requires a gauge and replaces only
+the height increment of the supplied waves. Without local inputs the
+inland or regional calculation is unchanged.
+
+Compare the complex harmonics with a regional run before adopting the
+local solution. The detailed map changes which areas carry water. Atlas
+heights can still come from distant nodes or across a land barrier,
+particularly for long-period tides. Narrow channels may fall between
+samples. A finer shoreline alone does not ensure a more accurate result.
 
 Ocean mass conservation
 ~~~~~~~~~~~~~~~~~~~~~~~
@@ -130,7 +173,7 @@ ocean mask. Each RE14 wave uses its own grid. This assumption can remove
 a real mass signal if water enters or leaves the ocean.
 
 Both spatial convolution and spherical harmonic integration use the
-adjusted heights. The same mean is removed from regional atlas samples.
+adjusted heights. The same mean is removed from regional and local atlas samples.
 Local gauge heights are preserved. Changing the coastline or replacing
 loads with gauge data can change the integrated mass after this step.
 
@@ -177,13 +220,23 @@ and add ``local_attraction_uGal``. The result should agree with the
 CSV's ``gravity_uGal`` to roundoff. This is the downward gravity
 effect in µGal. BLQ stores upward gravity in nm/s².
 
+In full mode the first three terms already include the surveyed disk.
+The two height-only substitution terms are zero. The CSV also gives
+``local_source`` (``atlas`` or ``gauge``) and the three contributions
+``local_surface_attraction_uGal``, ``local_elastic_uGal`` and
+``local_height_increment_uGal`` for the disk alone. Adding these again
+would double count the local water. ``max_local_extrapolation_km`` is the
+largest sample-to-atlas distance inside the disk. It is blank for gauge
+waves.
+
 ``wet_fraction`` is the fraction of the sphere covered by the wave's
 source ocean. Multiply it by the difference between ``wet_mean_cm`` and
 ``applied_mean_cm`` to check ``mass_residual_cm``, the remaining volume
 per unit area of the whole sphere. The residual is evaluated from
 latitude sums before shoreline or gauge changes. With native heights it
-can be nonzero. The maximum regional sampling distance is blank without
-a regional mesh and zero for a dry mesh.
+can be nonzero. The maximum sampling distance covers both regional and
+local atlas samples. It is blank without a regional mesh and zero when
+neither mesh needs atlas heights.
 
 Diagnostics require extra work during preparation. GABL needs only
 the BLQ file. Reading it back cannot recover the separate contributions.
@@ -212,8 +265,8 @@ calculation to degree 1,079.
 The sum retains degree zero and degree one and stops at the specified
 degree without tapering. The `sea-level response <https://doi.org/10.1007/s00190-022-01609-w>`_
 uses the same Wang PREM load Love numbers as the default calculation.
-The sensor-height adjustment, regional coastline integration and local
-gauge replacement stay in physical space.
+The sensor-height adjustment and the regional and local integrations
+stay in physical space.
 
 The grid limits describe sampling. A sharp cutoff can produce ringing
 near coastlines. Compare the complex station coefficients at several

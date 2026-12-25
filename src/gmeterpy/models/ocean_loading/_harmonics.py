@@ -14,8 +14,9 @@ class OceanLoadingDiagnostic:
 
     Complex values use amplitude times exp(−i g) for Greenwich lag g.
     Gravity is positive downwards. The first three gravity terms include
-    both the global and regional meshes, after the selected mass policy
-    and before any local gauge substitution.
+    the global and regional meshes after the selected mass policy. With
+    full local integration they also include the detailed disk. With
+    height-only integration they precede the local gauge substitution.
 
     Attributes
     ----------
@@ -33,7 +34,7 @@ class OceanLoadingDiagnostic:
     removed_inner_height_uGal, local_attraction_uGal : complex
         Original height increment in the local disk and its replacement
         from the gauge in µGal. Subtract the first and add the second.
-        Both are zero for waves without a local substitution.
+        Both are zero outside the height-only gauge substitution.
     wet_fraction : float
         Area of the wave's wet source cells divided by the area of the
         whole sphere, including the appropriate weights at the poles
@@ -48,9 +49,19 @@ class OceanLoadingDiagnostic:
         close to zero. This check precedes any regional remeshing or
         gauge substitution.
     max_extrapolation_km : float or None
-        Largest distance from a regional sample to its source node for
-        this wave in km. Zero for a dry mesh and None for an inland
-        calculation without a regional mesh.
+        Largest distance from any regional or local atlas sample to its
+        source node for this wave in km. Zero when no samples are needed
+        and None for an inland calculation without a regional mesh.
+    local_source : {"atlas", "gauge"} or None
+        Source of the water heights in the detailed disk. None unless
+        full local integration was requested.
+    local_surface_attraction_uGal, local_elastic_uGal, local_height_increment_uGal : complex
+        Contributions of the detailed disk in µGal. These are included
+        in the first three terms and must only be counted once. They are
+        zero outside full local integration.
+    max_local_extrapolation_km : float or None
+        Maximum sampling distance in km within the detailed disk alone.
+        None for uniform gauge heights or without full local integration.
     """
 
     constituent: str
@@ -64,6 +75,11 @@ class OceanLoadingDiagnostic:
     applied_mean_cm: complex
     mass_residual_cm: complex
     max_extrapolation_km: float | None
+    local_source: str | None = None
+    local_surface_attraction_uGal: complex = 0j
+    local_elastic_uGal: complex = 0j
+    local_height_increment_uGal: complex = 0j
+    max_local_extrapolation_km: float | None = None
 
     @property
     def gravity_uGal(self):
@@ -132,9 +148,9 @@ class OceanLoadingHarmonics:
         Source names and SHA-256 digests recorded during preparation or
         import. For gravity BLQ, the digest covers the whole input file.
     max_extrapolation_km : float, optional
-        Largest distance in kilometres from a regional water sample to
-        the atlas node used for its height, across all constituents.
-        Zero indicates an entirely dry regional mesh. The default is
+        Largest distance in kilometres from a regional or local water
+        sample to its atlas node across all constituents. Zero when
+        no atlas samples are needed on these meshes. The default is
         None when no regional distances are available.
     attribution : tuple of str, optional
         Single-line source credits to retain in gravity BLQ output and
