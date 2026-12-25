@@ -58,11 +58,12 @@ def solid_earth_tide(time, latitude, longitude, height, *, model="pygtide"):
         including repetitions.
 
         ``correction.info.meta`` contains the station coordinates, model
-        version, tide convention, SHA-256 checksums of the input files and
-        a list of prediction blocks. Each block records the start time,
-        duration, sampling interval and wave groups. Each group lists its
-        lower and upper frequencies in cycles per mean solar day, its
-        dimensionless gravimetric factor and its phase lead in degrees.
+        version, tide convention, IERS B release and coverage, SHA-256
+        checksums of the input files and a list of prediction blocks.
+        Each block records the start time, duration, sampling interval and
+        wave groups. Each group lists its lower and upper frequencies in
+        cycles per mean solar day, its dimensionless gravimetric factor and
+        its phase lead in degrees.
 
     Raises
     ------
@@ -75,8 +76,11 @@ def solid_earth_tide(time, latitude, longitude, height, *, model="pygtide"):
         does not cover the calculation, the UTC offsets disagree, or a
         wave group has an unstable gravimetric factor.
     RuntimeError
-        If the catalogue, wave groups or predicted time grid fail consistency
-        checks, or a requested correction is missing or nonfinite.
+        If the generated UT1 file, catalogue, wave groups or predicted time
+        grid fail consistency checks, the worker exits unexpectedly, or a
+        requested correction is missing or nonfinite.
+    OSError
+        If the temporary data directory or worker cannot be created.
 
     Notes
     -----
@@ -100,15 +104,17 @@ def solid_earth_tide(time, latitude, longitude, height, *, model="pygtide"):
     interpolates linearly between one-minute samples. Changing the block
     boundaries can change the dominant waves and the resulting corrections.
 
-    **Time data.** The calculation runs offline. Epochs must fall within the
-    installed final IERS Bulletin B coverage. ETERNA uses its own UT1 table,
-    which can include predicted values. The original PyGTide 0.9.7 files
-    support this calculation from 1 January 1972 through 22 November 2024.
-    The last UT1 record is needed for interpolation at the next midnight.
+    **Time data.** Daily UT1 minus UTC comes from the final IERS B series
+    in the installed ``astropy-iers-data`` package. The calculation runs
+    offline from 1 January 1972 up to, but excluding, the final UTC midnight
+    in that file. This last row provides the next interpolation endpoint.
+    Each sampled day must also have a preceding row, and ETERNA's TT minus
+    UTC must agree with ERFA throughout the grid.
 
-    **Concurrent use.** Calls to this function run serially because ETERNA
-    shares state between instances. Avoid calling PyGTide directly from
-    another thread during a prediction.
+    **Concurrent use.** Calls run serially in a reusable child process.
+    ETERNA generates its UT1 file in a temporary directory alongside copies
+    of the catalogue and time offsets. A change to the IERS B file starts
+    a fresh worker. Normal interpreter shutdown removes the temporary files.
 
     Ocean loading, pole tide and length-of-day effects are separate
     corrections. Check the contents of any existing tide correction before
@@ -143,6 +149,8 @@ def solid_earth_tide(time, latitude, longitude, height, *, model="pygtide"):
     [980999923.353, 981000011.821]
     >>> correction.info.meta["blocks"][0]["step_s"]
     3600
+    >>> correction.info.meta["earth_orientation"]["source"]
+    'IERS B'
     """
     if model != "pygtide":
         raise ValueError("The only supported solid Earth tide model is 'pygtide'")

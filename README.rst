@@ -88,12 +88,16 @@ correction yet. The zero-tide result retains permanent deformation and
 excludes ocean loading, pole tide and length-of-day effects. Calling the
 function leaves existing reductions unchanged.
 
-Predictions use the KSM03 catalogue with a grouped DDW99 response.
-``correction.info.meta`` records the model, data file checksums and wave
-groups. The calculation runs offline and checks both the installed final
-IERS Bulletin B coverage and PyGTide's own time data. With the original
-PyGTide 0.9.7 files, use UTC dates from 1 January 1972 through 22 November
-2024. PyGTide cannot represent an observation during a leap second.
+Predictions use the KSM03 catalogue with a grouped DDW99 response. The
+calculation reads final UT1 values offline from Astropy's installed IERS B
+series. Use UTC dates from 1 January 1972 through the day before the last
+midnight in that series. PyGTide cannot represent a leap-second instant.
+
+Inspect ``correction.info.meta["earth_orientation"]`` for the release and
+coverage. The metadata also record input checksums and wave groups. To get
+newer final data, update ``astropy-iers-data``. The first calculation starts
+a reusable worker and creates temporary files without changing the installed
+PyGTide package.
 
 Documentation
 -------------
