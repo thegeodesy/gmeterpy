@@ -64,13 +64,15 @@ def _field(stream, wave, quantity, unit):
     return result
 
 
-def _integrate(stream, wave, weights, excluded, regional):
+def _integrate(stream, wave, weights, excluded, regional, *, cell_area=None):
     amplitude = _field(stream, wave, b"Amplitude", b"(cm)")
     phase = _field(stream, wave, b"Phase", b"(degrees)")
     if stream.read(1):
         raise ValueError(f"Unexpected data after the DTU23 {wave} phase grid")
 
-    return integrate_heights(amplitude, phase, 999, wave, weights, excluded, regional)
+    return integrate_heights(
+        amplitude, phase, 999, wave, weights, excluded, regional, cell_area=cell_area
+    )
 
 
 def _grids(source, long_period):
@@ -103,6 +105,7 @@ def dtu23_harmonics(
     tide_gauge=None,
     local_radius_m=None,
     spherical_harmonic_degree=None,
+    mass_policy="native",
 ):
     """Calculate station gravity harmonics from DTU23 ocean elevations.
 
@@ -160,6 +163,12 @@ def dtu23_harmonics(
         to the global sea-level response. The height adjustment and
         regional and local terms remain spatial. Check convergence
         across degrees, especially near abrupt changes in ocean height.
+    mass_policy : {"native", "wet"}, optional
+        Keep the published heights by default. With ``"wet"``, subtract
+        each constituent's area-weighted complex mean over the wet nodes
+        of its source grid, including the separate RE14 grid when used.
+        The same offset applies to regional atlas samples. Local gauge
+        heights are unchanged. See `eot20_harmonics` for the assumptions.
 
     Returns
     -------
@@ -176,7 +185,7 @@ def dtu23_harmonics(
     OSError
         If an input cannot be read.
     ValueError
-        If the degree is outside the supported range. Also raised if
+        If the mass policy or degree is unsupported. Also raised if
         the atlas release, grid, geometry, shoreline or gauge inputs
         are invalid, or a required regional sample is unavailable.
 
@@ -184,9 +193,8 @@ def dtu23_harmonics(
     -----
     DTU23 provides a 1/16° mesh with two half-weight Greenwich columns.
     Amplitudes in cm and Greenwich lags g in degrees give complex heights
-    A exp(−i g) after converting g to radians. Retain the native mean
-    and exclude S1 and M4, which have no standard BLQ columns. No minor
-    tides are inferred.
+    A exp(−i g) after converting g to radians. S1 and M4 have no
+    standard BLQ columns and are excluded. No minor tides are inferred.
 
     DTU23 can include supported nodes on inland water bodies. The
     exclusion check uses the atlas mask for every wave, even at inland
@@ -235,4 +243,5 @@ def dtu23_harmonics(
         tide_gauge=tide_gauge,
         local_radius_m=local_radius_m,
         spherical_harmonic_degree=spherical_harmonic_degree,
+        mass_policy=mass_policy,
     )

@@ -261,6 +261,7 @@ $$ COLUMN ORDER: M2 S2 N2 K2 K1 O1 P1 Q1 Mf Mm Ssa
 $$ AMPLITUDES (nm/s2)
 $$ PHASES (degrees)
 $$ Ocean tide model: Synthetic atlas
+$$ Water mass policy: wet
 $$ END HEADER
 """
 BLQ_SITE = """  Site A
@@ -345,6 +346,8 @@ def test_cli_predicts_blq_gravity_at_each_drop(tmp_path, capsys, reports, body):
 
     output = capsys.readouterr().err
     assert "BLQ station 'Site A'" in output and "Synthetic atlas" in output
+    assert "water mass policy wet" in output
+    assert project.quantity("c_ocean").info.meta["mass_policy"] == "wet"
     assert "waves S2." in output
     assert sha256(blq.read_bytes()).hexdigest() in output
     assert "c_ocean uses final IERS data" in output

@@ -52,7 +52,7 @@ def _read_grid(path):
     return raw
 
 
-def _integrate(grid, wave, weights, excluded, regional):
+def _integrate(grid, wave, weights, excluded, regional, *, cell_area=None):
     """Read signed lags and the CF missing value, preserving wet zeros."""
     if (
         attribute(grid, "title") != "FES2022 tide elevations"
@@ -99,6 +99,7 @@ def _integrate(grid, wave, weights, excluded, regional):
         excluded,
         regional,
         lag_range=(-180, 180),
+        cell_area=cell_area,
     )
 
 
@@ -143,6 +144,7 @@ def fes2022b_harmonics(
     tide_gauge=None,
     local_radius_m=None,
     spherical_harmonic_degree=None,
+    mass_policy="native",
 ):
     """Calculate eleven station gravity harmonics from FES2022b ocean heights.
 
@@ -196,6 +198,12 @@ def fes2022b_harmonics(
         to the global sea-level response. The height adjustment and
         regional and local terms remain spatial. Check convergence
         across degrees, especially near abrupt changes in ocean height.
+    mass_policy : {"native", "wet"}, optional
+        Keep the published heights by default. With ``"wet"``, subtract
+        each constituent's area-weighted complex mean over the wet nodes
+        of its source grid.
+        The same offset applies to regional atlas samples. Local gauge
+        heights are unchanged. See `eot20_harmonics` for the assumptions.
 
     Returns
     -------
@@ -212,7 +220,7 @@ def fes2022b_harmonics(
     OSError
         If an input cannot be read.
     ValueError
-        If the degree is outside the supported range. Also raised if
+        If the mass policy or degree is unsupported. Also raised if
         any required file is missing, duplicated or differs from the
         supported release, or the geometry, coastline, gauge or regional
         water samples are invalid.
@@ -222,8 +230,8 @@ def fes2022b_harmonics(
     Each 1/30° grid contains amplitudes A in cm and signed Greenwich
     lags g in degrees. Use A exp(−i g) with g converted to radians.
     The fill mask distinguishes land from wet nodes of zero amplitude.
-    Both Greenwich columns receive half weight. Retain the native ocean
-    mean. No additional equilibrium, minor or load tide is added.
+    Both Greenwich columns receive half weight. No additional equilibrium,
+    minor or load tide is added.
 
     Use the same 6,371 km sphere, water density of 1,027 kg/m³, surface
     Wang PREM response in the CE frame and finite-height attraction as
@@ -264,4 +272,5 @@ def fes2022b_harmonics(
         tide_gauge=tide_gauge,
         local_radius_m=local_radius_m,
         spherical_harmonic_degree=spherical_harmonic_degree,
+        mass_policy=mass_policy,
     )

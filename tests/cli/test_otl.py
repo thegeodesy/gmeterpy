@@ -17,11 +17,11 @@ def test_selected_model_controls_coverage_constituents_and_provenance(
 
     def harmonics(path, **station):
         assert path == source
+        assert station["mass_policy"] == "wet"
         return OceanLoadingHarmonics(
             **station,
             model="Synthetic",
             method="Example",
-            mass_policy="wet",
             constituents=("SSA",),
             coefficients_uGal=(1 - 2j,),
         )
@@ -29,7 +29,17 @@ def test_selected_model_controls_coverage_constituents_and_provenance(
     example = otl._Model(harmonics, "Synthetic example", ("Example source",))
     monkeypatch.setitem(otl._MODELS, "example", example)
 
-    otl.main(["--model", "EXAMPLE", str(source), str(output), *STATION])
+    otl.main(
+        [
+            "--model",
+            "EXAMPLE",
+            str(source),
+            str(output),
+            *STATION,
+            "--mass-policy",
+            "wet",
+        ]
+    )
     table = read_blq(output)
     site = table.gravity_harmonics("Test")
 
@@ -42,10 +52,23 @@ def test_selected_model_controls_coverage_constituents_and_provenance(
     assert site.constituents == ("SSA",)
     assert site.coefficients_uGal == pytest.approx((1 - 2j,))
     assert "Example source" in table.comments
-    assert "Water mass policy: wet" in table.comments
+    assert table.comments.count("Water mass policy: wet") == 1
+    assert site.mass_policy == "wet"
     assert not any(
         "Water density" in line or "10.17882/79489" in line for line in table.comments
     )
+
+
+def test_invalid_mass_policy_leaves_no_blq(tmp_path, capsys):
+    output = tmp_path / "site.blq"
+    args = ["--model", "eot20", "absent.zip", str(output), *STATION]
+
+    with pytest.raises(SystemExit) as exc:
+        otl.main([*args, "--mass-policy", "unknown"])
+
+    assert exc.value.code == 2
+    assert "--mass-policy" in capsys.readouterr().err
+    assert not output.exists()
 
 
 @pytest.mark.parametrize("selection", [[], ["--model", "unknown"]])

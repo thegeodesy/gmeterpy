@@ -45,7 +45,7 @@ def _ocean_files(path, members):
     raise ValueError(f"Missing ocean height grid: {next(iter(remaining))}")
 
 
-def _integrate(grid, wave, weights, excluded, regional):
+def _integrate(grid, wave, weights, excluded, regional, *, cell_area=None):
     """Validate the native variables and integrate unmasked ocean heights."""
     if wave in MAJOR:
         latitude, longitude = _GOT_LAT, _GOT_LON
@@ -87,7 +87,9 @@ def _integrate(grid, wave, weights, excluded, regional):
             raise ValueError(f"Unexpected {wave} {name} field")
         fields.append(field[:])
 
-    return integrate_heights(*fields, missing, wave, weights, excluded, regional)
+    return integrate_heights(
+        *fields, missing, wave, weights, excluded, regional, cell_area=cell_area
+    )
 
 
 def re14_grid(path):
@@ -133,6 +135,7 @@ def got55_harmonics(
     tide_gauge=None,
     local_radius_m=None,
     spherical_harmonic_degree=None,
+    mass_policy="native",
 ):
     """Calculate station gravity harmonics from GOT5.5 and optional RE14.
 
@@ -193,6 +196,12 @@ def got55_harmonics(
         to the global sea-level response. The height adjustment and
         regional and local terms remain spatial. Check convergence
         across degrees, especially near abrupt changes in ocean height.
+    mass_policy : {"native", "wet"}, optional
+        Keep the published heights by default. With ``"wet"``, subtract
+        each constituent's area-weighted complex mean over the wet nodes
+        of its source grid, including the separate RE14 grid when used.
+        The same offset applies to regional atlas samples. Local gauge
+        heights are unchanged. See `eot20_harmonics` for the assumptions.
 
     Returns
     -------
@@ -210,7 +219,7 @@ def got55_harmonics(
     OSError
         If an input cannot be read.
     ValueError
-        If the degree is outside the supported range. Also raised if
+        If the mass policy or degree is unsupported. Also raised if
         the files do not match the registered products, a station or
         grid is invalid, a required shoreline or regional sample is
         missing, or the local gauge inputs are incomplete or unusable.
@@ -220,8 +229,8 @@ def got55_harmonics(
     Each atlas is integrated on its own periodic mesh (1/8° and 1/6°
     respectively). Heights in cm and Greenwich lags g in degrees give
     complex heights A exp(−i g), with g converted to radians. A valid
-    zero amplitude remains a supported ocean node. The native ocean
-    mean is retained. No minor tides are inferred.
+    zero amplitude remains a supported ocean node. No minor tides are
+    inferred.
 
     The spherical convolution uses a 6,371 km sphere, water density
     1,027 kg/m³, finite-height Newtonian attraction and the surface
@@ -265,4 +274,5 @@ def got55_harmonics(
         tide_gauge=tide_gauge,
         local_radius_m=local_radius_m,
         spherical_harmonic_degree=spherical_harmonic_degree,
+        mass_policy=mass_policy,
     )

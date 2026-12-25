@@ -76,6 +76,7 @@ def test_gravity_direction_lags_order_and_provenance(tmp_path):
 
     assert table.components == ("gravity_up",)
     assert site.point == "Site A" and site.model == "Atlas"
+    assert site.mass_policy == "unspecified"
     assert site.longitude_deg == -45 and site.latitude_deg == 48
     assert site.height_above_sea_m == 150 and site.recorded_elevation_m == 150.3
     assert site.constituents == tuple(COLUMNS.upper().split())
@@ -119,6 +120,28 @@ def test_legacy_gravity_position_and_missing_waves(tmp_path):
     assert site.height_above_sea_m == 0
     assert len(site.constituents) == 8
     assert table.stations[0].phases_deg[0][-1] == 720
+
+
+def test_mass_policy_uses_only_the_selected_station_and_header(tmp_path):
+    text = COMBINED.replace("$$ A, GRAV", "$$ Water mass policy: wet\n$$ A, GRAV")
+    text = text.replace("$$ B, GRAV", "$$ Water mass policy: native\n$$ B, GRAV")
+    table = read_text(tmp_path, text)
+
+    assert table.gravity_harmonics("A").mass_policy == "wet"
+    assert table.gravity_harmonics("B").mass_policy == "native"
+
+    shared = replace(table, comments=(*table.comments, "Water mass policy: wet"))
+    assert shared.gravity_harmonics("A").mass_policy == "wet"
+    with pytest.raises(ValueError, match="conflicting BLQ water mass policy"):
+        shared.gravity_harmonics("B")
+
+
+def test_empty_mass_policy_cannot_describe_the_solution(tmp_path):
+    text = GRAVITY.replace("$$ END HEADER", "$$ Water mass policy:\n$$ END HEADER")
+    table = read_text(tmp_path, text)
+
+    with pytest.raises(ValueError, match="water mass policy"):
+        table.gravity_harmonics()
 
 
 def test_two_sites_keep_tilts_and_select_only_gravity(tmp_path):
@@ -295,7 +318,8 @@ def test_ssa_in_reordered_gravity_table(tmp_path):
         "Gravity downward response",
     ],
 )
-def test_export_and_recover_a_gravity_solution(tmp_path, method):
+@pytest.mark.parametrize("policy", ["native", "wet", "provider convention"])
+def test_export_and_recover_a_gravity_solution(tmp_path, method, policy):
     solution = OceanLoadingHarmonics(
         point="X",
         latitude_deg=45,
@@ -303,7 +327,7 @@ def test_export_and_recover_a_gravity_solution(tmp_path, method):
         height_above_sea_m=120.5,
         model="Synthetic",
         method=method,
-        mass_policy="native",
+        mass_policy=policy,
         constituents=("SSA", "M2", "S2"),
         coefficients_uGal=(0.123 - 0.456j, -2, 0),
     )
@@ -313,7 +337,11 @@ def test_export_and_recover_a_gravity_solution(tmp_path, method):
     table = read_blq(path)
     restored = table.gravity_harmonics()
 
-    assert table.comments == (f"Integration method: {method}",)
+    assert table.comments == (
+        f"Integration method: {method}",
+        f"Water mass policy: {policy}",
+    )
+    assert restored.mass_policy == policy
     assert restored.method == method
     with pytest.raises(FileExistsError):
         write_blq(path, BLQTable.from_gravity(solution))

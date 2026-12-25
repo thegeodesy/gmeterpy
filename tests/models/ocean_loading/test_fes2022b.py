@@ -87,20 +87,39 @@ def test_signed_lags_and_antipodal_half_cells(atlas):
         assert dict(site.source_sha256)[f"{wave.lower()}_fes2022.nc"] == digest
 
 
+def test_wet_mean_uses_signed_phases_and_the_fill_mask(atlas):
+    area = np.sin(np.pi / 8) / 8
+    west = _convolution.gravity_weights(2.0, area, 250)
+    east = _convolution.gravity_weights(np.sqrt(2), area, 250)
+    expected = np.r_[5j * np.arange(1, 11), -55] * (west - east)
+
+    site = fes2022b_harmonics(atlas, **STATION, mass_policy="wet")
+
+    assert site.mass_policy == "wet"
+    np.testing.assert_allclose(site.coefficients_uGal, expected, atol=1e-14, rtol=0)
+
+
 @pytest.mark.parametrize("degree", [None, 3])
-def test_cli_mixed_files_preserve_source_and_prediction(atlas, tmp_path, degree):
+@pytest.mark.parametrize("policy", ["native", "wet"])
+def test_cli_mixed_files_preserve_source_and_prediction(
+    atlas, tmp_path, degree, policy
+):
     _compress(atlas / "m2_fes2022.nc")
     (atlas / "sa_fes2022.nc").write_bytes(b"outside BLQ")
     output = tmp_path / "site.blq"
-    direct = fes2022b_harmonics(atlas, **STATION, spherical_harmonic_degree=degree)
+    direct = fes2022b_harmonics(
+        atlas, **STATION, spherical_harmonic_degree=degree, mass_policy=policy
+    )
     extra = [] if degree is None else ["--spherical-harmonics", str(degree)]
 
-    otl.main([*ARGS, str(atlas), str(output), *extra])
+    otl.main([*ARGS, str(atlas), str(output), "--mass-policy", policy, *extra])
     table = read_blq(output)
     restored = table.gravity_harmonics("Test")
 
     assert set(restored.constituents) == set(WAVES)
     assert table.model == "FES2022b"
+    assert restored.mass_policy == policy
+    assert table.comments.count(f"Water mass policy: {policy}") == 1
     assert restored.method == direct.method
     assert table.comments.count(f"Integration method: {direct.method}") == 1
     assert ("Spherical harmonics" in direct.method) == (degree is not None)
@@ -114,15 +133,17 @@ def test_cli_mixed_files_preserve_source_and_prediction(atlas, tmp_path, degree)
 
     epochs = Time(["2013-07-01", "2020-01-01"], scale="utc")
     correction = ocean_loading(epochs, restored)
+    assert correction.info.meta["mass_policy"] == policy
     assert correction.info.meta["attribution"] == direct.attribution
     np.testing.assert_allclose(
         correction.value, ocean_loading(epochs, direct).value, atol=1e-13, rtol=0
     )
 
 
-def test_supported_zero_requires_coastline(atlas):
+@pytest.mark.parametrize("policy", ["native", "wet"])
+def test_supported_zero_requires_coastline(atlas, policy):
     with pytest.raises(ValueError, match="water near the station"):
-        fes2022b_harmonics(atlas, **dict(STATION, longitude_deg=90))
+        fes2022b_harmonics(atlas, **dict(STATION, longitude_deg=90), mass_policy=policy)
 
 
 @pytest.mark.parametrize(

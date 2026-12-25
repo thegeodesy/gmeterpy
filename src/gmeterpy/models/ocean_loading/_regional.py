@@ -68,13 +68,15 @@ class RegionalWater:
     local: "LocalAttraction | None"
     inner_height: np.ndarray | None
 
-    def integrate(self, heights, wave, *, support=None):
+    def integrate(self, heights, wave, *, support=None, mean=0j):
         """Integrate one wave and report the largest sample distance in km.
 
         `heights` holds the selected latitude rows at all atlas longitudes,
         in complex centimetres. An explicit boolean `support` mask of
         the same shape retains genuine wet zeros. Without it, zero marks
         missing data as in EOT20. Support can differ among constituents.
+        Subtract the source grid's complex wet-area mean in centimetres
+        only from sampled atlas heights, leaving gauge observations intact.
         """
         replacement = self.local.effects_uGal.get(wave) if self.local else None
         if not self.weights.size:
@@ -100,6 +102,9 @@ class RegionalWater:
         distance, index = tree.query(self.locations)
 
         samples = local[i, j][index]
+        if mean:
+            samples = samples - mean
+
         value = self.weights @ samples
         if replacement is not None:
             value += replacement - self.inner_height @ samples
