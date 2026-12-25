@@ -83,11 +83,15 @@ class GABLProject(Readings):
         if "units" not in kwargs:
             kwargs["units"] = _units
 
+        # Raw drops need the instrument models when fitted. For an existing
+        # table, let Readings retain its supplied or inferred corrections.
+        if not args and kwargs.get("data") is None:
+            kwargs.setdefault("corrections", _corrections)
+
         super().__init__(*args, **kwargs)
 
         self._drops = drops
         self._set = None
-        self._corrections = kwargs.pop("corrections", _corrections)
 
         self._path = None
 

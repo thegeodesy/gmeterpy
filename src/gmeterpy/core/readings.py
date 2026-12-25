@@ -15,31 +15,23 @@ class Readings:
 
     def __init__(self, data=None, meta=None, units=None, corrections=None, **kwargs):
 
-        if data is not None:
-            self._data = data
-        else:
-            self._data = pd.DataFrame()
+        self._data = pd.DataFrame() if data is None else data.copy()
 
         if meta is None:
             self._meta = {}
         else:
             self._meta = meta
 
-        self._corrections = corrections
-
         if corrections is None:
             self._corrections = {
                 key: (key, {}) for key in self._data.columns if "c_" in key
             }
         else:
-            self._corrections = corrections
+            self._corrections = copy.deepcopy(corrections)
 
         self._proc = kwargs.pop("proc", {})
 
-        if units is None:
-            self.units = {}
-        else:
-            self.units = units
+        self.units = {} if units is None else units.copy()
 
         if not self._data.empty:
             self._update_g_result()
