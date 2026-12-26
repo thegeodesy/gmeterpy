@@ -1,71 +1,71 @@
-"""Correction due to the finite speed of light for absolute gravimeters.
-
-This module contatins functions for calculation of the correction due to the
-finite speed of light to the free-fall absolute gravity measurements.
-It is also known as a Doppler-shift correction.
-
-"""
+"""Finite travel time of the optical signal in absolute gravimetry."""
 
 import gmeterpy.constants as const
 import gmeterpy.units as u
+
+LIGHT_SAMPLING = ("esd", "est")
 
 
 @u.quantity_input(gravity=u.m / u.s**2, initial_velocity=u.m / u.s, drop_duration=u.s)
 def finite_speed_of_light_correction(
     gravity, initial_velocity, drop_duration, beam_splitter_above=False, schema="est"
 ):
-    r"""Correction due to the finite speed of light.
+    r"""Calculate the additive light-time correction to fitted downward gravity.
 
-    This is the correction due to the finite speed of light
-    either for levels equally spaced in time (EST) or in
-    distance (ESD).
+    Apply this term once to gravity fitted using reception times. Omit it
+    when crossing times have already been corrected for light travel.
 
     Parameters
     ----------
     gravity : ~astropy.units.Quantity
-        Gravity from the solution of free fall equation.
+        Fitted acceleration, positive downwards, convertible to m/s².
     initial_velocity : ~astropy.units.Quantity
-        Initial velocity of the drop.
+        Downward velocity at the first retained crossing, in speed units.
     drop_duration : ~astropy.units.Quantity
-        Drop duration.
+        Positive elapsed time from the first to the last retained crossing.
     beam_splitter_above : bool, optional
-        Indicates whether beam splitter positioned above
-        (True) or below (False) the test body.
-        Default is False.
-    schema : {'est', 'esd'}, optional
-        Controls what kind of schema is used in gravimeter.
-
-        * 'est' for multi-levels equally spaced in time.
-        * 'esd' for multi-levels equally spaced in distance.
-
-        Default is `est`.
+        True for a splitter above the falling reflector. The default
+        False places it below, giving a negative correction for a fall.
+    schema : {"est", "esd"}, optional
+        Sample levels equally spaced in time (EST, the generic default)
+        or distance (ESD). Choose the spacing of the fitted observations.
 
     Returns
     -------
-    fsol: ~astropy.units.Quantity
-        Correction due to the finite speed of light.
+    ~astropy.units.Quantity
+        Signed acceleration to add to the fit, with the broadcast shape
+        of the three physical inputs. Metadata records the sampling
+        schema and optical geometry.
+
+    Raises
+    ------
+    ValueError
+        If the sampling schema is unknown.
 
     Notes
     -----
-    The correction due to the finite speed of light for levels equally spaced in
-    time (EST) equals [1]_:
+    For an unweighted quadratic trajectory fit, the first-order correction
+    is :math:`\pm 3g(v_0 + g C_1)/c`, positive for a splitter above.
+    EST uses :math:`C_1=T/2`. ESD uses the dense-level limit with the
+    fitted initial velocity [1]_. The simplification :math:`4T/7` applies
+    only at zero initial velocity. Sparse levels and robust weighting
+    can require a correction at each crossing.
 
-    .. math:: \Delta g = \pm\dfrac{3}{c} g_0 (v_0 + \dfrac{1}{2} g_0 * T)
-
-    where :math:`c` is the speed of light, :math:`g_0,v_0` are the gravity
-    value and initial velocity derived from the solution of free fall equation,
-    :math:`T` is the drop duration. The upper or lower sign before the equation
-    corresponds to the beam splitter positioned above or below the test body,
-    respectively.
-
-    For other schemas see the reference article [1]_.
-
-    Reference
-    ---------
+    References
+    ----------
     .. [1] Nagornyi VD, Zanimonskiy YM, Zanimonskiy YY (2011) Correction due to
-       the finite speed of light in absolute gravimeters. Metrologia 48:101–113.
-       doi: 10.1088/0026-1394/48/3/004
+       the finite speed of light in absolute gravimeters. Metrologia 48:101–113,
+       equations 39–41. doi: 10.1088/0026-1394/48/3/004
 
+    Examples
+    --------
+    >>> from astropy import units as u
+    >>> from gmeterpy.meters.freefall import finite_speed_of_light_correction
+    >>> correction = finite_speed_of_light_correction(
+    ...     9.81 * u.m / u.s**2, 0.45 * u.m / u.s, 0.2359014785 * u.s, schema="esd"
+    ... )
+    >>> float(correction.to_value(u.uGal).round(3))
+    -16.618
     """
     sign = 1 if beam_splitter_above else -1
 
@@ -87,8 +87,15 @@ def finite_speed_of_light_correction(
         )
         c1 = c1_u / c1_d
     else:
-        raise ValueError(f"{schema} is not valid schema")
+        raise ValueError(
+            f"Unknown light sampling {schema!r}. Choose one of {LIGHT_SAMPLING}."
+        )
 
     fsol = sign * 3 * g0 / const.c * (v0 + g0 * c1)
 
+    fsol.info.meta = {
+        "effect": "finite_speed_of_light",
+        "schema": schema,
+        "beam_splitter_above": beam_splitter_above,
+    }
     return fsol

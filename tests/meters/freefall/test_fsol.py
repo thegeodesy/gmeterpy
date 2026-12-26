@@ -7,7 +7,40 @@ import numpy as np
 import pytest
 
 import gmeterpy.units as u
-from gmeterpy.meters.freefall import finite_speed_of_light_correction
+from gmeterpy.meters.freefall import FreeFallDrop, finite_speed_of_light_correction
+
+
+@pytest.mark.parametrize("above", [False, True])
+def test_light_sampling_against_simulated_reception_times(above):
+    """Recover known gravity by timing the same fall on two sampling grids."""
+    g, v = 9.81, 0.45  # m/s² and m/s, positive downwards
+    distance = np.arange(5702) * 66.5e-6
+    time = 2 * distance / (v + np.sqrt(v**2 + 2 * g * distance))
+    uniform = np.linspace(0, time[-1], len(time))
+    sign = 1 if above else -1
+
+    # A constant path cancels from elapsed times. The variable return
+    # path shortens during the fall if the splitter is below the reflector.
+    for schema, elapsed, position in (
+        ("esd", time, distance),
+        ("est", uniform, v * uniform + g * uniform**2 / 2),
+    ):
+        recorded = elapsed + sign * position / 299_792_458
+        fit = FreeFallDrop(recorded, position).fit().results
+        inputs = (fit["g0"] * u.uGal, fit["v0"] * u.m / u.s, recorded[-1] * u.s)
+        correction = finite_speed_of_light_correction(
+            *inputs, beam_splitter_above=above, schema=schema
+        )
+        corrected = fit["g0"] + correction.to_value(u.uGal)
+
+        # The continuum ESD expression misses the finite grid by 0.002 µGal.
+        assert corrected == pytest.approx(g * 1e8, rel=0, abs=0.0022)
+        if schema == "esd":
+            historical = finite_speed_of_light_correction(
+                *inputs, beam_splitter_above=above
+            )
+            bias = fit["g0"] + historical.to_value(u.uGal) - g * 1e8
+            assert bias == pytest.approx(-sign * 0.839675, abs=0.0002)
 
 
 def test_finite_speed_of_light_correction():

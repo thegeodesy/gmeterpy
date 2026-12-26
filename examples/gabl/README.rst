@@ -32,8 +32,8 @@ The example produces the following summary, with gravity rounded to
 
    DEMO | EOT20 v1.0.0 | full admittance (342 lines)
    Ocean correction from -1.04 to +1.00 µGal
-   With loading     980999909.30 µGal  (79 accepted, 1 rejected)
-   Without loading  980999909.34 µGal  (79 accepted, 1 rejected)
+   With loading     980999908.46 µGal  (79 accepted, 1 rejected)
+   Without loading  980999908.50 µGal  (79 accepted, 1 rejected)
    Change in reported gravity -0.04 µGal
 
 Process the drops in Python
@@ -62,6 +62,26 @@ The procedure leaves the existing reports untouched. Inspect
 ``project.data`` for the UTC drop table, including rejected drops. Pass
 ``notify=print`` for correction and direction messages. The lower-level
 ``process_occupation`` function accepts previously computed group means.
+
+Reproduce earlier light-time corrections
+----------------------------------------
+
+GABL records elapsed times at fixed distance increments. Ordinary
+least-squares fits now use the equal-distance (ESD) approximation for
+``c_dop``, the signed correction for the finite speed of light. It assumes
+a beam splitter below the falling reflector. The correction uses the
+velocity and duration of the retained part of each trajectory.
+
+For the earlier equal-time (EST) approximation, pass
+``light_sampling="est"`` to ``process_project`` or ``project.proc_drops``,
+use ``--light-sampling est`` with ``gabl``, or set ``light_sampling = est``
+under ``[ProjectParams]``. This restores the example's previous result of
+980999909.30 µGal with loading. Check the selected method with
+``project.quantity("c_dop").info.meta["schema"]``.
+
+Both formulas assume equally weighted observations. Robust fits retain
+EST by default. The ESD formula approximates a dense set of crossings
+and can lose accuracy when very few remain after trimming.
 
 Read the results
 ----------------
