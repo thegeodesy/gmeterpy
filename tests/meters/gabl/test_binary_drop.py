@@ -222,7 +222,7 @@ def test_binary_error_precedes_later_discovery_failure(tmp_path):
         load_from_path(tmp_path)
 
 
-def test_drop_sources_survive_sorting_fitting_and_splitting(tmp_path):
+def test_inventory_preserves_identity_through_fitting_and_splitting(tmp_path):
     parent = tmp_path / "A North"
     north = write_session(parent)
     south = write_session(parent / "nested" / "South", "South")
@@ -237,49 +237,93 @@ def test_drop_sources_survive_sorting_fitting_and_splitting(tmp_path):
     ):
         project = GABLProject.load(tmp_path, timezone=1.5)
 
-    raw = project.get_drops(accepted=False)
-    sources = [drop._gabl_source for drop in raw]
+    # Move the input tree before the first lookup. All paths and metadata
+    # must come from the original observations, even after fitting.
+    parent.rename(tmp_path / "moved")
+    inventory = project.inventory
+
     assert headers.call_count == 2
-    assert binaries.call_count == len(raw) == 3
-    assert sources[0].nn == 3
-    assert [drop._meta["time"] for drop in raw] == [
+    assert binaries.call_count == len(inventory) == 3
+    assert inventory.id.is_unique
+    assert inventory.id.iloc[0] == ("A_North", 1, 3)
+    assert inventory.npoints.tolist() == [5702] * 3
+    assert inventory.time.tolist() == [
         datetime(2025, 1, 1, 10, 29, 50),
         datetime(2025, 1, 1, 10, 30),
         datetime(2025, 1, 1, 10, 30),
     ]
+
     # Equal epochs keep their discovery order. Numbering can have gaps
     # within a session and restart under a nearer header.
     decoded = [
-        call.args[0].relative_to(tmp_path.resolve()) for call in binaries.call_args_list
+        call.args[0].relative_to(tmp_path.resolve()).as_posix()
+        for call in binaries.call_args_list
     ]
-    decoded.remove(sources[0].binary)
-    assert [source.binary for source in sources[1:]] == decoded
-    assert {(s.seance, s.series, s.nn): (s.binary, s.header) for s in sources} == {
-        ("A_North", 1, 1): (
-            Path("A North/Series001/singledrop1"),
-            Path("A North/Seance.INI"),
-        ),
-        ("A_North", 1, 3): (
-            Path("A North/Series001/SingleDrop003"),
-            Path("A North/Seance.INI"),
-        ),
+    decoded.remove(inventory.source.iloc[0])
+    assert inventory.source.iloc[1:].tolist() == decoded
+    assert {row.id: (row.source, row.header) for row in inventory.itertuples()} == {
+        ("A_North", 1, 1): ("A North/Series001/singledrop1", "A North/Seance.INI"),
+        ("A_North", 1, 3): ("A North/Series001/SingleDrop003", "A North/Seance.INI"),
         ("South", 1, 1): (
-            Path("A North/nested/South/Series001/SingleDrop001"),
-            Path("A North/nested/South/seance.ini"),
+            "A North/nested/South/Series001/SingleDrop001",
+            "A North/nested/South/seance.ini",
         ),
     }
 
-    project.proc_drops(before=2, progress=False)
-    assert not {"binary", "header", "_gabl_source"}.intersection(project.data)
+    project.proc_drops(before=2, after=3, progress=False)
+    project.data = project.data.iloc[::-1].copy()
+
+    assert not {"id", "source", "binary", "header", "_gabl_source"}.intersection(
+        project.data
+    )
+    pd.testing.assert_frame_equal(project.inventory, inventory, check_exact=True)
+
     groups = project.split("seance")
     assert len(groups) == 2
     for group in groups:
-        fits = group.get_drops(accepted=False)
-        rows = group.data[["_drop_index", "seance", "series", "nn"]]
-        for index, seance, series, number in rows.itertuples(index=False, name=None):
-            source = fits[index].model._gabl_source
-            assert source in sources
-            assert (source.seance, source.series, source.nn) == (seance, series, number)
+        rows = group.data[["seance", "series", "nn"]]
+        expected = inventory[inventory.seance == rows.seance.iloc[0]].iloc[::-1]
+        actual = group.inventory
+        pd.testing.assert_frame_equal(
+            actual, expected.reset_index(drop=True), check_exact=True
+        )
+        assert actual.iloc[group.data["_drop_index"]].id.tolist() == list(
+            rows.itertuples(index=False, name=None)
+        )
+
+
+def test_inventory_is_detached_from_observations_and_results(tmp_path, short_session):
+    project = GABLProject.load(tmp_path)
+    original = project.inventory
+
+    with pytest.raises(AttributeError):
+        project.inventory = original
+    edited = project.inventory
+    edited.loc[0, "source"] = "renamed"
+    edited.loc[0, "nn"] = 4
+    edited.drop(index=1, inplace=True)
+
+    pd.testing.assert_frame_equal(project.inventory, original, check_exact=True)
+    project.proc_drops(progress=False)
+    project.data.loc[:, "nn"] = 0
+    pd.testing.assert_frame_equal(project.copy().inventory, original, check_exact=True)
+
+
+def test_inventory_does_not_invent_missing_provenance(tmp_path):
+    meta = {"seance": "North", "series": 2, "nn": 7}
+    drop = FreeFallDrop(np.arange(4), np.arange(4), meta=meta)
+    partial = pd.Series({**meta, "nn": pd.NA})
+    unidentified = FreeFallDrop(np.arange(4), np.arange(4), meta=partial)
+
+    inventory = GABLProject([drop, unidentified]).inventory
+
+    assert inventory.id.tolist() == [("North", 2, 7), None]
+    assert inventory[["source", "header", "time", "npoints"]].isna().all().all()
+
+    table = pd.DataFrame({"g": [981000000.0]}, index=[pd.Timestamp("2025-01-01")])
+    for project in (GABLProject.load(tmp_path), GABLProject(data=table)):
+        assert project.inventory.empty
+        assert project.inventory.columns.equals(inventory.columns)
 
 
 def test_session_identity_collision(tmp_path):
@@ -741,6 +785,13 @@ def test_process_project_and_cli_share_the_same_reduction(
     assert rejected.values.tolist() == [[2, 3]]
     assert len(project.get_drops()) == 23
     assert len(project.get_drops(accepted=False)) == 24
+
+    inventory = project.inventory
+    assert len(inventory) == 24
+    rejected_index = rows.loc[~rows.accepted, "_drop_index"].item()
+    assert inventory.iloc[rejected_index].id == ("data", 2, 3)
+    assert inventory.iloc[rejected_index].source == "Series002/SingleDrop003"
+
     accepted = rows.loc[rows.accepted, "g_result"]
     final = project.occupation.final.iloc[0]
     assert final.g_result == pytest.approx(accepted.mean(), rel=0, abs=1e-6)
