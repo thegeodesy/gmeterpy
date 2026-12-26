@@ -28,6 +28,8 @@ assert callable(gm.io.read_prolet)
 assert callable(gm.io.read_tsf)
 assert callable(gm.models.ocean_loading.ocean_loading)
 assert callable(gm.meters.gabl.corrections.ocean_loading)
+assert callable(gm.meters.gabl.process_project)
+assert "gmeterpy.cli.gabl" not in sys.modules
 assert "gmeterpy.models.tides._pygtide" not in sys.modules
 assert "gmeterpy.plotting.absolute" not in sys.modules
 """

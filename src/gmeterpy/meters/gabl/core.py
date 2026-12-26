@@ -259,7 +259,7 @@ class GABLProject(Readings):
             data = list(filter(lambda x: x._model._meta["accepted"], data))
         return data
 
-    def proc_drops(self, before=0, after=0, **kwargs):
+    def proc_drops(self, before=0, after=0, *, progress=True, **kwargs):
         """Fit the trajectories and prepare one row per drop for correction.
 
         Parameters
@@ -267,6 +267,8 @@ class GABLProject(Readings):
         before, after : int, optional
             Numbers of samples to discard at the start and end of each
             trajectory. Both default to zero.
+        progress : bool, optional
+            Show the fitting progress bar on standard error (default True).
         **kwargs
             Arguments for `FreeFallDrop.fit`, including the adjustment
             method (``model="OLS"`` by default) and vertical gradient.
@@ -313,7 +315,9 @@ class GABLProject(Readings):
         processing._reviewed_drops(headers, ["azimuth", "seance", "series"])
 
         data = []
-        for nn, drop in tqdm(enumerate(self._drops), total=len(self._drops)):
+        for nn, drop in tqdm(
+            enumerate(self._drops), total=len(self._drops), disable=not progress
+        ):
             drop.truncate(before, after)
             drop = drop.fit(**kwargs)
             data.append(pd.Series({**drop.results, **drop._model._meta}))
@@ -711,6 +715,44 @@ class GABLProject(Readings):
         )
         self._set._decisions = self._drop_decisions().copy()
         return self
+
+    @property
+    def group_means(self):
+        """Group estimates and accepted and rejected counts from the last mean.
+
+        Returns
+        -------
+        pandas.DataFrame or None
+            One row per group, including fully rejected groups. Gravity and
+            its standard error are in µGal. Returns None before averaging
+            or after a correction change or a new screening. Treat the
+            returned table as read-only.
+        """
+        return None if self._set is None else self._set._data
+
+    @property
+    def occupation(self):
+        """Return the occupation estimates at the precision used in the reduction.
+
+        Returns
+        -------
+        OccupationResult or None
+            Session (when available), azimuth, direction and final estimates
+            in µGal, with the direction comparison when both contribute.
+            Returns None until the current group means have been processed.
+            The tables are shared with the reports. Treat them as read-only.
+        """
+        groups = self._set
+        if groups is None or groups._final is None:
+            return None
+
+        return processing.OccupationResult(
+            groups._seances,
+            groups._azimuths,
+            groups._directions,
+            groups._t_test,
+            groups._final,
+        )
 
     def get_residuals(self, by=None):
         if by is None:

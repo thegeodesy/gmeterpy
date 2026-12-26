@@ -9,34 +9,8 @@ import sys
 from contextlib import chdir
 from pathlib import Path
 
-from astropy import units as u
-
-from gmeterpy.io import read_blq, read_prolet
-from gmeterpy.io.prolet import PROLET_OCEAN_MODES
-from gmeterpy.meters.gabl import GABLProject, corrections
-from gmeterpy.models.ocean_loading._admittance import (
-    ADMITTANCE_MODES,
-    resolve_admittance,
-)
-from gmeterpy.models.polar_motion import get_polar_motion_auto
-
-_GROUPS = {
-    "series": ["azimuth", "seance", "series"],
-    "seance": ["azimuth", "seance"],
-    "azimuth": ["azimuth"],
-}
-_IERS = ("final", "rapid", "predicted")
-_CHOICES = {
-    "tide_model": ("prolet", "pygtide"),
-    "prolet_ocean": PROLET_OCEAN_MODES,
-    "polar_model": ("legacy", "iers"),
-    "tide_iers": _IERS,
-    "ocean_iers": _IERS,
-    "ocean_admittance": ADMITTANCE_MODES,
-    "polar_iers": _IERS,
-    "reject_by": _GROUPS,
-    "mean_by": _GROUPS,
-}
+from gmeterpy.meters.gabl import process_project
+from gmeterpy.meters.gabl.workflow import CHOICES, GROUPS
 
 
 def _config_defaults(path):
@@ -131,13 +105,13 @@ values. Predicted also permits forecasts.""",
     )
     models.add_argument(
         "--tide-model",
-        choices=_CHOICES["tide_model"],
+        choices=CHOICES["tide_model"],
         default="prolet",
         help="solid Earth tide source (default prolet)",
     )
     models.add_argument(
         "--prolet-ocean",
-        choices=_CHOICES["prolet_ocean"],
+        choices=CHOICES["prolet_ocean"],
         help="Use embedded for BODY with loading, separate for BODY without "
         "loading plus Ocean or BLQ, or replay for the historical BODY and "
         "Ocean pair even if they overlap.",
@@ -151,7 +125,7 @@ values. Predicted also permits forecasts.""",
     )
     models.add_argument(
         "--ocean-admittance",
-        choices=_CHOICES["ocean_admittance"],
+        choices=CHOICES["ocean_admittance"],
         help="auto (default) uses full with all eight principal waves and "
         "at least one of Mm, Mf or Ssa, short with just the eight, and off "
         "otherwise. Choose off for supplied waves only, short for 263 lines "
@@ -177,24 +151,24 @@ values. Predicted also permits forecasts.""",
     )
     models.add_argument(
         "--polar-model",
-        choices=_CHOICES["polar_model"],
+        choices=CHOICES["polar_model"],
         default="legacy",
         help="historical automatic pole lookup (default) or offline IERS poles "
         "with geocentric station geometry",
     )
     models.add_argument(
         "--tide-iers",
-        choices=_CHOICES["tide_iers"],
+        choices=CHOICES["tide_iers"],
         help="UT1 data permitted for PyGTide (default final)",
     )
     models.add_argument(
         "--ocean-iers",
-        choices=_CHOICES["ocean_iers"],
+        choices=CHOICES["ocean_iers"],
         help="UT1 data permitted for --ocean-blq (default final)",
     )
     models.add_argument(
         "--polar-iers",
-        choices=_CHOICES["polar_iers"],
+        choices=CHOICES["polar_iers"],
         help="pole data permitted for --polar-model iers (default final)",
     )
 
@@ -211,14 +185,14 @@ values. Predicted also permits forecasts.""",
     processing.add_argument(
         "--reject-by",
         type=str.lower,
-        choices=_CHOICES["reject_by"],
+        choices=CHOICES["reject_by"],
         default="series",
         help="group drops for screening (default series)",
     )
     processing.add_argument(
         "--mean-by",
         type=str.lower,
-        choices=_CHOICES["mean_by"],
+        choices=CHOICES["mean_by"],
         default="series",
         help="group drops for averaging (default series)",
     )
@@ -243,222 +217,48 @@ def _validate_args(parser, args):
         parser.error("--sigma must be finite and positive")
 
     # argparse type-converts string defaults but skips its choices check.
-    for key, choices in _CHOICES.items():
+    for key, choices in CHOICES.items():
         value = getattr(args, key)
         if value is not None and value not in choices:
             parser.error(f"invalid {key} in ProjectParams: {value!r}")
 
-    if args.tide_model == "prolet" and args.tide is None:
-        parser.error("supply --tide FILE or select --tide-model pygtide")
-    if args.tide is not None and not args.tide.is_file():
-        parser.error(f"PROLET file not found: {args.tide}")
-    if args.tide_iers and args.tide_model != "pygtide":
-        parser.error("--tide-iers requires --tide-model pygtide")
-    if args.polar_iers and args.polar_model != "iers":
-        parser.error("--polar-iers requires --polar-model iers")
-
-    if args.ocean_blq is None:
-        for key in (
-            "ocean_admittance",
-            "ocean_station",
-            "ocean_height",
-            "ocean_recorded_elevation",
-            "ocean_iers",
-        ):
-            if getattr(args, key) is not None:
-                parser.error(f"--{key.replace('_', '-')} requires --ocean-blq")
-    else:
-        if args.tide_model == "pygtide" and args.tide is not None:
-            parser.error(
-                "with PyGTide choose either --tide or --ocean-blq for ocean loading"
-            )
-        if not args.ocean_blq.is_file():
-            parser.error(f"BLQ file not found: {args.ocean_blq}")
-        if args.ocean_admittance is None:
-            args.ocean_admittance = "auto"
-
-    height = args.ellipsoidal_height
-    if args.tide_model == "pygtide" or args.polar_model == "iers":
-        if height is None or not math.isfinite(height):
-            parser.error("supply a finite --ellipsoidal-height in metres")
-        if args.tide_model == "pygtide" and not -500 <= height <= 5000:
-            parser.error(
-                "PyGTide requires --ellipsoidal-height between -500 and 5000 m"
-            )
-    if not math.isfinite(args.timezone):
-        parser.error("--timezone must be a finite number of hours")
-    if not args.path.is_dir():
-        parser.error(f"GABL directory not found: {args.path}")
-
-    if args.tide_model == "pygtide":
-        if args.prolet_ocean is not None:
-            parser.error("--prolet-ocean applies only to PROLET BODY")
-    elif args.ocean_blq is not None and args.prolet_ocean != "separate":
-        parser.error(
-            "PROLET BODY with --ocean-blq requires --prolet-ocean separate. "
-            "First confirm that BODY excludes ocean loading."
-        )
-    elif args.prolet_ocean is None:
-        parser.error(
-            "Declare --prolet-ocean embedded if BODY includes loading or separate "
-            "if it excludes loading. Use replay only to reproduce the historical "
-            "BODY and Ocean pair, which may count loading twice."
-        )
-
-
-def _blq_harmonics(args):
-    """Select and validate one gravity solution before fitting the drops."""
-    if args.ocean_blq is None:
-        return None
-
-    table = read_blq(args.ocean_blq)
-    if "gravity_up" not in table.components:
-        raise ValueError("--ocean-blq requires a gravity or gravity+tilt table")
-    if len(table.stations) > 1 and args.ocean_station is None:
-        raise ValueError("Select a BLQ station with --ocean-station NAME")
-    if args.ocean_height is None and any(
-        site.height_m is None and args.ocean_station in (None, site.name)
-        for site in table.stations
-    ):
-        raise ValueError("Supply --ocean-height M for a BLQ station without height")
-
-    harmonics = table.gravity_harmonics(
-        args.ocean_station,
-        height_above_sea_m=args.ocean_height,
-        recorded_elevation_m=args.ocean_recorded_elevation,
-    )
-    resolve_admittance(harmonics.constituents, args.ocean_admittance)
-    return harmonics
-
-
-def _report_sources(project):
-    """Report the active station solution and actual IERS quality for each model."""
-    for name in ("c_tide", "c_ocean", "c_polar"):
-        if name not in project.corrections:
-            continue
-        metadata = project.quantity(name).info.meta
-        if not metadata or "earth_orientation" not in metadata:
-            continue
-
-        if name == "c_ocean":
-            print(
-                f"c_ocean uses BLQ station {metadata['point']!r}, "
-                f"model {metadata['model']}, sensor height "
-                f"{metadata['height_above_sea_m']:g} m, "
-                f"water mass policy {metadata['mass_policy']}, "
-                f"waves {', '.join(metadata['constituents'])}.",
-                file=sys.stderr,
-            )
-            print(f"BLQ SHA-256 {metadata['source_sha256']['blq']}", file=sys.stderr)
-            if metadata["requested_admittance"] == "auto":
-                print(
-                    f"Automatic ocean admittance selected {metadata['admittance']}.",
-                    file=sys.stderr,
-                )
-            if metadata["admittance"] != "off":
-                print(
-                    f"Ocean admittance {metadata['admittance']}, "
-                    f"{metadata['line_count']} lines, {metadata['potential_catalogue']}, "
-                    f"{metadata['nodal']}.",
-                    file=sys.stderr,
-                )
-                if metadata["ssa_inferred"]:
-                    print(
-                        "Ssa inferred from the supplied long periods.", file=sys.stderr
-                    )
-
-        status = metadata["earth_orientation"]["status"]
-        print(f"{name} uses {status} IERS data.", file=sys.stderr)
+    if args.ocean_blq is not None and args.ocean_admittance is None:
+        args.ocean_admittance = "auto"
 
 
 def _process(args):
-    harmonics = _blq_harmonics(args)
-
-    meta = {"sid": args.station_id, "baro_factor": args.baro_factor}
-    # Preserve session labels for the single-station check unless overridden.
-    if args.station:
-        meta["station"] = args.station
-    if args.lat is not None:
-        meta["lat"] = args.lat
-    if args.lon is not None:
-        meta["lon"] = args.lon
-    if args.elev is not None:
-        meta["height"] = args.elev
-
-    project = GABLProject.load(args.path, add_to_meta=meta, timezone=args.timezone)
-    if not project.get_drops(accepted=False):
-        raise ValueError(f"No GABL drops found in {args.path}")
-    project.proc_drops(args.tdb, args.tda, model=args.drop_model)
-
-    if args.tide_model == "pygtide" or args.polar_model == "iers":
-        station = dict(
-            time="time",
-            latitude="lat",
-            longitude="lon",
-            ellipsoidal_height=args.ellipsoidal_height * u.m,
-        )
-
-    if args.tide_model == "pygtide":
-        project.set_correction(
-            "c_tide",
-            corrections.solid_earth_tide,
-            **station,
-            earth_orientation=args.tide_iers or "final",
-        )
-    else:
-        body = read_prolet(args.tide, "solid", ocean_loading=args.prolet_ocean)
-        project.set_correction("c_tide", body)
-
-        if args.prolet_ocean == "replay":
-            print(
-                "Historical PROLET replay uses BODY and Ocean together. "
-                "This may count ocean loading twice.",
-                file=sys.stderr,
-            )
-        elif args.prolet_ocean == "separate":
-            print("PROLET BODY declared to exclude ocean loading.", file=sys.stderr)
-
-    if args.prolet_ocean == "embedded":
-        print("Ocean loading included in PROLET BODY only.", file=sys.stderr)
-    elif harmonics is not None:
-        project.set_correction(
-            "c_ocean",
-            corrections.ocean_loading,
-            time="time",
-            latitude="lat",
-            longitude="lon",
-            elevation="height",
-            harmonics=harmonics,
-            earth_orientation=args.ocean_iers or "final",
-            admittance=args.ocean_admittance,
-        )
-    elif args.tide is not None:
-        project.set_correction("c_ocean", read_prolet(args.tide, "ocean"))
-    else:
-        print(
-            "Ocean loading omitted. Supply --ocean-blq FILE or --tide FILE.",
-            file=sys.stderr,
-        )
-
-    if args.polar_model == "iers":
-        project.set_correction(
-            "c_polar",
-            corrections.polar_motion,
-            **station,
-            earth_orientation=args.polar_iers or "final",
-        )
-    else:
-        xp, yp = get_polar_motion_auto(project.data.jd.to_numpy())
-        project.add_quantity_column("xp", xp)
-        project.add_quantity_column("yp", yp)
-
-    _report_sources(project)
-    project.filter(by=_GROUPS[args.reject_by], sigma=args.sigma)
-    project.mean(by=_GROUPS[args.mean_by])
-    project._set.proc()
-    for note in project._set._direction_notes():
-        print(note, file=sys.stderr)
-    return project
+    """Pass the resolved command-line settings to the Python procedure."""
+    return process_project(
+        args.path,
+        station=args.station,
+        station_id=args.station_id,
+        lat=args.lat,
+        lon=args.lon,
+        elev=args.elev,
+        ellipsoidal_height=args.ellipsoidal_height,
+        timezone=args.timezone,
+        baro_factor=args.baro_factor,
+        tide=args.tide,
+        tide_model=args.tide_model,
+        prolet_ocean=args.prolet_ocean,
+        ocean_blq=args.ocean_blq,
+        ocean_admittance=args.ocean_admittance,
+        ocean_station=args.ocean_station,
+        ocean_height=args.ocean_height,
+        ocean_recorded_elevation=args.ocean_recorded_elevation,
+        polar_model=args.polar_model,
+        tide_iers=args.tide_iers,
+        ocean_iers=args.ocean_iers,
+        polar_iers=args.polar_iers,
+        tdb=args.tdb,
+        tda=args.tda,
+        sigma=args.sigma,
+        reject_by=args.reject_by,
+        mean_by=args.mean_by,
+        drop_model=args.drop_model,
+        progress=True,
+        notify=lambda message: print(message, file=sys.stderr),
+    )
 
 
 def main(argv=None):
@@ -554,5 +354,5 @@ def main(argv=None):
         project.report()
         if args.plot_residuals:
             Path("plot").mkdir(exist_ok=True)
-            for name, figure in project.plot_residuals(by=_GROUPS[args.mean_by]):
+            for name, figure in project.plot_residuals(by=GROUPS[args.mean_by]):
                 figure.savefig(Path("plot") / f"{name}.png")
