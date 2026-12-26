@@ -6,6 +6,7 @@ import numpy as np
 import statsmodels.api as sm
 
 import gmeterpy.units as u
+from gmeterpy.meters.freefall._robust import fit_robust
 from gmeterpy.meters.freefall.effective_height import (
     free_fall_effective_measurement_height,
 )
@@ -112,7 +113,8 @@ class FreeFallDrop:
             The default zero fits constant acceleration.
         **kwargs
             Options for the statsmodels OLS constructor. For RLM, ``M``
-            selects the robust norm and defaults to Andrew's wave.
+            selects the statsmodels robust norm and defaults to Andrews'
+            wave with tuning constant 1.339.
 
         Returns
         -------
@@ -121,14 +123,21 @@ class FreeFallDrop:
             position ``z0`` (m), velocity ``v0`` (m/s), gravity ``g0`` and
             standard error ``err`` (µGal), ``drop_duration`` (s) and
             effective distance ``h1`` (m). Position and velocity refer
-            to time zero.
+            to time zero. For RLM, ``stats_results.fit_history`` records
+            the iteration count, the number of damped updates (``damped``)
+            and the maximum proposed displacement in residual scale
+            units at each iteration (``relative_step``).
 
         Raises
         ------
         ValueError
             If the model is unsupported or fewer than four samples remain.
             Three coefficients are fitted, leaving at least one residual
-            degree of freedom for the standard error.
+            degree of freedom for the standard error. Robust fitting also
+            requires finite samples, valid weights, independent weighted
+            columns and a resolvable residual scale for nonexact fits.
+        RuntimeError
+            If the robust fit does not converge within 500 iterations.
 
         Notes
         -----
@@ -136,6 +145,15 @@ class FreeFallDrop:
         metres. The design matrix includes terms up to first order in
         the constant vertical gradient. The time samples must allow
         independent estimation of all three coefficients.
+
+        RLM starts at ordinary least squares and updates weights using
+        the normal-consistent median absolute residual about zero.
+        A reversing update takes a half step. Convergence requires the
+        largest position change in the full proposed update to be at
+        most 1e-8 times the current residual scale. Exact trajectories
+        within roundoff have zero fitted scatter. The reported RLM error
+        uses statsmodels' H1 covariance. Neither fit includes a light-time
+        correction or the uncertainty of the supplied gradient.
 
         Examples
         --------
@@ -145,6 +163,11 @@ class FreeFallDrop:
         >>> drop = FreeFallDrop(t, 0.45 * t + 0.5 * 9.81 * t**2)
         >>> round(drop.fit().results["g0"])
         981000000
+        >>> noise = 1e-9 * np.array([0, -1, 3, -5, -2, 2, 4])
+        >>> t = np.linspace(0, 0.2, len(noise))
+        >>> robust = FreeFallDrop(t, 0.45*t + 9.81*t**2/2 + noise).fit(model="RLM")
+        >>> round(robust.results["g0"])
+        981000117
         """
         self._check_fit(model)
 
@@ -163,7 +186,7 @@ class FreeFallDrop:
             res = sm.OLS(self.distance, X, **kwargs).fit()
         else:
             M = kwargs.pop("M", sm.robust.norms.AndrewWave())
-            res = sm.RLM(self.distance, X, M=M).fit()
+            res = fit_robust(self.distance, X, M)
 
         return FreeFallDropResults(self, res)
 
