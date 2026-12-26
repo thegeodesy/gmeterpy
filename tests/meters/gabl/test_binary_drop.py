@@ -277,6 +277,14 @@ def test_inventory_preserves_identity_through_fitting_and_splitting(tmp_path):
         project.data
     )
     pd.testing.assert_frame_equal(project.inventory, inventory, check_exact=True)
+    results = project.drop_results
+    assert results.id.tolist() == list(
+        project.data[["seance", "series", "nn"]].itertuples(index=False, name=None)
+    )
+    assert results.time.tolist() == project.index.tolist()
+    for row in results.itertuples():
+        assert row.g == project.fit_for(row.id).results["g0"]
+
     for row in inventory.itertuples():
         fit = project.fit_for(row.id)
         assert fit.model._gabl_source.binary.as_posix() == row.source
@@ -290,6 +298,7 @@ def test_inventory_preserves_identity_through_fitting_and_splitting(tmp_path):
         pd.testing.assert_frame_equal(
             actual, expected.reset_index(drop=True), check_exact=True
         )
+        assert group.drop_results.id.tolist() == expected.id.tolist()
         assert actual.iloc[group.data["_drop_index"]].id.tolist() == list(
             rows.itertuples(index=False, name=None)
         )
@@ -317,6 +326,7 @@ def test_inventory_is_detached_from_observations_and_results(tmp_path, short_ses
     project.proc_drops(progress=False)
     project.data.loc[:, "nn"] = 0
     pd.testing.assert_frame_equal(project.copy().inventory, original, check_exact=True)
+    assert project.drop_results.id.tolist() == original.id.tolist()
 
 
 def test_inventory_does_not_invent_missing_provenance(tmp_path):
@@ -334,6 +344,92 @@ def test_inventory_does_not_invent_missing_provenance(tmp_path):
     for project in (GABLProject.load(tmp_path), GABLProject(data=table)):
         assert project.inventory.empty
         assert project.inventory.columns.equals(inventory.columns)
+
+
+def test_drop_results_require_fitted_trajectories(tmp_path, short_session):
+    raw = GABLProject.load(tmp_path)
+    table = pd.DataFrame({"g": [981000000.0]}, index=[pd.Timestamp("2025-01-01")])
+
+    for project in (raw, GABLProject(data=table)):
+        with pytest.raises(RuntimeError, match="proc_drops"):
+            _ = project.drop_results
+
+
+@pytest.mark.parametrize("model", ["OLS", "RLM"])
+def test_drop_results_show_stored_fits_and_active_corrections(
+    tmp_path, short_session, model
+):
+    project = GABLProject.load(tmp_path)
+    project.proc_drops(model=model, progress=False)
+    project.set_correction("c_old", 7.0)
+    project.del_correction("c_old", drop=False)
+    project.set_correction("offset", [-1.0, 0.0, 2.0])
+    project.data.loc[project.data.nn == 2, "accepted"] = False
+    project.filter()
+    original = project.data.copy()
+
+    with (
+        patch.object(
+            FreeFallDrop, "fit", side_effect=AssertionError("unexpected refit")
+        ),
+        patch.object(
+            GABLProject,
+            "_update_correction",
+            side_effect=AssertionError("unexpected correction"),
+        ),
+        patch.object(
+            GABLProject, "filter", side_effect=AssertionError("unexpected screening")
+        ),
+    ):
+        rows = project.drop_results
+
+    assert rows.columns.tolist() == [
+        "id",
+        "time",
+        "seance",
+        "azimuth",
+        "series",
+        "nn",
+        "g",
+        "err",
+        *project.corrections,
+        "g_result",
+        "accepted",
+    ]
+    assert "c_old" in original and "c_old" not in rows
+    assert rows.offset.tolist() == [-1.0, 0.0, 2.0]
+    assert rows.accepted.tolist() == [True, False, True]
+    for row in rows.itertuples():
+        fit = project.fit_for(row.id)
+        assert row.g == fit.results["g0"]
+        assert row.err == fit.results["err"]
+
+    expected = rows.g.copy()
+    for term in project.corrections:
+        np.testing.assert_array_equal(rows[term], original[term])
+        expected += rows[term]
+    np.testing.assert_array_equal(rows.g_result, expected)
+
+    # Pandas copy-on-write alone can still share writable column arrays.
+    assert not np.shares_memory(rows.g.to_numpy(), project.data.g.to_numpy())
+    with pytest.raises(AttributeError):
+        project.drop_results = rows
+    rows.loc[1, "accepted"] = True
+    rows.loc[0, "offset"] = 42
+    rows.drop(index=2, inplace=True)
+    pd.testing.assert_frame_equal(project.data, original, check_exact=True)
+    assert project.drop_results.accepted.tolist() == [True, False, True]
+
+
+@pytest.mark.parametrize("name", ["id", "_drop_index", "_sigma_rejected"])
+def test_drop_results_reject_ambiguous_column_names(tmp_path, short_session, name):
+    project = GABLProject.load(tmp_path)
+    project.proc_drops(progress=False)
+    # A permutation could pass the one-row-per-fit check with the wrong IDs.
+    project.set_correction(name, [2, 1, 0])
+
+    with pytest.raises(ValueError, match=name):
+        _ = project.drop_results
 
 
 @pytest.mark.parametrize("model", ["OLS", "RLM"])
@@ -933,9 +1029,13 @@ def test_process_project_and_cli_share_the_same_reduction(
 
     inventory = project.inventory
     assert len(inventory) == 24
-    rejected_index = rows.loc[~rows.accepted, "_drop_index"].item()
-    assert inventory.iloc[rejected_index].id == ("data", 2, 3)
-    assert inventory.iloc[rejected_index].source == "Series002/SingleDrop003"
+    results = project.drop_results
+    rejected_id = results.loc[~results.accepted, "id"].item()
+    assert rejected_id == ("data", 2, 3)
+    assert (
+        inventory.loc[inventory.id == rejected_id, "source"].item()
+        == "Series002/SingleDrop003"
+    )
 
     accepted = rows.loc[rows.accepted, "g_result"]
     final = project.occupation.final.iloc[0]

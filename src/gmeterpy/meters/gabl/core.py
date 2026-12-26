@@ -305,8 +305,8 @@ class GABLProject(Readings):
         -----
         Rows follow the local drop order. `load` sorts drops by UTC and
         preserves discovery order when multiple drops share an epoch.
-        Each fitted row's ``_drop_index`` selects its inventory row with
-        ``iloc``, including after sorting the results or splitting a project.
+        Match rows in `drop_results` to this table by ``id``, including
+        after sorting the results or splitting a project.
         No files are reopened. Manually supplied trajectories have missing
         values for unavailable metadata. A results table alone has no
         trajectories and gives an empty inventory.
@@ -357,6 +357,83 @@ class GABLProject(Readings):
                 "header",
             ],
         )
+
+    @property
+    def drop_results(self) -> pd.DataFrame:
+        """Inspect fitted and corrected gravity for every drop, including rejections.
+
+        Returns
+        -------
+        pandas.DataFrame
+            A detached table in current project row order, with one row per
+            fitted drop. Editing the table leaves the project unchanged.
+
+            * ``id`` is the original project-local identifier from `inventory`.
+              Pass it to `fit_for` to inspect the trajectory and residuals.
+            * ``time`` is the observation epoch from the current index. Native
+              GABL times are UTC without a time zone label. Epochs can repeat.
+            * ``seance``, ``azimuth``, ``series`` and ``nn`` are the current
+              session, orientation, series and drop number.
+            * ``g`` is downward-positive fitted gravity and ``err`` is its
+              fit standard error, both in µGal. Each active correction has
+              its own signed column in µGal. Adding these terms to ``g``
+              gives ``g_result``, the corrected gravity in µGal.
+            * ``accepted`` is the current inclusion flag. A correction change
+              can invalidate screening. Call `filter` to screen again.
+
+        Raises
+        ------
+        RuntimeError
+            If the project has no fitted trajectories.
+        ValueError
+            If rows cannot be matched one-to-one with fitted drops or a
+            correction name conflicts with a result or review column.
+
+        Notes
+        -----
+        Reading the table uses stored values only. It does not refit drops,
+        evaluate corrections or run screening. A correction removed with
+        ``drop=False`` remains in `data` but is absent from this table.
+
+        Examples
+        --------
+        Review the fitted and corrected gravity of excluded drops in a
+        directory of GABL sessions.
+
+        .. code-block:: python
+
+            from gmeterpy.meters.gabl import GABLProject
+
+            project = GABLProject.load("sessions")
+            project.proc_drops(progress=False)
+            project.filter()
+            rows = project.drop_results
+            rejected = rows.loc[~rows.accepted, ["id", "time", "g", "err", "g_result"]]
+            print(rejected.to_string(float_format="{:.3f}".format))
+        """
+        if not self._drops or not all(
+            isinstance(drop, FreeFallDropResults) for drop in self._drops
+        ):
+            raise RuntimeError("Load GABL drops and call proc_drops() first.")
+
+        fit_columns = ["seance", "azimuth", "series", "nn", "g", "err"]
+        result_columns = ["g_result", "accepted"]
+        reserved = {"id", "time", "_drop_index", "_sigma_rejected"}
+        conflicts = self.corrections.keys() & reserved.union(
+            fit_columns, result_columns
+        )
+        if conflicts:
+            raise ValueError(
+                f"Correction names conflict with drop results: {sorted(conflicts)}"
+            )
+
+        # Match by position within this project, even when epochs coincide.
+        self._check_drop_indices()
+        ids = self.inventory.id.iloc[self._data["_drop_index"]]
+        columns = [*fit_columns, *self.corrections, *result_columns]
+        rows = self._data[columns].reset_index(names="time").copy()
+        rows.insert(0, "id", ids.to_numpy())
+        return rows
 
     def fit_for(self, drop_id):
         """Retrieve an independent copy of a drop's stored trajectory fit.
