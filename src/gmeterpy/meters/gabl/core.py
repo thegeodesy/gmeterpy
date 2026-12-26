@@ -996,6 +996,10 @@ class GABLProject(Readings):
     def plot_residuals(self, by=None):
         """Plot the mean trajectory residuals of accepted drops in each group.
 
+        Each curve shows the arithmetic mean of observed minus fitted
+        downward distance in nanometres. Drops are aligned by retained
+        sample index, starting at zero, without interpolation in time.
+
         Parameters
         ----------
         by : list of str, optional
@@ -1004,10 +1008,29 @@ class GABLProject(Readings):
 
         Returns
         -------
-        list of tuple
-            Group names and Matplotlib figures, in group order. Each curve
-            shows the mean residual at each sample index. Fully rejected
-            groups have no mean trajectory and produce no figure.
+        list of (str, matplotlib.figure.Figure)
+            Group names and figures in group order. Fully rejected groups
+            produce no figure. The caller can save each figure directly.
+
+        Raises
+        ------
+        ValueError
+            If accepted drops in a group have different residual counts.
+
+        Examples
+        --------
+        Save one mean residual plot per series for the sessions in
+        ``sessions/``.
+
+        .. code-block:: python
+
+            from gmeterpy.meters.gabl import GABLProject
+
+            project = GABLProject.load("sessions")
+            project.proc_drops(progress=False)
+            project.filter()
+            for name, figure in project.plot_residuals():
+                figure.savefig(f"{name}.png")
         """
         from gmeterpy.plotting.absolute import plot_residuals
 
@@ -1018,8 +1041,8 @@ class GABLProject(Readings):
             if not residuals:
                 continue
 
-            resid_mean = np.mean(np.array(residuals).T, axis=1) * 10e9
-            fig = plot_residuals(resid_mean).figure
+            mean_nm = np.mean(residuals, axis=0) * 1e9
+            fig = plot_residuals(mean_nm).figure
             fig_name = "_".join(str(x) for x in name)
             plots.append((fig_name, fig))
         return plots

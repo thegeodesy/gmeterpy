@@ -384,6 +384,29 @@ def test_fit_for_detaches_rejected_drop(tmp_path, model):
 
 
 @pytest.mark.parametrize("model", ["OLS", "RLM"])
+def test_plot_mean_residuals_in_nanometres(tmp_path, short_session, model):
+    project = GABLProject.load(tmp_path)
+    project.proc_drops(model=model, before=10, after=3, progress=False)
+    project.data.loc[project.data.nn == 2, "accepted"] = False
+    project.filter()
+
+    # Reconstruct the two accepted trajectories independently of get_residuals.
+    fits = [project.fit_for((tmp_path.name, 1, nn)) for nn in (1, 3)]
+    residuals_m = [fit.model.distance - fit.stats_results.fittedvalues for fit in fits]
+    expected_nm = (np.mean(residuals_m, axis=0) * u.m).to_value(u.nm)
+
+    ((name, figure),) = project.plot_residuals()
+
+    assert name == f"n_{tmp_path.name}_1"
+    (ax,) = figure.axes
+    (line,) = ax.lines
+    assert ax.get_ylabel() == "Residuals [nm]"
+    np.testing.assert_array_equal(line.get_xdata(), np.arange(len(expected_nm)))
+    # Allow only roundoff in the metre-to-nanometre conversion.
+    np.testing.assert_allclose(line.get_ydata(), expected_nm, rtol=1e-15, atol=0)
+
+
+@pytest.mark.parametrize("model", ["OLS", "RLM"])
 def test_plot_residuals_for_rejected_drop(tmp_path, model):
     from matplotlib import pyplot as plt
 
