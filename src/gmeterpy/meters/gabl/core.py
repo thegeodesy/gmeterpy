@@ -1,7 +1,7 @@
 #!/usr/bin/env python
 
 from contextlib import contextmanager
-from copy import copy
+from copy import copy, deepcopy
 from functools import partial
 
 import numpy as np
@@ -12,7 +12,10 @@ import gmeterpy.units as u
 from gmeterpy.analysis import sigma_clip_mask
 from gmeterpy.core import Readings
 from gmeterpy.io.prolet import _prolet_source
-from gmeterpy.meters.freefall import finite_speed_of_light_correction
+from gmeterpy.meters.freefall import (
+    FreeFallDropResults,
+    finite_speed_of_light_correction,
+)
 from gmeterpy.meters.freefall.fsol import LIGHT_SAMPLING
 from gmeterpy.meters.gabl import corrections, processing
 from gmeterpy.meters.gabl._provenance import write_ocean_report
@@ -80,6 +83,30 @@ _corrections = {
 t_statistics = processing.t_statistics
 mean_time = processing.mean_time
 group_wmean = processing.group_wmean
+
+
+def _valid_drop_id(key):
+    """Require three nonmissing fields that can serve as an inventory key."""
+    return (
+        isinstance(key, tuple)
+        and len(key) == 3
+        and pd.api.types.is_hashable(key)
+        and all(pd.notna(part) for part in key)
+    )
+
+
+def _drop_identity(drop):
+    """Keep the individual fields even if a manual record lacks a complete ID."""
+    source = getattr(drop, "_gabl_source", None)
+    if source is None:
+        meta = drop._meta if drop._meta is not None else {}
+        fields = (meta.get("seance"), meta.get("series"), meta.get("nn"))
+        drop_id = fields if _valid_drop_id(fields) else None
+    else:
+        fields = (source.seance, source.series, source.nn)
+        drop_id = fields
+
+    return drop_id, fields
 
 
 def _screen_gravity(values, sigma):
@@ -303,23 +330,17 @@ class GABLProject(Readings):
         for item in self._drops:
             drop = getattr(item, "model", item)
             meta = drop._meta if drop._meta is not None else {}
+            drop_id, fields = _drop_identity(drop)
             source = getattr(drop, "_gabl_source", None)
-            if source is None:
-                key = (meta.get("seance"), meta.get("series"), meta.get("nn"))
-                binary = header = None
-            else:
-                key = (source.seance, source.series, source.nn)
-                binary = source.binary.as_posix()
-                header = source.header.as_posix()
 
             rows.append(
                 (
-                    key if all(pd.notna(part) for part in key) else None,
+                    drop_id,
                     meta.get("time"),
-                    *key,
+                    *fields,
                     meta.get("npoints"),
-                    binary,
-                    header,
+                    source.binary.as_posix() if source is not None else None,
+                    source.header.as_posix() if source is not None else None,
                 )
             )
 
@@ -336,6 +357,74 @@ class GABLProject(Readings):
                 "header",
             ],
         )
+
+    def fit_for(self, drop_id):
+        """Retrieve an independent copy of a drop's stored trajectory fit.
+
+        Parameters
+        ----------
+        drop_id : tuple
+            Project-local ``(seance, series, nn)`` from the ``id`` column
+            of `inventory`. Rejected drops remain available. After a split,
+            each project can retrieve only its own drops.
+
+        Returns
+        -------
+        FreeFallDropResults
+            A detached copy of the fit, including the retained trajectory
+            and regression diagnostics. ``results["g0"]`` is downward-positive
+            gravity in µGal before corrections. ``stats_results.resid`` gives
+            observed minus fitted distance in metres, one value per retained
+            crossing. Editing the copy leaves the project unchanged.
+
+        Raises
+        ------
+        KeyError
+            If the ID is invalid or absent from this project.
+        ValueError
+            If more than one trajectory has this ID.
+        RuntimeError
+            If the requested trajectory has not been fitted.
+
+        Notes
+        -----
+        Lookup uses the original drop identity even when epochs coincide
+        or the results table has been reordered. It does not read files,
+        repeat the fit or change screening decisions.
+
+        Examples
+        --------
+        Inspect the first recorded drop in a directory of GABL sessions.
+
+        .. code-block:: python
+
+            from gmeterpy.meters.gabl import GABLProject
+
+            project = GABLProject.load("sessions")
+            drop_id = project.inventory.id.iloc[0]
+            project.proc_drops(progress=False)
+            fit = project.fit_for(drop_id)
+            print(fit.results["g0"], fit.results["err"])
+        """
+        if not _valid_drop_id(drop_id):
+            raise KeyError(drop_id)
+
+        match = None
+        for item in self._drops:
+            identity, _ = _drop_identity(getattr(item, "model", item))
+            if identity == drop_id:
+                if match is not None:
+                    raise ValueError(f"Ambiguous GABL drop ID {drop_id!r}")
+                match = item
+
+        if match is None:
+            raise KeyError(drop_id)
+        if not isinstance(match, FreeFallDropResults):
+            raise RuntimeError(
+                f"Drop {drop_id!r} has not been fitted. Call proc_drops first."
+            )
+
+        return deepcopy(match)
 
     def get_drops(self, azimuth=None, seance=None, series=None, accepted=True):
         data = self._drops.copy()
