@@ -3,8 +3,10 @@
 import configparser
 import re
 import struct
+from collections.abc import Iterator
 from datetime import datetime, timedelta
 from pathlib import Path
+from typing import NamedTuple
 
 import numpy as np
 import pandas as pd
@@ -183,6 +185,23 @@ def _raise_walk_error(error):
     raise error
 
 
+class _SessionHeader(NamedTuple):
+    """Session label and actual header path relative to the input directory."""
+
+    seance: str
+    header: Path
+
+
+class _DropSource(NamedTuple):
+    """Native drop identity and relative paths, independent of the UTC epoch."""
+
+    seance: str
+    series: int
+    nn: int
+    binary: Path
+    header: Path
+
+
 def load_from_path(path, add_to_meta=None, timezone=0):
     """Load each binary drop once under its nearest session header.
 
@@ -210,6 +229,54 @@ def load_from_path(path, add_to_meta=None, timezone=0):
     ValueError
         If a drop lacks a session, an identity collides, the azimuth cannot
         be determined or a binary record is incomplete.
+
+    Notes
+    -----
+    Each drop retains the actual binary and session header paths relative
+    to the input directory. These are kept separate from the observation
+    columns. Sorting preserves discovery order for coincident UTC epochs.
+    """
+    directory = Path(path).resolve()
+    settings = {}
+    drops = []
+
+    for source in _discover_files(directory):
+        if isinstance(source, _SessionHeader):
+            header = directory / source.header
+            meta = read_seanceini(header.parent, header.name)
+            if add_to_meta is not None:
+                meta.update(add_to_meta)
+            try:
+                meta["azimuth"] = seance_name_handler(meta["seance_name"])
+            except ValueError as exc:
+                raise ValueError(f"{header} {exc}") from exc
+            meta["seance"] = source.seance
+            settings[source.header] = meta
+            continue
+
+        time, distance, fields = read_binary_drop(
+            directory / source.binary, dist_ivals=True, timezone=timezone
+        )
+        drop_meta = {
+            **settings[source.header],
+            **fields,
+            "series": source.series,
+            "nn": source.nn,
+        }
+        drop = FreeFallDrop(time, distance, meta=drop_meta)
+        # proc_drops copies the trajectory and turns every metadata key into
+        # a measurement column. Keep the file association on the drop itself.
+        drop._gabl_source = source
+        drops.append(drop)
+
+    return sorted(drops, key=lambda x: x._meta["time"])
+
+
+def _discover_files(directory: Path) -> Iterator[_SessionHeader | _DropSource]:
+    """Yield headers and drop sources in walk order without reading file contents.
+
+    Yield a header on entering its directory, even for an empty session.
+    The loader can then validate each file before discovery advances.
     """
     # The walk is top-down. A child inherits its parent's session until
     # another header starts a new one.
@@ -217,38 +284,31 @@ def load_from_path(path, add_to_meta=None, timezone=0):
     identifiers = {}
     series_paths = {}
     seen = set()
-    drops = []
 
-    for root, _, files in Path(path).resolve().walk(on_error=_raise_walk_error):
-        meta = sessions.get(root.parent)
+    for root, _, files in directory.walk(on_error=_raise_walk_error):
+        session = sessions.get(root.parent)
         headers = [f for f in files if f.casefold() == "seance.ini"]
         if len(headers) > 1:
             raise ValueError(f"Multiple seance.ini headers in {root}")
         if headers:
-            session = root.name.replace(" ", "_")
-            if session in identifiers:
+            seance = root.name.replace(" ", "_")
+            if seance in identifiers:
                 raise ValueError(
-                    f"Duplicate session {session!r} in {identifiers[session]} and {root}"
+                    f"Duplicate session {seance!r} in {identifiers[seance]} and {root}"
                 )
-            identifiers[session] = root
+            identifiers[seance] = root
+            session = _SessionHeader(seance, (root / headers[0]).relative_to(directory))
+            yield session
 
-            meta = read_seanceini(root, headers[0])
-            if add_to_meta is not None:
-                meta.update(add_to_meta)
-            try:
-                meta["azimuth"] = seance_name_handler(meta["seance_name"])
-            except ValueError as exc:
-                raise ValueError(f"{root / headers[0]} {exc}") from exc
-            meta["seance"] = session
-        if meta is not None:
-            sessions[root] = meta
+        if session is not None:
+            sessions[root] = session
 
         for name in files:
             if not name.casefold().startswith("singledrop"):
                 continue
 
             source = root / name
-            if meta is None:
+            if session is None:
                 raise ValueError(f"{source} has no enclosing seance.ini")
             try:
                 series = int(root.name.casefold().removeprefix("series"))
@@ -256,7 +316,7 @@ def load_from_path(path, add_to_meta=None, timezone=0):
             except ValueError as exc:
                 raise ValueError(f"Invalid series or drop number in {source}") from exc
 
-            group = (meta["seance"], series)
+            group = (session.seance, series)
             original = series_paths.setdefault(group, root)
             if original != root:
                 raise ValueError(f"Duplicate series {series} in {original} and {root}")
@@ -266,13 +326,7 @@ def load_from_path(path, add_to_meta=None, timezone=0):
                 raise ValueError(f"Duplicate GABL drop number in {source}")
             seen.add(key)
 
-            time, distance, header = read_binary_drop(
-                source, dist_ivals=True, timezone=timezone
-            )
-            drop_meta = {**meta, **header, "series": series, "nn": number}
-            drops.append(FreeFallDrop(time, distance, meta=drop_meta))
-
-    return sorted(drops, key=lambda x: x._meta["time"])
+            yield _DropSource(*key, source.relative_to(directory), session.header)
 
 
 def seance_name_handler(name):

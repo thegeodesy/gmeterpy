@@ -5,6 +5,7 @@ import struct
 from datetime import datetime
 from hashlib import sha256
 from pathlib import Path
+from unittest.mock import patch
 
 import numpy as np
 import pandas as pd
@@ -16,7 +17,13 @@ from astropy.utils import iers
 from gmeterpy.cli import gabl, otl
 from gmeterpy.io import read_blq
 from gmeterpy.meters.freefall import FreeFallDrop
-from gmeterpy.meters.gabl import GABLProject, corrections, process_project, workflow
+from gmeterpy.meters.gabl import (
+    GABLProject,
+    corrections,
+    parser,
+    process_project,
+    workflow,
+)
 from gmeterpy.meters.gabl.parser import (
     load_from_path,
     read_binary_drop,
@@ -181,6 +188,98 @@ def test_each_drop_belongs_to_its_nearest_session(tmp_path):
         (tmp_path.name, "n"),
         ("second", "s"),
     }
+
+
+def test_discovery_does_not_decode_files(tmp_path):
+    # Neither file has valid contents. The names alone define the inventory.
+    (tmp_path / "Seance.INI").touch()
+    series = tmp_path / "Series2"
+    series.mkdir()
+    (series / "singledrop07").touch()
+
+    session, source = parser._discover_files(tmp_path)
+
+    assert session.header == source.header == Path("Seance.INI")
+    assert source.binary == Path("Series2/singledrop07")
+    assert (source.seance, source.series, source.nn) == (tmp_path.name, 2, 7)
+
+
+def test_invalid_session_header_is_checked_even_without_drops(tmp_path):
+    (tmp_path / "seance.ini").touch()
+
+    with pytest.raises(ValueError, match="Invalid session header"):
+        load_from_path(tmp_path)
+
+
+def test_binary_error_precedes_later_discovery_failure(tmp_path):
+    series = write_session(tmp_path)
+    (series / "SingleDrop001").touch()
+    # This nested session duplicates the parent's label. The top-down walk
+    # must let the decoder report the earlier truncated drop first.
+    write_session(series / tmp_path.name)
+
+    with pytest.raises(ValueError, match=r"SingleDrop001.*incomplete"):
+        load_from_path(tmp_path)
+
+
+def test_drop_sources_survive_sorting_fitting_and_splitting(tmp_path):
+    parent = tmp_path / "A North"
+    north = write_session(parent)
+    south = write_session(parent / "nested" / "South", "South")
+    (parent / "seance.ini").rename(parent / "Seance.INI")
+    write_drop(north / "singledrop1")
+    write_drop(north / "SingleDrop003", elapsed=-10)
+    write_drop(south / "SingleDrop001")
+
+    with (
+        patch.object(parser, "read_seanceini", wraps=parser.read_seanceini) as headers,
+        patch.object(parser, "read_binary_drop", wraps=read_binary_drop) as binaries,
+    ):
+        project = GABLProject.load(tmp_path, timezone=1.5)
+
+    raw = project.get_drops(accepted=False)
+    sources = [drop._gabl_source for drop in raw]
+    assert headers.call_count == 2
+    assert binaries.call_count == len(raw) == 3
+    assert sources[0].nn == 3
+    assert [drop._meta["time"] for drop in raw] == [
+        datetime(2025, 1, 1, 10, 29, 50),
+        datetime(2025, 1, 1, 10, 30),
+        datetime(2025, 1, 1, 10, 30),
+    ]
+    # Equal epochs keep their discovery order. Numbering can have gaps
+    # within a session and restart under a nearer header.
+    decoded = [
+        call.args[0].relative_to(tmp_path.resolve()) for call in binaries.call_args_list
+    ]
+    decoded.remove(sources[0].binary)
+    assert [source.binary for source in sources[1:]] == decoded
+    assert {(s.seance, s.series, s.nn): (s.binary, s.header) for s in sources} == {
+        ("A_North", 1, 1): (
+            Path("A North/Series001/singledrop1"),
+            Path("A North/Seance.INI"),
+        ),
+        ("A_North", 1, 3): (
+            Path("A North/Series001/SingleDrop003"),
+            Path("A North/Seance.INI"),
+        ),
+        ("South", 1, 1): (
+            Path("A North/nested/South/Series001/SingleDrop001"),
+            Path("A North/nested/South/seance.ini"),
+        ),
+    }
+
+    project.proc_drops(before=2, progress=False)
+    assert not {"binary", "header", "_gabl_source"}.intersection(project.data)
+    groups = project.split("seance")
+    assert len(groups) == 2
+    for group in groups:
+        fits = group.get_drops(accepted=False)
+        rows = group.data[["_drop_index", "seance", "series", "nn"]]
+        for index, seance, series, number in rows.itertuples(index=False, name=None):
+            source = fits[index].model._gabl_source
+            assert source in sources
+            assert (source.seance, source.series, source.nn) == (seance, series, number)
 
 
 def test_session_identity_collision(tmp_path):
