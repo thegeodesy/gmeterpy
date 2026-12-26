@@ -946,6 +946,50 @@ $$ Site A, GRAV lon/lat: 15 48 250
 BLQ_EIGHT = BLQ_TEN.replace("9 10 0", "0 0 0").replace("178 194 720", "720 720 720")
 
 
+def test_cli_reports_with_and_without_ocean_loading(tmp_path):
+    data = tmp_path / "sessions"
+    write_series(data)
+    blq = tmp_path / "station.blq"
+    blq.write_text(BLQ_HEADER + BLQ_TEN)
+    args = [
+        str(data),
+        "--tide-model",
+        "pygtide",
+        "--polar-model",
+        "iers",
+        "--ellipsoidal-height",
+        "295",
+    ]
+
+    gabl.main(args)
+    baseline = pd.read_fwf(data / "drops.txt", skiprows=[1])
+    gabl.main([*args, "--ocean-blq", str(blq)])
+    loaded = pd.read_fwf(data / "drops.txt", skiprows=[1])
+    report = json.loads((data / "ocean_loading.json").read_text(encoding="utf-8"))
+
+    assert "c_ocean" not in baseline
+    assert report["source"] == "blq"
+    assert report["body_tide"]["source"] == "pygtide"
+    assert report["requested_admittance"] == "auto"
+    assert report["admittance"] == "full"
+    assert report["line_count"] == 342
+    assert report["ssa_inferred"]
+    assert report["earth_orientation"]["status"] == "final"
+    assert len(loaded) == report["drop_count"] == 80
+    assert loaded.accepted.sum() == 80 - len(OUTLIERS)
+    pd.testing.assert_series_equal(loaded.accepted, baseline.accepted)
+    pd.testing.assert_series_equal(loaded.g, baseline.g)
+
+    # Each report rounds gravity independently to 0.01 µGal.
+    epochs = Time(["2025-01-01T" + clock for clock in loaded.time], scale="utc")
+    site = read_blq(blq).gravity_harmonics()
+    expected = ocean_loading(epochs, site, admittance="full").value
+    np.testing.assert_allclose(loaded.c_ocean, expected, atol=0.005, rtol=0)
+    np.testing.assert_allclose(
+        loaded.g_result - baseline.g_result, expected, atol=0.01, rtol=0
+    )
+
+
 @pytest.mark.parametrize("body", ["prolet", "pygtide"])
 def test_cli_predicts_blq_gravity_at_each_drop(tmp_path, capsys, reports, body):
     data = tmp_path / "data"

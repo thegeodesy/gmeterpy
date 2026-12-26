@@ -336,27 +336,24 @@ def process_project(
 
     Examples
     --------
-    From the root of a source checkout, process the synthetic sessions
-    with the supplied gravity harmonics.
+    Reduce the sessions in ``sessions/`` with gravity harmonics from
+    ``station.blq``. Here the ellipsoidal height is 295 m and the
+    elevation recorded in the session headers is 250 m.
 
-    >>> from pathlib import Path
-    >>> from tempfile import TemporaryDirectory
-    >>> from examples.gabl.synthetic_drops import write_occupation
-    >>> from gmeterpy.meters.gabl import process_project
-    >>> with TemporaryDirectory() as directory:
-    ...     write_occupation(Path(directory))
-    ...     project = process_project(
-    ...         directory, tide_model="pygtide", polar_model="iers",
-    ...         ellipsoidal_height=295, ocean_blq="examples/gabl/DEMO.blq",
-    ...         ocean_recorded_elevation=250,
-    ...     )
-    >>> final = project.occupation.final
-    >>> final.accepted.item(), final.rejected.item()
-    (79, 1)
-    >>> project.quantity("c_dop").info.meta["schema"]
-    'esd'
-    >>> bool(980999908 < final.g_result.item() < 980999909)
-    True
+    .. code-block:: python
+
+        from gmeterpy.meters.gabl import process_project
+
+        project = process_project(
+            "sessions",
+            tide_model="pygtide",
+            polar_model="iers",
+            ellipsoidal_height=295,
+            ocean_blq="station.blq",
+            ocean_recorded_elevation=250,
+        )
+        final = project.occupation.final.iloc[0]
+        print(final.g_result, final.err, final.accepted, final.rejected)
     """
     path = Path(path)
     if tide is not None:
