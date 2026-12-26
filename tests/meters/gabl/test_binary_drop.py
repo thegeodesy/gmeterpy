@@ -277,6 +277,9 @@ def test_inventory_preserves_identity_through_fitting_and_splitting(tmp_path):
         project.data
     )
     pd.testing.assert_frame_equal(project.inventory, inventory, check_exact=True)
+    for row in inventory.itertuples():
+        fit = project.fit_for(row.id)
+        assert fit.model._gabl_source.binary.as_posix() == row.source
 
     groups = project.split("seance")
     assert len(groups) == 2
@@ -290,6 +293,13 @@ def test_inventory_preserves_identity_through_fitting_and_splitting(tmp_path):
         assert actual.iloc[group.data["_drop_index"]].id.tolist() == list(
             rows.itertuples(index=False, name=None)
         )
+
+        for row in actual.itertuples():
+            fit = group.fit_for(row.id)
+            assert fit.model._gabl_source.binary.as_posix() == row.source
+        other = inventory[~inventory.id.isin(actual.id)].iloc[0]
+        with pytest.raises(KeyError):
+            group.fit_for(other.id)
 
 
 def test_inventory_is_detached_from_observations_and_results(tmp_path, short_session):
@@ -324,6 +334,90 @@ def test_inventory_does_not_invent_missing_provenance(tmp_path):
     for project in (GABLProject.load(tmp_path), GABLProject(data=table)):
         assert project.inventory.empty
         assert project.inventory.columns.equals(inventory.columns)
+
+
+@pytest.mark.parametrize("model", ["OLS", "RLM"])
+def test_fit_for_detaches_rejected_drop(tmp_path, model):
+    write_series(tmp_path)
+    project = GABLProject.load(tmp_path)
+    drop_id = (tmp_path.name, 1, 12)
+    project.proc_drops(model=model, before=10, after=3, progress=False)
+    project.filter(sigma=2.5)
+
+    row = project.data.loc[project.data.nn == 12].iloc[0]
+    assert not row.accepted
+    stored = project.get_drops(accepted=False)[row._drop_index]
+    residuals = stored.stats_results.resid.copy()
+    covariance = stored.stats_results.cov_params().copy()
+    original = project.data.copy()
+
+    with patch.object(
+        FreeFallDrop, "fit", side_effect=AssertionError("unexpected refit")
+    ):
+        fit = project.fit_for(drop_id)
+
+    assert fit.results["g0"] == row.g
+    assert len(fit.model.time) == 5702 - 10 - 3
+    np.testing.assert_array_equal(fit.stats_results.resid, residuals)
+    np.testing.assert_array_equal(fit.stats_results.cov_params(), covariance)
+
+    fit.results["g0"] = 0
+    fit.model._meta["accepted"] = True
+    fit.model.time[0] = -1
+    fit.model.distance[0] = -1
+    fit.stats_results.params[1] = 0
+    fit.stats_results.resid[:] = 0
+    if model == "RLM":
+        fit.stats_results.weights[:] = 0
+
+    fresh = project.fit_for(drop_id)
+    assert fresh.results["g0"] == row.g
+    assert not fresh.model._meta["accepted"]
+    assert fresh.model.time[0] == 0
+    assert fresh.model.distance[0] > 0
+    assert fresh.stats_results.params[1] > 0
+    np.testing.assert_array_equal(fresh.stats_results.resid, residuals)
+    np.testing.assert_array_equal(fresh.stats_results.cov_params(), covariance)
+    if model == "RLM":
+        assert fresh.stats_results.weights.any()
+    pd.testing.assert_frame_equal(project.data, original, check_exact=True)
+
+
+def test_fit_for_requires_a_unique_fitted_drop(tmp_path, short_session):
+    project = GABLProject.load(tmp_path)
+    drop_id = project.inventory.id.iloc[0]
+
+    with pytest.raises(RuntimeError, match="proc_drops"):
+        project.fit_for(drop_id)
+
+    project.proc_drops(progress=False)
+    project.data.loc[:, "nn"] = 0
+    assert project.fit_for(drop_id).results["g0"] == project.data.g.iloc[0]
+
+    for invalid in (
+        None,
+        0,
+        (tmp_path.name, 1),
+        (tmp_path.name, 1, pd.NA),
+        (tmp_path.name, 1, [1, 2]),
+        (tmp_path.name, 1, 0),
+    ):
+        with pytest.raises(KeyError):
+            project.fit_for(invalid)
+
+
+@pytest.mark.parametrize("seance", ["North", Path("North")])
+def test_fit_for_uses_manual_drop_identity(seance):
+    elapsed = np.linspace(0, 0.2, 10)
+    distance = VELOCITY * elapsed + 0.5 * GRAVITY * elapsed**2
+    meta = {"seance": seance, "series": 1, "nn": 2}
+    fit = FreeFallDrop(elapsed, distance, meta=meta).fit()
+    project = GABLProject([fit])
+    drop_id = project.inventory.id.item()
+
+    assert project.fit_for(drop_id).results == fit.results
+    with pytest.raises(ValueError, match="Ambiguous"):
+        GABLProject([fit, fit]).fit_for(drop_id)
 
 
 def test_session_identity_collision(tmp_path):
