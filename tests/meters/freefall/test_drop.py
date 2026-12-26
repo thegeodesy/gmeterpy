@@ -2,6 +2,7 @@
 
 import numpy as np
 import pytest
+from matplotlib.figure import Figure
 
 from gmeterpy.meters.freefall import FreeFallDrop
 
@@ -61,3 +62,61 @@ def test_fit_requires_a_residual_degree_of_freedom(model):
 
     with pytest.raises(ValueError, match="at least 4 samples"):
         drop.fit(model=model)
+
+
+def test_plot_residuals_preserves_sign_scale_and_ols_gaps():
+    # Each block of four offsets is orthogonal to 1, t and t² on this
+    # uniform grid, so OLS must leave the offsets in the residuals.
+    time = np.arange(9) * 0.02
+    offsets_nm = np.array([1, -3, 3, -1, np.nan, 1, -3, 3, -1])
+    distance = 0.45 * time + 0.5 * 9.81 * time**2 + offsets_nm * 1e-9
+    fit = FreeFallDrop(time, distance).fit(missing="drop")
+
+    ax = fit.plot_residuals(ax=Figure().subplots())
+
+    (line,) = ax.lines
+    np.testing.assert_array_equal(line.get_xdata(), time)
+    # Allow 1e-13 m for roundoff in the quadratic fit and subtraction.
+    np.testing.assert_allclose(line.get_ydata(), offsets_nm, rtol=0, atol=1e-4)
+
+
+@pytest.mark.parametrize("model", ["OLS", "RLM"])
+def test_plot_residuals_uses_retained_times_and_unweighted_distances(model):
+    time, distance = trajectory()
+    distance += 1e-9 * np.array([0, 1, -1, 3, -5, 100, 2, 4, 1, -2])
+    fit = FreeFallDrop(time, distance).truncate(1, 1).fit(model=model)
+    expected_time = time[1:-1] - time[1]
+    expected_nm = (distance[1:-1] - fit.stats_results.fittedvalues) * 1e9
+    residuals = fit.stats_results.resid.copy()
+    if model == "RLM":
+        assert fit.stats_results.weights[4] == 0
+
+    figure = Figure()
+    left, right = figure.subplots(1, 2)
+    (reference,) = right.plot([0, 1], [2, 3])
+
+    assert fit.plot_residuals(ax=left) is left
+    assert fit.plot_residuals(ax=left) is left
+
+    assert figure.axes == [left, right]
+    assert list(right.lines) == [reference]
+    assert left.get_xlabel() == "Elapsed time (s)"
+    assert left.get_ylabel() == "Distance residual (nm)"
+    assert len(left.lines) == 2
+    for line in left.lines:
+        np.testing.assert_array_equal(line.get_xdata(), expected_time)
+        np.testing.assert_array_equal(line.get_ydata(), expected_nm)
+    np.testing.assert_array_equal(fit.model.time, expected_time)
+    np.testing.assert_array_equal(fit.stats_results.resid, residuals)
+
+
+def test_plot_residuals_rejects_trajectory_trimmed_after_fit():
+    drop = FreeFallDrop(*trajectory())
+    fit = drop.fit()
+    drop.truncate(before=1)
+    ax = Figure().subplots()
+
+    with pytest.raises(ValueError, match="fitted crossings"):
+        fit.plot_residuals(ax=ax)
+
+    assert not ax.lines

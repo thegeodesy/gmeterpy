@@ -383,6 +383,34 @@ def test_fit_for_detaches_rejected_drop(tmp_path, model):
     pd.testing.assert_frame_equal(project.data, original, check_exact=True)
 
 
+@pytest.mark.parametrize("model", ["OLS", "RLM"])
+def test_plot_residuals_for_rejected_drop(tmp_path, model):
+    from matplotlib import pyplot as plt
+
+    write_series(tmp_path)
+    project = GABLProject.load(tmp_path)
+    project.proc_drops(model=model, before=10, after=3, progress=False)
+    project.filter(sigma=2.5)
+    original = project.data.copy()
+    assert not original.loc[original.nn == 12, "accepted"].item()
+    fit = project.fit_for((tmp_path.name, 1, 12))
+    residuals = fit.stats_results.resid.copy()
+
+    with patch.object(
+        FreeFallDrop, "fit", side_effect=AssertionError("unexpected refit")
+    ):
+        ax = fit.plot_residuals()
+
+    try:
+        assert plt.fignum_exists(ax.figure.number)
+        (line,) = ax.lines
+        np.testing.assert_array_equal(line.get_xdata(), fit.model.time)
+        np.testing.assert_array_equal(line.get_ydata(), residuals * 1e9)
+        pd.testing.assert_frame_equal(project.data, original, check_exact=True)
+    finally:
+        plt.close(ax.figure)
+
+
 def test_fit_for_requires_a_unique_fitted_drop(tmp_path, short_session):
     project = GABLProject.load(tmp_path)
     drop_id = project.inventory.id.iloc[0]
