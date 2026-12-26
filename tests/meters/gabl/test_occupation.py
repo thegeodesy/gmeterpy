@@ -116,6 +116,8 @@ def test_rescreen_after_replacing_a_correction(tmp_path, monkeypatch):
     project.set_correction("c_tide", 0)
     assert len(project.get_drops()) == 86
     assert project.data.loc[~project.data.accepted, "nn"].tolist() == [1, 1]
+    rows = project.drop_results
+    assert rows.loc[~rows.accepted, "id"].tolist() == [("south", 1, 1), ("south", 2, 1)]
     with pytest.raises(RuntimeError, match="filter"):
         project.mean()
 
@@ -162,6 +164,8 @@ def test_fitted_rows_must_match_original_drops(failure):
 
     with pytest.raises(ValueError, match="one GABL row per fitted drop"):
         project.mean()
+    with pytest.raises(ValueError, match="one GABL row per fitted drop"):
+        _ = project.drop_results
 
 
 def test_deliberate_split_preserves_only_the_selected_fits():
