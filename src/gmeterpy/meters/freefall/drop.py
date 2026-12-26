@@ -1,5 +1,7 @@
 #!/usr/bin/env python
 
+from numbers import Integral
+
 import numpy as np
 import statsmodels.api as sm
 
@@ -7,6 +9,8 @@ import gmeterpy.units as u
 from gmeterpy.meters.freefall.effective_height import (
     free_fall_effective_measurement_height,
 )
+
+DROP_MODELS = ("OLS", "RLM")
 
 
 class FreeFallDrop:
@@ -29,17 +33,120 @@ class FreeFallDrop:
         """Return distance intervals."""
         return self._distance
 
-    def truncate(self, before=0, after=0):
-        after = -after if after != 0 else len(self.time)
-        t = self.time[before:after]
-        dt = t[before] - t[0]
+    def _sample_bounds(self, before, after):
+        """Return the start and exclusive stop in the original trajectory."""
+        for name, count in (("before", before), ("after", after)):
+            if isinstance(count, bool) or not isinstance(count, Integral) or count < 0:
+                raise ValueError(f"{name} must be a nonnegative integer sample count")
+        return int(before), len(self.time) - int(after)
 
-        self._time = t - dt
-        self._distance = self.distance[before:after]
+    def _check_fit(self, model, before=0, after=0):
+        """Validate the model and window without modifying the drop."""
+        if model not in DROP_MODELS:
+            raise ValueError(
+                f"Unknown drop model {model!r}. Choose one of {DROP_MODELS}."
+            )
+
+        start, stop = self._sample_bounds(before, after)
+        if stop - start < 4:
+            raise ValueError(
+                f"A drop fit requires at least 4 samples. Cannot discard "
+                f"{before} initial and {after} final samples from {len(self.time)}."
+            )
+
+    def truncate(self, before=0, after=0):
+        """Trim paired time and distance samples in place.
+
+        Parameters
+        ----------
+        before, after : int, optional
+            Nonnegative numbers of samples to discard from the start
+            and end of the current trajectory. Both default to zero.
+
+        Returns
+        -------
+        FreeFallDrop
+            This drop with the retained times in seconds and distances
+            in metres. The first retained crossing takes the original
+            starting time (zero for GABL). Distances keep their original
+            reference and the recorded observation epoch is unchanged.
+
+        Raises
+        ------
+        ValueError
+            If either count is invalid or no samples would remain.
+            A subsequent `fit` requires at least four samples.
+
+        Examples
+        --------
+        >>> import numpy as np
+        >>> from gmeterpy.meters.freefall import FreeFallDrop
+        >>> drop = FreeFallDrop(np.array([0., .5, .75, 1.]), np.arange(4.))
+        >>> drop.truncate(before=2).time.tolist()
+        [0.0, 0.25]
+        >>> drop.distance.tolist()
+        [2.0, 3.0]
+        """
+        start, stop = self._sample_bounds(before, after)
+        if start >= stop:
+            raise ValueError("Truncation must retain at least one sample")
+
+        # Crossing times are unequally spaced. Measure the offset on the
+        # original trajectory before removing the leading samples.
+        offset = self.time[start] - self.time[0]
+        self._time = self.time[start:stop] - offset
+        self._distance = self.distance[start:stop]
 
         return self
 
     def fit(self, model="OLS", gradient=0.0, **kwargs):
+        """Fit downward position, velocity and gravity to a free-fall trajectory.
+
+        Parameters
+        ----------
+        model : {"OLS", "RLM"}, optional
+            Ordinary least squares (default) or robust linear regression.
+            Model names are case-sensitive.
+        gradient : float, optional
+            Change in downward gravity per metre downwards, in s⁻².
+            The default zero fits constant acceleration.
+        **kwargs
+            Options for the statsmodels OLS constructor. For RLM, ``M``
+            selects the robust norm and defaults to Andrew's wave.
+
+        Returns
+        -------
+        FreeFallDropResults
+            The fit and its input drop. The ``results`` dictionary gives
+            position ``z0`` (m), velocity ``v0`` (m/s), gravity ``g0`` and
+            standard error ``err`` (µGal), ``drop_duration`` (s) and
+            effective distance ``h1`` (m). Position and velocity refer
+            to time zero.
+
+        Raises
+        ------
+        ValueError
+            If the model is unsupported or fewer than four samples remain.
+            Three coefficients are fitted, leaving at least one residual
+            degree of freedom for the standard error.
+
+        Notes
+        -----
+        Use paired elapsed times in seconds and downward distances in
+        metres. The design matrix includes terms up to first order in
+        the constant vertical gradient. The time samples must allow
+        independent estimation of all three coefficients.
+
+        Examples
+        --------
+        >>> import numpy as np
+        >>> from gmeterpy.meters.freefall import FreeFallDrop
+        >>> t = np.linspace(0, 0.2, 11)
+        >>> drop = FreeFallDrop(t, 0.45 * t + 0.5 * 9.81 * t**2)
+        >>> round(drop.fit().results["g0"])
+        981000000
+        """
+        self._check_fit(model)
 
         time = self.time
         time_sq = time**2
@@ -54,7 +161,7 @@ class FreeFallDrop:
 
         if model == "OLS":
             res = sm.OLS(self.distance, X, **kwargs).fit()
-        elif model == "RLM":
+        else:
             M = kwargs.pop("M", sm.robust.norms.AndrewWave())
             res = sm.RLM(self.distance, X, M=M).fit()
 

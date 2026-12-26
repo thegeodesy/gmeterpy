@@ -174,10 +174,16 @@ values. Predicted also permits forecasts.""",
 
     processing = parser.add_argument_group("processing")
     processing.add_argument(
-        "--tdb", type=int, default=0, help="discard initial samples per drop"
+        "--tdb",
+        type=int,
+        default=0,
+        help="discard initial samples and start elapsed time at the first retained crossing",
     )
     processing.add_argument(
-        "--tda", type=int, default=0, help="discard final samples per drop"
+        "--tda",
+        type=int,
+        default=0,
+        help="discard final samples, keeping at least four samples per drop after both trims",
     )
     processing.add_argument(
         "--sigma", type=float, default=3.0, help="rejection level (default 3)"
@@ -197,7 +203,10 @@ values. Predicted also permits forecasts.""",
         help="group drops for averaging (default series)",
     )
     processing.add_argument(
-        "--drop-model", default="OLS", help="regression model for fitting drops"
+        "--drop-model",
+        choices=CHOICES["drop_model"],
+        default="OLS",
+        help="regression model for fitting drops (default OLS)",
     )
     processing.add_argument("--plot-residuals", action="store_true")
 
