@@ -318,7 +318,7 @@ def process_project(
     OSError
         If an input cannot be read.
     RuntimeError
-        If a correction model is unavailable.
+        If a correction model is unavailable or a robust drop fit fails to converge.
 
     Notes
     -----

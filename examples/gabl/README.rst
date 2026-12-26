@@ -83,6 +83,21 @@ Both formulas assume equally weighted observations. Robust fits retain
 EST by default. The ESD formula approximates a dense set of crossings
 and can lose accuracy when very few remain after trimming.
 
+Robust drop fits
+----------------
+
+With ``drop_model="RLM"``, each fit now checks how far the next reweighted
+trajectory would move at the observed crossings. Earlier fits could stop
+while gravity was still changing. Reprocessing can change both robust
+gravity estimates and which drops pass screening. Selecting EST controls
+only the light-time correction. To reproduce an older robust reduction,
+use the original software version.
+
+Inspect ``fit.stats_results.fit_history`` for a drop from
+``project.get_drops(accepted=False)``. The final ``relative_step`` must
+be at most 1e-8 residual scales. If a fit reaches 500 iterations without
+converging, processing stops and identifies the drop.
+
 Read the results
 ----------------
 

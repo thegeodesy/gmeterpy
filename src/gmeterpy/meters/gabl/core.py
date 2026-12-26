@@ -1,6 +1,7 @@
 #!/usr/bin/env python
 
 from contextlib import contextmanager
+from copy import copy
 from functools import partial
 
 import numpy as np
@@ -300,7 +301,12 @@ class GABLProject(Readings):
             Also raised if the fit model, light sampling or sample counts
             are invalid.
             These checks use the values after any overrides passed to
-            `load` and run before truncating any trajectory.
+            `load` and run before truncating any trajectory. A degenerate
+            robust fit also raises this error.
+        RuntimeError
+            If a robust fit fails to converge. If any fit fails, all raw
+            trajectories and the choice of light sampling remain available
+            for a retry.
 
         Notes
         -----
@@ -337,6 +343,24 @@ class GABLProject(Readings):
         for drop in self._drops:
             drop._check_fit(model, before, after)
 
+        # Truncation replaces the arrays on each drop. Fit shallow copies
+        # so a later failure leaves the full occupation available for retry.
+        fits = []
+        data = []
+        for raw in tqdm(self._drops, disable=not progress):
+            drop = copy(raw).truncate(before, after)
+            try:
+                fit = drop.fit(**kwargs)
+            except (ValueError, RuntimeError) as exc:
+                meta = raw._meta
+                raise type(exc)(
+                    f"{meta['seance']}, series {meta['series']}, drop {meta['nn']}: {exc}"
+                ) from exc
+            fits.append(fit)
+            data.append(pd.Series({**fit.results, **fit.model._meta}))
+
+        self._drops[:] = fits
+
         # Bind the schema as a constant. Readings resolves string arguments
         # as column names, and only g, v0 and duration should follow edits.
         term = self.corrections.get("c_dop")
@@ -349,15 +373,6 @@ class GABLProject(Readings):
                 partial(term[0], schema=light_sampling),
                 term[1],
             )
-
-        data = []
-        for nn, drop in tqdm(
-            enumerate(self._drops), total=len(self._drops), disable=not progress
-        ):
-            drop.truncate(before, after)
-            drop = drop.fit(**kwargs)
-            data.append(pd.Series({**drop.results, **drop._model._meta}))
-            self._drops[nn] = drop
 
         data = pd.DataFrame(data)
         data["_drop_index"] = data.index

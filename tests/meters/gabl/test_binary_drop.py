@@ -368,6 +368,56 @@ def short_session(tmp_path):
     return series, tide
 
 
+def test_failed_robust_fit_preserves_drops_and_light_sampling(
+    tmp_path, short_session, monkeypatch
+):
+    project = GABLProject.load(tmp_path)
+    raw = project.get_drops(accepted=False)
+    times = [drop.time.copy() for drop in raw]
+    original_fit = FreeFallDrop.fit
+
+    def fail_second(drop, **kwargs):
+        if drop._meta["nn"] == 2:
+            raise RuntimeError("did not converge")
+        return original_fit(drop, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(FreeFallDrop, "fit", fail_second)
+        with pytest.raises(RuntimeError, match=r"series 1, drop 2.*did not converge"):
+            project.proc_drops(before=2, model="RLM", progress=False)
+
+    assert project.data.empty
+    assert project.get_drops(accepted=False) == raw
+    for drop, original in zip(raw, times, strict=True):
+        np.testing.assert_array_equal(drop.time, original)
+
+    project.proc_drops(model="OLS", progress=False)
+    assert project.quantity("c_dop").info.meta["schema"] == "esd"
+
+
+def test_robust_gravity_and_screening(tmp_path):
+    write_series(tmp_path)
+    tide = tmp_path / "tide.dat"
+    tide.write_text("20250101 120000 400 100 20\n20250101 121500 400 100 20\n")
+
+    project = process_project(
+        tmp_path,
+        tide=tide,
+        prolet_ocean="embedded",
+        polar_model="iers",
+        ellipsoidal_height=280,
+        drop_model="RLM",
+    )
+
+    # Reference from fitting OLS residuals in nm with a coefficient test.
+    # Compare the accepted raw gravity mean independently of tide and pole data.
+    rows = project.data
+    assert rows.loc[~rows.accepted, "nn"].tolist() == sorted(OUTLIERS)
+    assert abs(rows.loc[rows.accepted, "g"].mean() - 980999994.809772) < 0.0001
+    assert project.occupation.final.accepted.item() == 77
+    assert project.quantity("c_dop").info.meta["schema"] == "est"
+
+
 @pytest.mark.parametrize("model", ["OLS", "RLM"])
 def test_large_initial_trim_keeps_the_correct_crossings(tmp_path, short_session, model):
     series, tide = short_session
