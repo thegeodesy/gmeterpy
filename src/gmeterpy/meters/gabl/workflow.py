@@ -306,7 +306,9 @@ def process_project(
     GABLProject
         ``data`` contains one row per drop indexed by UTC, with signed
         corrections, downward-positive gravity in µGal and acceptance
-        flags. ``group_means`` contains one row per averaging group.
+        flags. ``inventory`` links all drops, including rejections, to
+        their original binary files and session headers. ``group_means``
+        contains one row per averaging group.
         ``occupation.final`` contains the single occupation estimate
         (``g_result``) and its standard error (``err``), both in µGal.
 

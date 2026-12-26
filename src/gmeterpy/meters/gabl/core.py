@@ -234,8 +234,9 @@ class GABLProject(Readings):
         Returns
         -------
         GABLProject
-            Unfitted drops in UTC order. Call `proc_drops` before selecting
-            corrections. A directory without drops gives an empty project.
+            Unfitted drops in UTC order. Inspect `inventory` before fitting
+            or call `proc_drops` to prepare the drops for corrections.
+            A directory without drops gives an empty project.
 
         Raises
         ------
@@ -249,6 +250,88 @@ class GABLProject(Readings):
         drops = load_from_path(path, **kwargs)
         offset = float(kwargs.get("timezone", 0))
         return cls(drops, meta={"instrument_minus_utc_hours": offset})
+
+    @property
+    def inventory(self):
+        """Trace each drop to its original binary file and session header.
+
+        Returns
+        -------
+        pandas.DataFrame
+            A new table with one row per trajectory, including rejected
+            drops. Editing this table leaves the project unchanged.
+
+            * ``id`` is the tuple ``(seance, series, nn)`` identifying a
+              native drop within this project. The three components are
+              also available as columns. Numbering may have gaps.
+            * ``time`` is the UTC epoch without a time zone label. Multiple
+              drops may share an epoch.
+            * ``npoints`` counts recorded crossings before any trimming.
+            * ``source`` and ``header`` are the binary and session header
+              paths relative to the directory passed to `load`, with
+              original spelling and forward slashes.
+
+        Notes
+        -----
+        Rows follow the local drop order, initially stable UTC order.
+        Each fitted row's ``_drop_index`` selects its inventory row with
+        ``iloc``, including after sorting the results or splitting a project.
+        No files are reopened. Manually supplied trajectories have missing
+        values for unavailable metadata. A results table alone has no
+        trajectories and gives an empty inventory.
+
+        Examples
+        --------
+        Inspect the sessions in ``sessions/`` before fitting, then check
+        that trimming leaves the recorded crossing counts intact.
+
+        .. code-block:: python
+
+            from gmeterpy.meters.gabl import GABLProject
+
+            project = GABLProject.load("sessions")
+            observations = project.inventory
+            print(observations[["id", "time", "source"]].head())
+            project.proc_drops(before=2, progress=False)
+            assert project.inventory.equals(observations)
+        """
+        rows = []
+        for item in self._drops:
+            drop = getattr(item, "model", item)
+            meta = drop._meta if drop._meta is not None else {}
+            source = getattr(drop, "_gabl_source", None)
+            if source is None:
+                key = (meta.get("seance"), meta.get("series"), meta.get("nn"))
+                binary = header = None
+            else:
+                key = (source.seance, source.series, source.nn)
+                binary = source.binary.as_posix()
+                header = source.header.as_posix()
+
+            rows.append(
+                (
+                    key if all(pd.notna(part) for part in key) else None,
+                    meta.get("time"),
+                    *key,
+                    meta.get("npoints"),
+                    binary,
+                    header,
+                )
+            )
+
+        return pd.DataFrame.from_records(
+            rows,
+            columns=[
+                "id",
+                "time",
+                "seance",
+                "series",
+                "nn",
+                "npoints",
+                "source",
+                "header",
+            ],
+        )
 
     def get_drops(self, azimuth=None, seance=None, series=None, accepted=True):
         data = self._drops.copy()
