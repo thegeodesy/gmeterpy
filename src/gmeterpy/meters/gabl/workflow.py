@@ -7,6 +7,7 @@ from astropy import units as u
 
 from gmeterpy.io import read_blq, read_prolet
 from gmeterpy.io.prolet import PROLET_OCEAN_MODES
+from gmeterpy.meters.freefall.drop import DROP_MODELS
 from gmeterpy.models.ocean_loading._admittance import (
     ADMITTANCE_MODES,
     resolve_admittance,
@@ -30,6 +31,7 @@ CHOICES = {
     "ocean_iers": _IERS,
     "ocean_admittance": ADMITTANCE_MODES,
     "polar_iers": _IERS,
+    "drop_model": DROP_MODELS,
     "reject_by": GROUPS,
     "mean_by": GROUPS,
 }
@@ -41,6 +43,7 @@ def _check_choices(**options):
         if value is None and key not in (
             "tide_model",
             "polar_model",
+            "drop_model",
             "reject_by",
             "mean_by",
         ):
@@ -268,8 +271,10 @@ def process_project(
         Each defaults to final IERS B. Rapid admits observed IERS A data
         and predicted also admits forecasts. Set only for active models.
     tdb, tda : int, optional
-        Initial and final sample counts to discard per drop (both zero
-        by default). Leave enough samples for the fit.
+        Nonnegative initial and final sample counts to discard per drop
+        (both zero by default). Retain at least four samples. Elapsed
+        time starts at the first retained crossing. The UTC epoch of
+        the drop is unchanged.
     sigma : float, optional
         Positive finite screening limit in population standard deviations
         (default 3). Drops on the limits are retained.
@@ -352,6 +357,7 @@ def process_project(
         ocean_iers=ocean_iers,
         polar_iers=polar_iers,
         ocean_admittance=ocean_admittance,
+        drop_model=drop_model,
         reject_by=reject_by,
         mean_by=mean_by,
     )

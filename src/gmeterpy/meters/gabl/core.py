@@ -265,8 +265,10 @@ class GABLProject(Readings):
         Parameters
         ----------
         before, after : int, optional
-            Numbers of samples to discard at the start and end of each
-            trajectory. Both default to zero.
+            Nonnegative sample counts to discard at the start and end
+            of each trajectory. Both default to zero. Retain at least
+            four samples per drop. Elapsed time starts at the first
+            retained crossing.
         progress : bool, optional
             Show the fitting progress bar on standard error (default True).
         **kwargs
@@ -286,8 +288,9 @@ class GABLProject(Readings):
             If the drops disagree on station name, identifier, latitude,
             longitude or recorded elevation, a coordinate is missing or
             nonfinite, or a session, azimuth or series is invalid.
-            This check uses the values after any overrides
-            passed to `load` and runs before truncating any trajectory.
+            Also raised if the fit model or sample counts are invalid.
+            These checks use the values after any overrides passed to
+            `load` and run before truncating any trajectory.
 
         Notes
         -----
@@ -313,6 +316,12 @@ class GABLProject(Readings):
         ).set_index("time")
         _check_station(headers)
         processing._reviewed_drops(headers, ["azimuth", "seance", "series"])
+
+        # Drops can differ in length. Check the entire occupation before
+        # replacing any raw trajectories with fits.
+        model = kwargs.get("model", "OLS")
+        for drop in self._drops:
+            drop._check_fit(model, before, after)
 
         data = []
         for nn, drop in tqdm(

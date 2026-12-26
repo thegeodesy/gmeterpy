@@ -327,6 +327,90 @@ def test_mixed_sessions_fail_before_truncating_drops(tmp_path, field, value, mes
     assert all(len(drop.time) == 5702 for drop in raw)
 
 
+@pytest.mark.parametrize(
+    ("options", "message"),
+    [
+        ({"model": "bad"}, "OLS.*RLM"),
+        ({"after": 2}, "at least 4 samples"),
+    ],
+)
+def test_invalid_fit_preserves_all_raw_drops(tmp_path, options, message):
+    series = write_session(tmp_path)
+    write_drop(series / "SingleDrop001")
+    write_drop(series / "SingleDrop002", elapsed=10)
+    project = GABLProject.load(tmp_path)
+    raw = project.get_drops(accepted=False)
+    # The requested trim would leave only three samples in the second drop.
+    raw[1].truncate(after=len(raw[1].time) - 6)
+    times = [drop.time.copy() for drop in raw]
+
+    with pytest.raises(ValueError, match=message):
+        project.proc_drops(before=1, **options)
+
+    assert project.data.empty
+    assert project.get_drops(accepted=False) == raw
+    for drop, original in zip(raw, times, strict=True):
+        np.testing.assert_array_equal(drop.time, original)
+
+
+@pytest.mark.parametrize("model", ["OLS", "RLM"])
+def test_large_initial_trim_keeps_the_correct_crossings(tmp_path, model):
+    series = write_session(tmp_path)
+    for number in range(1, 4):
+        write_drop(
+            series / f"SingleDrop{number:03}",
+            elapsed=10 * number,
+            gravity=GRAVITY + number * 1e-7,
+        )
+    time, distance, meta = read_binary_drop(series / "SingleDrop001", dist_ivals=True)
+    tide = tmp_path / "tide.dat"
+    tide.write_text("20250101 120000 400 100 20\n20250101 121500 400 100 20\n")
+
+    project = process_project(
+        tmp_path,
+        tide=tide,
+        prolet_ocean="embedded",
+        polar_model="iers",
+        ellipsoidal_height=280,
+        tdb=3000,
+        tda=10,
+        drop_model=model,
+    )
+
+    first = project.get_drops(accepted=False)[0]
+    assert project.data.index[0] == meta["time"]
+    np.testing.assert_array_equal(first.model.time, time[3000:-10] - time[3000])
+    np.testing.assert_array_equal(first.model.distance, distance[3000:-10])
+    assert first.results["drop_duration"] == time[-11] - time[3000]
+    assert project.occupation.final.accepted.item() == 3
+    assert np.isfinite(project.occupation.final.err.item())
+
+
+@pytest.mark.parametrize(
+    ("options", "message"),
+    [
+        (["--tdb", "-1"], "nonnegative"),
+        (["--tdb", "3000", "--tda", "2699"], "at least 4 samples"),
+    ],
+)
+def test_cli_invalid_trim_preserves_reports(tmp_path, capsys, options, message):
+    series = write_session(tmp_path)
+    write_drop(series / "SingleDrop001")
+    tide = tmp_path / "tide.dat"
+    tide.touch()
+    report = tmp_path / "final.txt"
+    report.write_text("previous result")
+    args = [str(tmp_path), "--tide", str(tide), "--prolet-ocean", "embedded"]
+
+    with pytest.raises(SystemExit) as error:
+        gabl.main([*args, *options])
+
+    assert error.value.code == 2
+    assert message in capsys.readouterr().err
+    assert report.read_text() == "previous result"
+    assert not (tmp_path / "drops.txt").exists()
+
+
 def test_explicit_station_overrides_apply_before_consistency_check(tmp_path):
     write_series(tmp_path / "first")
     write_series(tmp_path / "second")
@@ -364,6 +448,7 @@ def reports(monkeypatch):
     ("options", "message"),
     [
         ({"tide_model": "unknown"}, "tide_model"),
+        ({"drop_model": "unknown"}, "drop_model"),
         ({"mean_by": "epoch"}, "mean_by"),
         ({"sigma": 0}, "sigma"),
         ({"prolet_ocean": None}, "prolet-ocean"),

@@ -102,7 +102,9 @@ def test_prolet_loading_setting_and_cli_override(tmp_path):
     assert override.prolet_ocean == "replay"
 
 
-@pytest.mark.parametrize("key", ["polar_model", "ocean_admittance", "prolet_ocean"])
+@pytest.mark.parametrize(
+    "key", ["polar_model", "ocean_admittance", "prolet_ocean", "drop_model"]
+)
 def test_unknown_ini_model_is_not_a_fallback(tmp_path, capsys, key):
     path = tmp_path / "gabl.ini"
     path.write_text(f"[ProjectParams]\n{key} = bogus\n")
@@ -118,6 +120,7 @@ def test_unknown_ini_model_is_not_a_fallback(tmp_path, capsys, key):
     ("options", "message"),
     [
         ([], "--tide FILE"),
+        (["--drop-model", "ols"], "argument --drop-model:"),
         (["--tide", "tide.dat", "--sigma", "nan"], "--sigma"),
         (["--tide", "tide.dat", "--sigma", "0"], "--sigma"),
         (["--tide-model", "pygtide", "--elev", "230"], "--ellipsoidal-height"),
