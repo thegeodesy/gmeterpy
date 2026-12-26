@@ -264,8 +264,11 @@ class GABLProject(Readings):
             * ``id`` is the tuple ``(seance, series, nn)`` identifying a
               native drop within this project. The three components are
               also available as columns. Numbering may have gaps.
-            * ``time`` is the UTC epoch without a time zone label. Multiple
-              drops may share an epoch.
+            * ``time`` is the timestamp from the drop metadata. `load`
+              subtracts the instrument clock offset and stores UTC without
+              a time zone label. For manually supplied drops, the inventory
+              preserves any time zone information. Naive timestamps must
+              already represent UTC.
             * ``npoints`` counts recorded crossings before any trimming.
             * ``source`` and ``header`` are the binary and session header
               paths relative to the directory passed to `load`, with
@@ -273,7 +276,8 @@ class GABLProject(Readings):
 
         Notes
         -----
-        Rows follow the local drop order, initially stable UTC order.
+        Rows follow the local drop order. `load` sorts drops by UTC and
+        preserves discovery order when multiple drops share an epoch.
         Each fitted row's ``_drop_index`` selects its inventory row with
         ``iloc``, including after sorting the results or splitting a project.
         No files are reopened. Manually supplied trajectories have missing
