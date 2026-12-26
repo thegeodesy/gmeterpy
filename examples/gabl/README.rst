@@ -36,6 +36,33 @@ The example produces the following summary, with gravity rounded to
    Without loading  980999909.34 µGal  (79 accepted, 1 rejected)
    Change in reported gravity -0.04 µGal
 
+Process the drops in Python
+---------------------------
+
+After running the example, use the same inputs to inspect the unrounded
+results. From the repository root, run the following Python code.
+
+.. code-block:: python
+
+   from gmeterpy.meters.gabl import process_project
+
+   project = process_project(
+       "gabl-demo/with_loading",
+       tide_model="pygtide",
+       polar_model="iers",
+       ellipsoidal_height=295,
+       ocean_blq="gabl-demo/DEMO.blq",
+       ocean_recorded_elevation=250,
+   )
+   final = project.occupation.final.iloc[0]
+   print(f"{final.g_result:.2f} µGal, standard error {final.err:.2f} µGal")
+   print(project.group_means[["g_result", "accepted", "rejected"]])
+
+The procedure leaves the existing reports untouched. Inspect
+``project.data`` for the UTC drop table, including rejected drops. Pass
+``notify=print`` for correction and direction messages. The lower-level
+``process_occupation`` function accepts previously computed group means.
+
 Read the results
 ----------------
 

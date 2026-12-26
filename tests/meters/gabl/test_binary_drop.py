@@ -16,7 +16,7 @@ from astropy.utils import iers
 from gmeterpy.cli import gabl, otl
 from gmeterpy.io import read_blq
 from gmeterpy.meters.freefall import FreeFallDrop
-from gmeterpy.meters.gabl import GABLProject, corrections
+from gmeterpy.meters.gabl import GABLProject, corrections, process_project, workflow
 from gmeterpy.meters.gabl.parser import (
     load_from_path,
     read_binary_drop,
@@ -360,6 +360,122 @@ def reports(monkeypatch):
         yield projects
 
 
+@pytest.mark.parametrize(
+    ("options", "message"),
+    [
+        ({"tide_model": "unknown"}, "tide_model"),
+        ({"mean_by": "epoch"}, "mean_by"),
+        ({"sigma": 0}, "sigma"),
+        ({"prolet_ocean": None}, "prolet-ocean"),
+        ({"ocean_blq": "tide.dat"}, "requires --prolet-ocean separate"),
+    ],
+)
+def test_process_project_rejects_conflicts_before_fitting(
+    tmp_path, monkeypatch, capsys, options, message
+):
+    monkeypatch.chdir(tmp_path)
+    Path("tide.dat").touch()
+    settings = {"tide": "tide.dat", "prolet_ocean": "embedded", **options}
+
+    with pytest.raises(ValueError, match=message):
+        process_project(tmp_path, **settings)
+
+    assert capsys.readouterr() == ("", "")
+    assert list(tmp_path.iterdir()) == [tmp_path / "tide.dat"]
+
+
+def test_process_project_and_cli_share_the_same_reduction(
+    tmp_path, monkeypatch, capsys, reports
+):
+    # Each series has a different mean. Screen them separately, then
+    # average all accepted drops in the session with equal weights.
+    data = tmp_path / "data"
+    first = write_session(data)
+    second = data / "Series002"
+    second.mkdir()
+    for number in range(1, 13):
+        for series, shift in [(first, 0), (second, 100)]:
+            offset = number + shift
+            if series == second and number == 3:
+                offset += 100
+            write_drop(
+                series / f"SingleDrop{number:03}",
+                gravity=GRAVITY + offset * 1e-8,
+                elapsed=shift + number,
+            )
+
+    monkeypatch.chdir(tmp_path)
+    tide = tmp_path / "tide.dat"
+    tide.write_text("20250101 100000 400 100 20\n20250101 121500 400 100 20\n")
+    original = set(tmp_path.rglob("*"))
+    notes = []
+
+    project = process_project(
+        "data",
+        tide="tide.dat",
+        prolet_ocean="separate",
+        polar_model="iers",
+        ellipsoidal_height=280,
+        timezone=1.5,
+        baro_factor=0.4,
+        sigma=2.5,
+        mean_by="seance",
+        notify=notes.append,
+    )
+
+    assert Path.cwd() == tmp_path
+    assert set(tmp_path.rglob("*")) == original
+    assert not reports
+    assert capsys.readouterr() == ("", "")
+    assert notes == [
+        "PROLET BODY declared to exclude ocean loading.",
+        "c_polar uses final IERS data.",
+        "Incomplete N-S pair. Only N contributes.",
+    ]
+    assert project.group_means.index.names == ["azimuth", "seance"]
+    assert len(project.group_means) == 1
+    rows = project.data
+    rejected = rows.loc[~rows.accepted, ["series", "nn"]]
+    assert rejected.values.tolist() == [[2, 3]]
+    assert len(project.get_drops()) == 23
+    assert len(project.get_drops(accepted=False)) == 24
+    accepted = rows.loc[rows.accepted, "g_result"]
+    final = project.occupation.final.iloc[0]
+    assert final.g_result == pytest.approx(accepted.mean(), rel=0, abs=1e-6)
+    assert final.err == pytest.approx(accepted.sem(), rel=0, abs=1e-6)
+
+    config = tmp_path / "gabl.ini"
+    config.write_text(
+        "[ProjectParams]\ntide = tide.dat\nprolet_ocean = separate\n"
+        "polar_model = iers\nellipsoidal_height = 280\ntimezone = 1.5\n"
+        "baro_factor = 0.4\nsigma = 3.0\nmean_by = seance\n"
+    )
+    gabl.main(["data", "-c", str(config), "--sigma", "2.5", "--plot-residuals"])
+
+    (reported,) = reports
+    assert Path.cwd() == tmp_path
+    assert (data / "plot" / "n_data.png").is_file()
+    assert (data / "final.txt").is_file()
+    output = capsys.readouterr()
+    assert not output.out
+    assert output.err.endswith("\n".join(notes) + "\n")
+    pd.testing.assert_frame_equal(reported.data, rows, check_exact=True)
+    pd.testing.assert_frame_equal(
+        reported.group_means, project.group_means, check_exact=True
+    )
+    for name in ("seances", "azimuths", "directions", "final"):
+        pd.testing.assert_frame_equal(
+            getattr(reported.occupation, name),
+            getattr(project.occupation, name),
+            check_exact=True,
+        )
+    assert reported.occupation.t_test == project.occupation.t_test
+
+    project.filter()
+    assert project.group_means is None
+    assert project.occupation is None
+
+
 def test_cli_short_azimuth_keeps_every_drop(tmp_path, reports):
     for name, offset in [("North", 0), ("South", 10)]:
         series = write_session(tmp_path / name, name)
@@ -432,7 +548,7 @@ def test_cli_correction_sources(
         assert pole == "legacy"
         return np.full(len(jd), 0.1) * u.arcsec, np.full(len(jd), 0.2) * u.arcsec
 
-    monkeypatch.setattr(gabl, "get_polar_motion_auto", legacy_lookup)
+    monkeypatch.setattr(workflow, "get_polar_motion_auto", legacy_lookup)
 
     args = ["data"]
     if use_file:
