@@ -223,5 +223,69 @@ class FreeFallDropResults:
     def stats_results(self):
         return self._stats_results
 
-    def plot_residuals(self):
-        pass
+    def plot_residuals(self, ax=None):
+        """Plot the distance residuals of one free fall against elapsed time.
+
+        Each residual is the observed minus the fitted downward distance,
+        in nanometres. A positive value means the reflector was farther
+        down than predicted. Times are the seconds used in the fit. For
+        a trimmed GABL drop, zero is the first retained crossing.
+
+        Parameters
+        ----------
+        ax : matplotlib.axes.Axes, optional
+            Axes on which to add the residual curve. By default, create
+            a new figure with one set of axes.
+
+        Returns
+        -------
+        matplotlib.axes.Axes
+            The axes containing the curve. The caller controls display,
+            saving and closing the figure.
+
+        Raises
+        ------
+        ValueError
+            If the number of crossing times no longer matches the fit.
+
+        Notes
+        -----
+        Uses the stored OLS or RLM residuals without refitting or applying
+        weights. Crossings with zero robust weight remain visible. Samples
+        omitted by OLS with ``missing="drop"`` appear as gaps. Plotting a
+        screened-out drop does not change its acceptance status.
+
+        Examples
+        --------
+        >>> import numpy as np
+        >>> from matplotlib.figure import Figure
+        >>> from gmeterpy.meters.freefall import FreeFallDrop
+        >>> t = np.linspace(0, 0.2, 7)
+        >>> noise = 1e-9 * np.array([0, -1, 3, -5, -2, 2, 4])
+        >>> fit = FreeFallDrop(t, 0.45*t + 9.81*t**2/2 + noise).fit()
+        >>> ax = fit.plot_residuals(ax=Figure().subplots())
+        >>> len(ax.lines[0].get_ydata())
+        7
+        """
+        time = self.model.time
+        residuals_nm = np.asarray(self.stats_results.resid) * 1e9
+        missing = getattr(self.stats_results.model.data, "missing_row_idx", ())
+        if len(time) != len(residuals_nm) + len(missing):
+            raise ValueError("The drop times no longer match the fitted crossings")
+
+        # OLS can omit rows while the input trajectory keeps all crossings.
+        if len(missing):
+            retained = np.ones(len(time), dtype=bool)
+            retained[missing] = False
+            aligned = np.full(len(time), np.nan)
+            aligned[retained] = residuals_nm
+            residuals_nm = aligned
+
+        if ax is None:
+            from matplotlib import pyplot as plt
+
+            _, ax = plt.subplots()
+
+        ax.plot(time, residuals_nm, linewidth=1)
+        ax.set(xlabel="Elapsed time (s)", ylabel="Distance residual (nm)")
+        return ax
