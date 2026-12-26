@@ -208,6 +208,12 @@ values. Predicted also permits forecasts.""",
         default="OLS",
         help="regression model for fitting drops (default OLS)",
     )
+    processing.add_argument(
+        "--light-sampling",
+        choices=CHOICES["light_sampling"],
+        help="light-time correction for equal distances (esd, OLS default) "
+        "or equal times (est, historical replay and RLM default)",
+    )
     processing.add_argument("--plot-residuals", action="store_true")
 
     if config_args.conf_file:
@@ -265,6 +271,7 @@ def _process(args):
         reject_by=args.reject_by,
         mean_by=args.mean_by,
         drop_model=args.drop_model,
+        light_sampling=args.light_sampling,
         progress=True,
         notify=lambda message: print(message, file=sys.stderr),
     )

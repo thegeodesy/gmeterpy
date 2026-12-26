@@ -1,6 +1,7 @@
 #!/usr/bin/env python
 
 from contextlib import contextmanager
+from functools import partial
 
 import numpy as np
 import pandas as pd
@@ -11,6 +12,7 @@ from gmeterpy.analysis import sigma_clip_mask
 from gmeterpy.core import Readings
 from gmeterpy.io.prolet import _prolet_source
 from gmeterpy.meters.freefall import finite_speed_of_light_correction
+from gmeterpy.meters.freefall.fsol import LIGHT_SAMPLING
 from gmeterpy.meters.gabl import corrections, processing
 from gmeterpy.meters.gabl._provenance import write_ocean_report
 from gmeterpy.meters.gabl.parser import load_from_path
@@ -259,7 +261,9 @@ class GABLProject(Readings):
             data = list(filter(lambda x: x._model._meta["accepted"], data))
         return data
 
-    def proc_drops(self, before=0, after=0, *, progress=True, **kwargs):
+    def proc_drops(
+        self, before=0, after=0, *, light_sampling=None, progress=True, **kwargs
+    ):
         """Fit the trajectories and prepare one row per drop for correction.
 
         Parameters
@@ -269,6 +273,11 @@ class GABLProject(Readings):
             of each trajectory. Both default to zero. Retain at least
             four samples per drop. Elapsed time starts at the first
             retained crossing.
+        light_sampling : {"esd", "est"} or None, optional
+            Sampling for the built-in light-time correction ``c_dop``.
+            By default use the equal-distance approximation for OLS
+            and retain the historical equal-time approximation for RLM.
+            Select ``"est"`` to reproduce earlier OLS reductions.
         progress : bool, optional
             Show the fitting progress bar on standard error (default True).
         **kwargs
@@ -288,7 +297,8 @@ class GABLProject(Readings):
             If the drops disagree on station name, identifier, latitude,
             longitude or recorded elevation, a coordinate is missing or
             nonfinite, or a session, azimuth or series is invalid.
-            Also raised if the fit model or sample counts are invalid.
+            Also raised if the fit model, light sampling or sample counts
+            are invalid.
             These checks use the values after any overrides passed to
             `load` and run before truncating any trajectory.
 
@@ -320,8 +330,25 @@ class GABLProject(Readings):
         # Drops can differ in length. Check the entire occupation before
         # replacing any raw trajectories with fits.
         model = kwargs.get("model", "OLS")
+        if light_sampling is None:
+            light_sampling = "esd" if model == "OLS" else "est"
+        if light_sampling not in LIGHT_SAMPLING:
+            raise ValueError(f"Invalid light_sampling: {light_sampling!r}")
         for drop in self._drops:
             drop._check_fit(model, before, after)
+
+        # Bind the schema as a constant. Readings resolves string arguments
+        # as column names, and only g, v0 and duration should follow edits.
+        term = self.corrections.get("c_dop")
+        if (
+            term
+            and term[0] is finite_speed_of_light_correction
+            and "schema" not in term[1]
+        ):
+            self.corrections["c_dop"] = (
+                partial(term[0], schema=light_sampling),
+                term[1],
+            )
 
         data = []
         for nn, drop in tqdm(

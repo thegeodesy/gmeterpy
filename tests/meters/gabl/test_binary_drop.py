@@ -331,6 +331,7 @@ def test_mixed_sessions_fail_before_truncating_drops(tmp_path, field, value, mes
     ("options", "message"),
     [
         ({"model": "bad"}, "OLS.*RLM"),
+        ({"light_sampling": "bad"}, "light_sampling"),
         ({"after": 2}, "at least 4 samples"),
     ],
 )
@@ -353,8 +354,8 @@ def test_invalid_fit_preserves_all_raw_drops(tmp_path, options, message):
         np.testing.assert_array_equal(drop.time, original)
 
 
-@pytest.mark.parametrize("model", ["OLS", "RLM"])
-def test_large_initial_trim_keeps_the_correct_crossings(tmp_path, model):
+@pytest.fixture
+def short_session(tmp_path):
     series = write_session(tmp_path)
     for number in range(1, 4):
         write_drop(
@@ -362,9 +363,15 @@ def test_large_initial_trim_keeps_the_correct_crossings(tmp_path, model):
             elapsed=10 * number,
             gravity=GRAVITY + number * 1e-7,
         )
-    time, distance, meta = read_binary_drop(series / "SingleDrop001", dist_ivals=True)
     tide = tmp_path / "tide.dat"
     tide.write_text("20250101 120000 400 100 20\n20250101 121500 400 100 20\n")
+    return series, tide
+
+
+@pytest.mark.parametrize("model", ["OLS", "RLM"])
+def test_large_initial_trim_keeps_the_correct_crossings(tmp_path, short_session, model):
+    series, tide = short_session
+    time, distance, meta = read_binary_drop(series / "SingleDrop001", dist_ivals=True)
 
     project = process_project(
         tmp_path,
@@ -382,6 +389,8 @@ def test_large_initial_trim_keeps_the_correct_crossings(tmp_path, model):
     np.testing.assert_array_equal(first.model.time, time[3000:-10] - time[3000])
     np.testing.assert_array_equal(first.model.distance, distance[3000:-10])
     assert first.results["drop_duration"] == time[-11] - time[3000]
+    expected = "esd" if model == "OLS" else "est"
+    assert project.quantity("c_dop").info.meta["schema"] == expected
     assert project.occupation.final.accepted.item() == 3
     assert np.isfinite(project.occupation.final.err.item())
 
@@ -449,6 +458,7 @@ def reports(monkeypatch):
     [
         ({"tide_model": "unknown"}, "tide_model"),
         ({"drop_model": "unknown"}, "drop_model"),
+        ({"light_sampling": "unknown"}, "light_sampling"),
         ({"mean_by": "epoch"}, "mean_by"),
         ({"sigma": 0}, "sigma"),
         ({"prolet_ocean": None}, "prolet-ocean"),
@@ -467,6 +477,63 @@ def test_process_project_rejects_conflicts_before_fitting(
 
     assert capsys.readouterr() == ("", "")
     assert list(tmp_path.iterdir()) == [tmp_path / "tide.dat"]
+
+
+def test_light_sampling_and_historical_replay(tmp_path, short_session, reports, capsys):
+    _, tide = short_session
+    settings = dict(
+        tide=tide, prolet_ocean="embedded", polar_model="iers", ellipsoidal_height=280
+    )
+    current = process_project(tmp_path, **settings)
+    replay = process_project(tmp_path, light_sampling="est", **settings)
+
+    # Three equal-distance falls with 0.45 m/s initial speed. The two
+    # reductions differ only in c_dop and the corrected gravity.
+    rows, old = current.data, replay.data
+    pd.testing.assert_frame_equal(
+        rows.drop(columns=["c_dop", "g_result"]),
+        old.drop(columns=["c_dop", "g_result"]),
+        check_exact=True,
+    )
+    np.testing.assert_allclose(rows.c_dop, -16.618189, rtol=0, atol=1e-6)
+    np.testing.assert_allclose(old.c_dop, -15.776534, rtol=0, atol=1e-6)
+    np.testing.assert_allclose(
+        rows.g_result - old.g_result, rows.c_dop - old.c_dop, rtol=0, atol=1e-6
+    )
+    shift = (
+        current.occupation.final.g_result.item()
+        - replay.occupation.final.g_result.item()
+    )
+    assert shift == pytest.approx(-0.841655, abs=1e-6)
+
+    # The command-line selection overrides the project file.
+    config = tmp_path / "gabl.ini"
+    config.write_text(
+        "[ProjectParams]\ntide = tide.dat\nprolet_ocean = embedded\n"
+        "polar_model = iers\nellipsoidal_height = 280\nlight_sampling = esd\n"
+    )
+    gabl.main([str(tmp_path), "-c", str(config), "--light-sampling", "est"])
+    (reported,) = reports
+    assert "c_dop uses EST sampling." in capsys.readouterr().err
+    pd.testing.assert_frame_equal(reported.data, old, check_exact=True)
+
+
+@pytest.mark.parametrize("schema", ["esd", "est"])
+def test_light_sampling_survives_input_edits(tmp_path, short_session, schema):
+    project = GABLProject.load(tmp_path)
+    project.proc_drops(light_sampling=schema, progress=False)
+    original = project.data.c_dop.copy()
+
+    # A column with the same name as the schema must not become an input.
+    project.add_quantity_column(schema, np.ones(3) * u.s)
+    project.add_quantity_column("v0", project.quantity("v0") + 0.1 * u.m / u.s)
+
+    assert (project.data.c_dop < original).all()
+    assert project.quantity("c_dop").info.meta == {
+        "effect": "finite_speed_of_light",
+        "schema": schema,
+        "beam_splitter_above": False,
+    }
 
 
 def test_process_project_and_cli_share_the_same_reduction(
@@ -514,6 +581,7 @@ def test_process_project_and_cli_share_the_same_reduction(
     assert capsys.readouterr() == ("", "")
     assert notes == [
         "PROLET BODY declared to exclude ocean loading.",
+        "c_dop uses ESD sampling.",
         "c_polar uses final IERS data.",
         "Incomplete N-S pair. Only N contributes.",
     ]

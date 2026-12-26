@@ -17,6 +17,7 @@ def test_project_settings_and_command_line_precedence(tmp_path):
         "tide = ocean.dat\n"
         "tide_model = pygtide\n"
         "polar-model = iers\n"
+        "light_sampling = est\n"
         "plot_residuals = false\n"
         "ellipsoidal_height = 280\n"
         "elev = 250\n"
@@ -33,6 +34,7 @@ def test_project_settings_and_command_line_precedence(tmp_path):
     assert args.tide == config_dir / "ocean.dat"
     assert args.tide_model == "pygtide"
     assert args.polar_model == "iers"
+    assert args.light_sampling == "est"
     assert args.tide_iers == "final"
     assert args.polar_iers == "predicted"
     assert args.ellipsoidal_height == 280
@@ -103,7 +105,8 @@ def test_prolet_loading_setting_and_cli_override(tmp_path):
 
 
 @pytest.mark.parametrize(
-    "key", ["polar_model", "ocean_admittance", "prolet_ocean", "drop_model"]
+    "key",
+    ["polar_model", "ocean_admittance", "prolet_ocean", "drop_model", "light_sampling"],
 )
 def test_unknown_ini_model_is_not_a_fallback(tmp_path, capsys, key):
     path = tmp_path / "gabl.ini"
@@ -121,6 +124,7 @@ def test_unknown_ini_model_is_not_a_fallback(tmp_path, capsys, key):
     [
         ([], "--tide FILE"),
         (["--drop-model", "ols"], "argument --drop-model:"),
+        (["--light-sampling", "unknown"], "argument --light-sampling:"),
         (["--tide", "tide.dat", "--sigma", "nan"], "--sigma"),
         (["--tide", "tide.dat", "--sigma", "0"], "--sigma"),
         (["--tide-model", "pygtide", "--elev", "230"], "--ellipsoidal-height"),

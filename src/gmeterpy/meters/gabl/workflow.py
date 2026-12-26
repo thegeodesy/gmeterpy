@@ -8,6 +8,7 @@ from astropy import units as u
 from gmeterpy.io import read_blq, read_prolet
 from gmeterpy.io.prolet import PROLET_OCEAN_MODES
 from gmeterpy.meters.freefall.drop import DROP_MODELS
+from gmeterpy.meters.freefall.fsol import LIGHT_SAMPLING
 from gmeterpy.models.ocean_loading._admittance import (
     ADMITTANCE_MODES,
     resolve_admittance,
@@ -32,6 +33,7 @@ CHOICES = {
     "ocean_admittance": ADMITTANCE_MODES,
     "polar_iers": _IERS,
     "drop_model": DROP_MODELS,
+    "light_sampling": LIGHT_SAMPLING,
     "reject_by": GROUPS,
     "mean_by": GROUPS,
 }
@@ -145,7 +147,10 @@ def _apply_polar_motion(project, polar_model, polar_iers, geometry):
 
 
 def _source_notes(project):
-    """Report the active station solution and actual IERS quality for each model."""
+    """Report the light sampling, station solution and actual IERS quality."""
+    schema = project.quantity("c_dop").info.meta["schema"]
+    yield f"c_dop uses {schema.upper()} sampling."
+
     for name in ("c_tide", "c_ocean", "c_polar"):
         if name not in project.corrections:
             continue
@@ -206,6 +211,7 @@ def process_project(
     reject_by="series",
     mean_by="series",
     drop_model="OLS",
+    light_sampling=None,
     progress=False,
     notify=None,
 ):
@@ -284,6 +290,11 @@ def process_project(
     drop_model : {"OLS", "RLM"}, optional
         Fit each trajectory by ordinary least squares (default) or
         robust linear regression.
+    light_sampling : {"esd", "est"} or None, optional
+        Sampling for the finite-speed-of-light correction. By default
+        ordinary least squares uses equally spaced distances (``"esd"``).
+        Robust fits retain the historical equal-time approximation
+        (``"est"``). Select ``"est"`` to replay earlier OLS reductions.
     progress : bool, optional
         Show fitting progress on standard error (default False).
     notify : callable, optional
@@ -311,6 +322,11 @@ def process_project(
 
     Notes
     -----
+    The GABL counter records times at fixed distance increments. The
+    ``c_dop`` term assumes a beam splitter below the falling reflector
+    and uncorrected reception times. Both sampling formulas assume equal
+    observation weights. See `~gmeterpy.meters.freefall.finite_speed_of_light_correction`.
+
     PROLET supplies downward effects. BLQ gravity is positive upward with
     Greenwich phase lags. Both are converted to additive corrections
     before screening. See `process_occupation` for the weighting of groups
@@ -337,7 +353,9 @@ def process_project(
     >>> final = project.occupation.final
     >>> final.accepted.item(), final.rejected.item()
     (79, 1)
-    >>> bool(980999909 < final.g_result.item() < 980999910)
+    >>> project.quantity("c_dop").info.meta["schema"]
+    'esd'
+    >>> bool(980999908 < final.g_result.item() < 980999909)
     True
     """
     path = Path(path)
@@ -358,6 +376,7 @@ def process_project(
         polar_iers=polar_iers,
         ocean_admittance=ocean_admittance,
         drop_model=drop_model,
+        light_sampling=light_sampling,
         reject_by=reject_by,
         mean_by=mean_by,
     )
@@ -412,7 +431,9 @@ def process_project(
     project = GABLProject.load(path, add_to_meta=meta, timezone=timezone)
     if not project.get_drops(accepted=False):
         raise ValueError(f"No GABL drops found in {path}")
-    project.proc_drops(tdb, tda, model=drop_model, progress=progress)
+    project.proc_drops(
+        tdb, tda, model=drop_model, light_sampling=light_sampling, progress=progress
+    )
 
     if tide_model == "pygtide":
         project.set_correction(
