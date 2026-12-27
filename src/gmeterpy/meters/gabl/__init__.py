@@ -12,6 +12,7 @@ from .processing import OccupationResult, aggregate_drops, process_occupation
 from .repeatability import DropRepeatability, SeriesRepeatability, series_repeatability
 from .replay import GABLReplay
 from .revision import GABLRevision, RevisionRecord
+from .sessions import SessionEffects
 from .state import FittedDrop, GABLFittedState
 from .uncertainty import GABLEstimate, UncertaintyInputs
 from .workflow import process_project
@@ -36,6 +37,7 @@ __all__ = [
     "RepeatabilityModel",
     "RevisionRecord",
     "SeriesRepeatability",
+    "SessionEffects",
     "UncertaintyInputs",
     "aggregate_drops",
     "corrections",
