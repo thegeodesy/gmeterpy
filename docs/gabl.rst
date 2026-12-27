@@ -349,3 +349,34 @@ to catch inconsistent definitions as soon as they are encountered.
 The absolute assessments still have unresolved terms. Shared unknown
 errors with identical signed responses cancel in the difference. A
 matching label alone cannot establish this dependence.
+
+Reopen the fitted observations offline
+---------------------------------------
+
+Save the fitted state for inspection in another session. The file
+contains the retained samples, fit covariance, signed corrections,
+source labels and occupation tables. It can be moved independently
+of the native acquisition. This example uses a temporary directory.
+
+.. doctest::
+
+    >>> from pathlib import Path
+    >>> from tempfile import TemporaryDirectory
+    >>> from gmeterpy.meters.gabl import GABLFittedState
+    >>> with TemporaryDirectory() as directory:
+    ...     path = Path(directory) / "morning.gabl"
+    ...     state.save(path)
+    ...     opened = GABLFittedState.load(path)
+    >>> opened.inventory.equals(state.inventory)
+    True
+    >>> np.testing.assert_array_equal(
+    ...     opened.fit_for(fit.id).residuals, fit.residuals)
+    >>> opened.occupation.final.equals(state.occupation.final)
+    True
+
+Use a new filename for each result. Set ``overwrite=True`` to replace
+an existing file after a successful write. A versioned manifest and
+SHA-256 checksums protect against accidental damage. Use files from
+trusted sources and check permission to share their contents. Opening
+a fitted state reads stored observations and results only. The state
+excludes the revision history and the full uncertainty assessment.

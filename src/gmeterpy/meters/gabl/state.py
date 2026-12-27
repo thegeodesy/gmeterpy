@@ -283,6 +283,71 @@ class GABLFittedState:
             if not np.array_equal(self.data[name], expected, equal_nan=True):
                 raise ValueError(f"GABL {name} differs from fitted observations")
 
+    def save(self, path, *, overwrite: bool = False) -> None:
+        """Save the fitted occupation for later offline inspection.
+
+        Parameters
+        ----------
+        path : str or path-like
+            Standalone GABL file in an existing directory. The filename
+            is arbitrary. Source labels in the inventory are descriptive.
+        overwrite : bool, optional
+            Replace an existing file only after a successful write.
+            The default protects existing files.
+
+        Raises
+        ------
+        FileExistsError, OSError
+            If the destination exists without permission to replace it,
+            or the archive cannot be written.
+        TypeError, ValueError
+            For unsupported metadata or inconsistent fitted records.
+
+        Notes
+        -----
+        Stores the retained observations, diagnostics, evaluated corrections
+        and nominal tables. Custom executable providers are excluded.
+        The file includes station and instrument metadata. Share only
+        observations and models that you have permission to distribute.
+        """
+        from . import _archive
+
+        self._validate()
+        _archive.save(path, "fitted", self, overwrite=overwrite)
+
+    @classmethod
+    def load(cls, path) -> "GABLFittedState":
+        """Read a previously saved fitted occupation without running a reduction.
+
+        Parameters
+        ----------
+        path : str or path-like
+            File created by `save`. The native acquisition and correction
+            files need not be present. Use files from trusted sources.
+
+        Returns
+        -------
+        GABLFittedState
+            Retained fits and stored numerical results in their original
+            units and order. Reading does not repeat screening or fitting.
+
+        Raises
+        ------
+        OSError
+            If the input cannot be read.
+        ValueError
+            For an unsupported version, corrupt archive or inconsistent
+            fit identities. Checksums detect accidental damage and do
+            not establish the author's identity.
+        """
+        from . import _archive
+
+        state = _archive.load(path, "fitted")
+        if not isinstance(state, cls):
+            raise ValueError("Expected a fitted GABL state")
+        state._validate()
+        return state
+
     def fit_for(self, drop_id: tuple) -> FittedDrop:
         """Find a retained fit by original observation identity.
 

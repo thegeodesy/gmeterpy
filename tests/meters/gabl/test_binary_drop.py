@@ -862,6 +862,22 @@ def test_large_initial_trim_keeps_the_correct_crossings(tmp_path, short_session,
     else:
         assert fit.history is fit.weights is None
 
+    path = tmp_path / "retained.gabl"
+    state.save(path)
+    recovered = type(state).load(path)
+    saved = recovered.fit_for(fit.id)
+    np.testing.assert_array_equal(saved.covariance, fit.covariance)
+    np.testing.assert_array_equal(saved.residuals, fit.residuals)
+    assert saved.time_offset == fit.time_offset
+    assert recovered.inventory.source.tolist() == state.inventory.source.tolist()
+    assert (
+        recovered.corrections["c_tide"]["value"].attrs
+        == state.corrections["c_tide"]["value"].attrs
+    )
+    if model == "RLM":
+        assert saved.history["iteration"] == fit.history["iteration"]
+        np.testing.assert_array_equal(saved.weights, fit.weights)
+
 
 @pytest.mark.parametrize(
     ("options", "message"),
