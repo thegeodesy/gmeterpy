@@ -534,3 +534,47 @@ establish independence. Check the field records for edited observations
 or changes in decoding. Earlier version 1 archives remain readable and
 replayable. Their missing acquisition identity stays unknown, including
 after a new save.
+
+Describe an absolute occupation
+--------------------------------
+
+Use the transferred revision to describe one visit to a physical mark.
+Here we assume the simulated values refer to the zero-tide system and a
+common set of applied corrections. Verify both declarations against the
+field record. A recorded tide convention must agree with the declaration.
+
+.. doctest::
+
+    >>> from gmeterpy.analysis import AbsoluteOccupation
+    >>> conditions = dict(point="bolt", instrument="meter 1",
+    ...                   tide_system="zero-tide", correction_basis="survey A")
+    >>> visit_a = AbsoluteOccupation.from_gabl(initial, **conditions)
+    >>> bool(visit_a.gravity.nominal == initial.gravity)
+    True
+    >>> visit_a.revision.record.id == initial.record.id
+    True
+    >>> visit_a.start.isoformat()
+    '2025-01-01T08:00:00+00:00'
+
+An independently reduced report may contain only one gravity value.
+Declare its original acquisition identifier, source, UTC observation
+interval, height above the mark and gravity in physical units. This
+second synthetic visit has a standard uncertainty of 2 µGal.
+
+.. doctest::
+
+    >>> visit_b = AbsoluteOccupation(
+    ...     station="A", height=130*u.cm, height_datum="mark",
+    ...     start="2025-01-02T08:00Z", end="2025-01-02T09:00Z",
+    ...     gravity=Quantity(981000000*u.uGal, uncertainty=2, name="second visit"),
+    ...     statistical_error=1.3*u.uGal, acquisition_id="A-day2",
+    ...     reference="synthetic report B", **conditions)
+    >>> float(visit_b.gravity.uncertainty.std.to_value(u.uGal))
+    2.0
+    >>> visit_b.revision is None
+    True
+
+An Astropy gravity value alone leaves its uncertainty unknown. Supply a
+gMeterPy quantity to preserve a budget or shared calibration. The reported
+statistical error remains separate. A summary cannot supply missing fit
+diagnostics or establish whether another report used the same raw data.
