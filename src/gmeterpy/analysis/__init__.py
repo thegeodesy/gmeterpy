@@ -23,7 +23,9 @@ from .network import (
     RelativeGravityModel,
     RelativeNetworkFit,
 )
+from .network_revision import NetworkComparison, NetworkRevision
 from .occupations import AbsoluteOccupation, Occupations
+from .reduced import RelativeTieBlock
 from .rejection import sigma_clip_mask, tau_outlier_test
 from .relative import LoopAdjustment, LoopRankError, fit_relative_loop
 from .vertical import (
@@ -49,7 +51,9 @@ __all__ = [
     "LoopTies",
     "MeterComparison",
     "MeterConsistency",
+    "NetworkComparison",
     "NetworkRankError",
+    "NetworkRevision",
     "NetworkTies",
     "OccupationConsistency",
     "OccupationDifferences",
@@ -57,6 +61,7 @@ __all__ = [
     "RelativeDesign",
     "RelativeGravityModel",
     "RelativeNetworkFit",
+    "RelativeTieBlock",
     "VerticalSurveyFit",
     "arithmetic_mean",
     "compare_meters",

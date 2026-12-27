@@ -533,3 +533,81 @@ offset-aware timestamp. Inspect ``design.labels`` and use
 if a meter observes B only after a shift and no other meter visits B,
 the station effect and shift can be inseparable. A failed rank check
 leaves the design available on the exception.
+
+Use correlated reduced ties
+---------------------------
+
+Keep all differences from one reduction in a single block. The two
+adjacent differences below share the middle mark. Their sum has
+variance 4 µGal². An independent observation of the total interval
+has the same variance.
+
+.. doctest::
+
+    >>> from gmeterpy.analysis import RelativeTieBlock
+    >>> adjacent = RelativeTieBlock(name="adjacent", epoch="winter",
+    ...     reference="Synthetic report 1", state=("CG-5", "17", "day"),
+    ...     pairs=[("A", "B"), ("B", "C")],
+    ...     gravity=Quantity([17, -40]*u.uGal, covariance=[[4,-2],[-2,4]]),
+    ...     height=.2*u.m, height_datum="mark", tide_system="unreduced",
+    ...     contributors=["report-1/1", "report-1/2"])
+    >>> direct = replace(adjacent, name="direct", reference="Synthetic report 2",
+    ...     state=("CG-6", "18", "day"), pairs=[("A", "C")],
+    ...     gravity=Quantity([-20]*u.uGal, uncertainty=2*u.uGal),
+    ...     contributors=["report-2/1"])
+    >>> combined = model.adjust(ties=[adjacent, direct], epoch="winter")
+    >>> combined.ties([("A", "C")]).table.delta_ugal.round(6).tolist()
+    [-21.5]
+
+The covariance axes follow the exact pair order, with sign changes on
+both axes when reversing a tie. Use physical meter and continuity keys
+consistent with the field records. Preserve shared sources across
+blocks. Two separately supplied covariance matrices alone cannot describe
+a cross-covariance. Keep both the observation IDs and original source
+rows when known. Verify the provenance of external reports separately.
+
+Pass ``ties=`` alongside disjoint traverses for a mixed fit. To derive a
+block in memory, call ``RelativeTieBlock.from_loop(comparison.left,
+name="west", epoch="winter")``. Do not add the source readings to the
+same adjustment. A reduced block cannot restore a zero shared with
+another traverse. Return to the readings to fit that connection.
+
+Revise and replay a network
+---------------------------
+
+Use the prepared traverses and the full covariance model from the
+two-meter example. Compare a changed decision with the baseline and
+inspect the signed effect of using reduced ties instead of readings.
+
+.. doctest::
+
+    >>> from gmeterpy.analysis import NetworkRevision
+    >>> baseline = NetworkRevision.start([left, right], model=model, epoch="winter",
+    ...                                  reason="Field selections")
+    >>> trial = baseline.revise(reject=left.traverse.readings.ids[1],
+    ...                         reason="Test a shorter occupation")
+    >>> bool(trial.compare(baseline).table.std_ugal.iloc[0] > 0)
+    True
+    >>> via_ties = baseline.revise(reduced=[right.traverse.key],
+    ...                            reason="Check the supplied reduction")
+    >>> bool(abs(via_ties.compare(baseline).table.change_ugal.iloc[0]) < 1e-8)
+    True
+    >>> saved = trial.recipe()
+    >>> restored = NetworkRevision.replay([right, left], saved)
+    >>> restored.parent.reason, restored.reason
+    ('Field selections', 'Test a shorter occupation')
+    >>> bool((restored.compare(trial).covariance().value == 0).all())
+    True
+
+The JSON recipe needs the original prepared inputs, including selection
+history, source rows, calibration, installation geometry and signed
+uncertainty sources. Keep these and the software version with the recipe.
+Replay refits each step. Supply the same freshly prepared objects when
+replaying multiple recipes for comparison. Their order may differ.
+
+Agreement between raw and reduced fits is conditional. Separate zeros,
+compatible weights, fixed sensor levels per point and independent
+observation blocks can make the reduced ties sufficient for the requested
+gravity differences. Varying transfer errors, correlations with other
+evidence or different reduction weights can change the result. Compare
+both estimates and their joint covariance before adopting a reduction.
