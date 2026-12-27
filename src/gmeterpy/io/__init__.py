@@ -1,7 +1,25 @@
-"""Shared gravity data formats and prediction tables."""
+"""Shared gravity data formats, prediction tables and model resources."""
 
-from .blq import BLQStation, BLQTable, read_blq, write_blq
-from .prolet import read_prolet
-from .tsoft import read_tsf
+from gmeterpy import _resolve
 
-__all__ = ["BLQStation", "BLQTable", "read_blq", "read_prolet", "read_tsf", "write_blq"]
+_EXPORTS = {
+    "BLQStation": "blq",
+    "BLQTable": "blq",
+    "read_blq": "blq",
+    "read_prolet": "prolet",
+    "read_tsf": "tsoft",
+    "resources": "resources",
+    "write_blq": "blq",
+}
+__all__ = sorted(_EXPORTS)
+
+
+def __getattr__(name):
+    """Load only the requested decoder or model catalogue."""
+    value = _resolve(__name__, _EXPORTS, name)
+    globals()[name] = value
+    return value
+
+
+def __dir__():
+    return sorted(set(globals()) | set(__all__))

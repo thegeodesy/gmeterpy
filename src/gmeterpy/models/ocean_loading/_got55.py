@@ -92,7 +92,7 @@ def _integrate(grid, wave, integral, excluded, regional):
 
 def re14_grid(path):
     """Keep the long-period waves on the separate native 1/6° mesh."""
-    from gmeterpy.data import check
+    from gmeterpy.io.resources import check
 
     return Grid(
         latitude=_RE14_LAT,
@@ -105,7 +105,7 @@ def re14_grid(path):
 
 
 def _grids(source, long_period):
-    from gmeterpy.data import check
+    from gmeterpy.io.resources import check
 
     yield Grid(
         latitude=_GOT_LAT,
@@ -269,7 +269,7 @@ def got55_harmonics(
     --------
     Prepare both local archives with ``gmeterpy-data fetch got5.5 re14``.
 
-    >>> from gmeterpy.data import check
+    >>> from gmeterpy.io.resources import check
     >>> from gmeterpy.models.ocean_loading import got55_harmonics
     >>> site = got55_harmonics(  # doctest: +SKIP
     ...     check("got5.5"), long_period=check("re14"), point="110A",

@@ -74,7 +74,7 @@ def _integrate(stream, wave, integral, excluded, regional):
 
 
 def _grids(source, long_period):
-    from gmeterpy.data import check
+    from gmeterpy.io.resources import check
 
     yield Grid(
         latitude=_LAT,
@@ -239,7 +239,7 @@ def dtu23_harmonics(
     --------
     Prepare the local archives with ``gmeterpy-data fetch dtu23 gshhg``.
 
-    >>> from gmeterpy.data import check
+    >>> from gmeterpy.io.resources import check
     >>> from gmeterpy.models.ocean_loading import dtu23_harmonics
     >>> site = dtu23_harmonics(  # doctest: +SKIP
     ...     check("dtu23"), point="110A", latitude_deg=55.855,
