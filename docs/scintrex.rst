@@ -750,3 +750,40 @@ reading precision. The supplied value applies after scale calibration.
 Reuse the same prepared objects across revisions and retain the original
 inputs and dated records for replay. No vendor indicator is adopted
 automatically.
+
+Check which variances can be separated
+--------------------------------------
+
+A fit can estimate every gravity and drift parameter yet fail to
+separate reading and installation errors. Project each candidate
+covariance into the space of contrasts that remove the fitted terms.
+
+.. doctest::
+
+    >>> from gmeterpy.analysis import scintrex_variances
+    >>> study = scintrex_variances(design)
+    >>> study.functional_rank, study.contrasts.shape, len(study.labels)
+    (5, (2, 7), 4)
+    >>> study.rank < len(study.labels)
+    True
+    >>> bool(study.unresolved)
+    True
+
+For the second meter each installation supplies only one observation.
+An independent reading variance and an independent setup variance
+therefore have exactly the same effect.
+
+.. doctest::
+
+    >>> reading, setup = study.labels[-2:]
+    >>> study.estimable({reading: 1})
+    False
+    >>> study.estimable({reading: 1, setup: -1})
+    False
+
+Use ``terms=("reading_multiplier", "installation")`` to keep relative
+precisions within a meter's reading covariance. A multiplier of four
+doubles its standard deviations. Use ``variance_design`` for explicit
+linear calibration equations or reduced means. Transform the design,
+observations and both covariance axes together. Structural separation
+does not guarantee a precise estimate.
