@@ -138,3 +138,37 @@ def test_unknown_weights_and_rank(prepared):
     )
     with pytest.raises(ValueError, match="scale"):
         model.bind([item, changed], epoch="day")
+
+
+@pytest.mark.parametrize("shared", [True, False], ids=["common-scale", "two-scales"])
+def test_opposite_ties_with_equal_calibration_labels(prepared, shared):
+    """Only a shared calibration induces covariance between the two meters."""
+    scale = Quantity(1.0, uncertainty=0.001, name="standard")
+    other = scale if shared else Quantity(1.0, uncertainty=0.001, name="standard")
+    west = prepared("ABA", [0, 1000, 0], scale=scale, offset=-2)
+    east = prepared("ACA", [0, -1000, 0], meter=ScintrexCG6, scale=other, offset=-2)
+    model = RelativeGravityModel(reference="A", drift="none", weighting="covariance")
+
+    fit = model.adjust([east, west], epoch="day")
+    gravity = fit.gravity
+
+    # Each tie has variance 1 + 1/2 from the readings and 1 from the
+    # scale in µGal². Opposite indications reverse the shared response.
+    # Allow roundoff in the native mGal conversion and dense projection.
+    cross = -1 if shared else 0
+    assert fit.dof == 2
+    assert_allclose(
+        gravity.nominal.to_value(u.uGal), [0, 1000, -1000], rtol=0, atol=1e-9
+    )
+    assert_allclose(
+        gravity.covariance(gravity).to_value(u.uGal**2),
+        [[0, 0, 0], [0, 2.5, cross], [0, cross, 2.5]],
+        rtol=0,
+        atol=1e-12,
+    )
+    assert_allclose(
+        gravity.covariance(scale).to_value(u.uGal),
+        [0, 0.001, cross * 0.001],
+        rtol=0,
+        atol=1e-15,
+    )

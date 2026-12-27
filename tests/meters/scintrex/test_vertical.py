@@ -193,3 +193,39 @@ def test_vgfit_outputs(tmp_path, monkeypatch):
     report = (tmp_path / "vg_Sochi_fit_all.txt").read_text()
     assert "Sochi" in report
     assert "Prediction table" in report
+
+
+def test_opposite_ties_and_shared_height_origin():
+    """A common unknown datum cancels even after separate unit conversions."""
+    rows = pd.DataFrame(
+        dict(runn=[1, 2], level_1=[0, 1000], level_2=[1000, 0], delta_g=[-303, 294]),
+        index=["up", "down"],
+    )
+    covariance = pd.DataFrame([[4, 1], [1, 9]], index=rows.index, columns=rows.index)
+    result = fit(rows, degree=1, tie_covariance=covariance.iloc[::-1])
+    origin = Quantity(0 * u.mm, name="height origin")
+    lower = origin + 25 * u.cm
+    upper = (origin + 750 * u.mm).to(u.m)
+
+    up = result.difference(lower, upper)
+    down = result.difference(upper, lower)
+    changes = Quantity.stack([up, down])
+
+    # For design [1, -1], the gain is [2/3, -1/3] and variance is
+    # 7/3 µGal² at 1 m. The half-metre transfers have opposite signs.
+    # Allow dense solve and unit conversion roundoff in µGal and µGal².
+    assert result.dof == 1
+    assert result.table.index.tolist() == ["up", "down"]
+    assert_allclose(
+        result.residuals.nominal.to_value(u.uGal), [-3, -6], rtol=0, atol=1e-11
+    )
+    assert_allclose(changes.nominal.to_value(u.uGal), [-150, 150], rtol=0, atol=1e-11)
+    assert_allclose(
+        changes.covariance(changes).to_value(u.uGal**2),
+        np.array([[1, -1], [-1, 1]]) * (7 / 12),
+        rtol=0,
+        atol=1e-13,
+    )
+    assert (up + down).uncertainty.std.value == 0
+    independent = Quantity(750 * u.mm, name="height origin")
+    assert result.difference(lower, independent).uncertainty.missing
