@@ -1,0 +1,479 @@
+"""Single-epoch adjustment of calibrated relative gravity observations."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from datetime import datetime
+
+import numpy as np
+import pandas as pd
+from astropy import units as u
+
+from gmeterpy.survey import RelativeSurvey
+from gmeterpy.survey.relative import _label
+from gmeterpy.uncertainty import Quantity
+
+from ._linear import projection, transform
+from .differences import _directed_differences, _GravitySeries
+from .loop_differences import _standard_errors
+from .meter_comparison import _check_levels, _reading_noise
+
+
+@dataclass(frozen=True, slots=True)
+class InstrumentShift:
+    """Estimate an additive change at a known UTC event on one physical meter.
+
+    Parameters
+    ----------
+    meter : tuple of str
+        (Model, serial) pair.
+    at : str or datetime
+        ISO timestamp with a UTC offset. The first reading at or after
+        the event includes the shift. A positive shift raises indications.
+        The effect lasts to the end of the same continuity state.
+    """
+
+    meter: tuple[str, str]
+    at: str | datetime
+
+    def __post_init__(self):
+        if not isinstance(self.meter, tuple) or len(self.meter) != 2:
+            raise ValueError("Specify a physical meter for each shift")
+        if isinstance(self.at, str):
+            datetime.fromisoformat(self.at)
+        stamp = pd.Timestamp(self.at)
+        if stamp.tz is None:
+            raise ValueError("Specify the UTC offset of the shift")
+        object.__setattr__(self, "at", stamp.tz_convert("UTC"))
+
+
+class NetworkRankError(ValueError):
+    """The requested gravity, zero, rate or shift parameters are inseparable."""
+
+    def __init__(self, problem):
+        self.problem = problem
+        self.rank = problem.rank
+        self.unresolved = tuple(
+            k for k in problem.labels if not problem.estimable({k: 1})
+        )
+        super().__init__(
+            f"Network rank {self.rank} of {len(problem.labels)}. "
+            f"Check connectivity, drift coverage and shifts for {self.unresolved}"
+        )
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class RelativeGravityModel:
+    """Specify a relative survey at one epoch, with a local gravity datum.
+
+    Parameters
+    ----------
+    reference : str
+        Retained point whose relative gravity is fixed at zero.
+    drift : {'linear','none'}
+        A separate rate per traverse in elapsed UTC hours from its
+        original origin, or no drift.
+    weighting : {'reading','covariance','equal'}, optional
+        Default to inverse independent reading variances at nominal
+        scales. Use 'covariance' for fixed positive definite full input
+        covariance, or 'equal' for unit weights. Every option propagates
+        all shared effects and keeps missing uncertainty unresolved.
+    shifts : iterable of InstrumentShift, optional
+        Known event times at which to estimate steps. Defaults to none.
+
+    Notes
+    -----
+    The prediction is point gravity plus one zero per declared continuous
+    meter state, traverse drift and applicable steps. Sharing a zero
+    asserts equal intercepts at the respective traverse time origins.
+    Gravity is positive down. The datum imposes no absolute observation.
+    Corrections and weights are evaluated once at the supplied inputs.
+    This dense solver targets small surveys with fixed calibration estimates.
+    """
+
+    reference: str
+    drift: str
+    weighting: str = "reading"
+    shifts: tuple[InstrumentShift, ...] = ()
+
+    def __post_init__(self):
+        object.__setattr__(self, "reference", _label(self.reference, "reference"))
+        if self.drift not in ("linear", "none") or self.weighting not in (
+            "reading",
+            "equal",
+            "covariance",
+        ):
+            raise ValueError("Invalid network drift or weighting")
+        steps = tuple(self.shifts)
+        if not all(isinstance(step, InstrumentShift) for step in steps) or len(
+            set(steps)
+        ) != len(steps):
+            raise ValueError("Supply distinct instrument shifts")
+        object.__setattr__(self, "shifts", steps)
+
+    def bind(self, traverses, *, epoch):
+        """Build and inspect the equations without estimating parameters.
+
+        Parameters
+        ----------
+        traverses : iterable of CalibratedTraverse
+            Reviewed, calibrated pre-drift readings at a common reporting
+            level. A physical state must retain the same scale, correction
+            basis and configuration across traverses.
+        epoch : str
+            Label for the interval of assumed station stability.
+
+        Returns
+        -------
+        RelativeDesign
+            Ordered observations, labelled design, signed effects and
+            rank information, including for a deficient network.
+
+        Raises
+        ------
+        ValueError
+            For incompatible readings or an unavailable reference,
+            scale, event or weighting choice.
+        """
+        items = tuple(traverses)
+        _check_levels(items)
+        survey = RelativeSurvey((t.traverse for t in items), epoch)
+        by_key = {item.traverse.key: item for item in items}
+        ordered = tuple(by_key[t.key] for t in survey.traverses)
+        return _assemble(self, ordered, survey)
+
+    def adjust(self, traverses, *, epoch):
+        """Estimate gravity, instrument zeros, optional drift and shifts.
+
+        Parameters
+        ----------
+        traverses : iterable of CalibratedTraverse
+            Compatible inputs as for ``bind``. Exclusions leave time
+            origins fixed. Input selections remain unchanged.
+        epoch : str
+            Survey identifier for one epoch of stable gravity.
+
+        Returns
+        -------
+        RelativeNetworkFit
+            Estimates, covariance and observed minus fitted residuals.
+
+        Raises
+        ------
+        NetworkRankError
+            If some parameters are inseparable. Inspect ``problem`` on
+            the exception for individually estimable contrasts.
+        ValueError
+            For incompatible inputs or invalid observation covariance.
+        """
+        return self.bind(traverses, epoch=epoch).adjust()
+
+
+def _state_check(first, item):
+    a, b = first.calibration, item.calibration
+    delta = a.factor - b.factor
+    if (
+        a.key != b.key
+        or a.basis != b.basis
+        or a.valid_from != b.valid_from
+        or a.valid_until != b.valid_until
+        or delta.nominal.value != 0
+        or delta.uncertainty.missing
+        or delta.uncertainty.std.value != 0
+        or first.traverse.readings.active_corrections
+        != item.traverse.readings.active_corrections
+    ):
+        raise ValueError(
+            "Check scale, shared uncertainty and corrections within a meter state"
+        )
+
+
+def _assemble(model, items, survey):
+    frames = []
+    values = []
+    variances = []
+    states = {}
+    for item in items:
+        t = item.traverse
+        _state_check(states.setdefault(t.state, item), item)
+        all_rows = item.table
+        rows = all_rows.loc[all_rows.accepted].sort_values("number").copy()
+        if rows.empty:
+            raise ValueError(f"No accepted readings for {t.key}")
+        rows["traverse"] = [t.key] * len(rows)
+        rows["state"] = [t.state] * len(rows)
+        rows["elapsed_h"] = (rows.utc - t.readings.origin).dt.total_seconds() / 3600
+        frames.append(rows)
+        indices = rows.index.to_numpy()
+        observed = item.values[indices]
+        values.extend(observed[i] for i in range(len(rows)))
+        if model.weighting == "reading":
+            errors = _reading_noise(item)[indices].uncertainty
+            if errors.missing or np.any(errors.std.value <= 0):
+                raise ValueError(
+                    "Provide positive reading uncertainties or select equal weights"
+                )
+            variances.extend(errors.std.value**2)
+
+    table = pd.concat(frames, ignore_index=True)
+    points = tuple(table.point.unique())
+    if model.reference not in points:
+        raise ValueError("The reference must be observed")
+    terms = {
+        ("gravity", p): table.point.eq(p).to_numpy()
+        for p in points
+        if p != model.reference
+    }
+    for state in states:
+        terms["zero", state] = table.state.isin([state]).to_numpy()
+    if model.drift == "linear":
+        for t in survey.traverses:
+            terms["drift", t.key] = (
+                table.traverse.isin([t.key]).to_numpy() * table.elapsed_h.to_numpy()
+            )
+    for shift in model.shifts:
+        eligible = []
+        for state in states:
+            if state[:2] != shift.meter:
+                continue
+            span = table.loc[table.state.isin([state]), "utc"]
+            if span.min() < shift.at <= span.max():
+                eligible.append(state)
+        if len(eligible) != 1:
+            raise ValueError(
+                "A shift needs retained readings on both sides within one state"
+            )
+        terms["shift", shift] = (
+            table.state.isin(eligible) & (table.utc >= shift.at)
+        ).to_numpy()
+    return _problem(
+        model,
+        items,
+        survey,
+        points,
+        terms,
+        table,
+        Quantity.stack(values),
+        np.asarray(variances),
+    )
+
+
+def _problem(model, items, survey, points, terms, table, values, variances):
+    design = np.column_stack(list(terms.values())).astype(float)
+    norms = np.linalg.norm(design, axis=0)
+    norms[norms == 0] = 1
+    _, s, right = np.linalg.svd(design / norms, full_matrices=len(table) < len(terms))
+    rank = int(np.count_nonzero(s > max(design.shape) * np.finfo(float).eps * s[0]))
+    return RelativeDesign(
+        model,
+        items,
+        survey,
+        points,
+        tuple(terms),
+        values,
+        rank,
+        table,
+        design,
+        right[rank:],
+        norms,
+        variances,
+    )
+
+
+@dataclass(frozen=True, slots=True, eq=False)
+class RelativeDesign:
+    """Resolved equations for one relative network before weighting.
+
+    Columns in ``labels`` are point gravities, state zeros, drift
+    increments over one hour and step amplitudes, all in µGal.
+    ``values`` contains the indications in observation order.
+    """
+
+    model: RelativeGravityModel
+    traverses: tuple
+    survey: RelativeSurvey
+    points: tuple
+    labels: tuple
+    values: Quantity
+    rank: int
+    _table: pd.DataFrame = field(repr=False)
+    _matrix: np.ndarray = field(repr=False)
+    _null: np.ndarray = field(repr=False)
+    _norms: np.ndarray = field(repr=False)
+    _variances: np.ndarray = field(repr=False)
+
+    @property
+    def matrix(self):
+        """Detached design with rows matching ``table`` and columns matching ``labels``."""
+        return self._matrix.copy()
+
+    @property
+    def table(self):
+        """Detached active observations in design order."""
+        return self._table.copy()
+
+    def estimable(self, coefficients):
+        """Check a linear combination for independence from unobservable directions.
+
+        Parameters
+        ----------
+        coefficients : mapping
+            Finite dimensionless multipliers keyed by parameter labels.
+            Omitted parameters have zero coefficients.
+
+        Returns
+        -------
+        bool
+            Whether the contrast is orthogonal to the scaled design's
+            numerical null space. This checks geometry only.
+
+        Raises
+        ------
+        ValueError
+            If a key or coefficient is invalid.
+        """
+        if not set(coefficients) <= set(self.labels):
+            raise ValueError("Unknown network parameter")
+        vector = (
+            np.asarray([coefficients.get(k, 0) for k in self.labels], dtype=float)
+            / self._norms
+        )
+        if not np.isfinite(vector).all():
+            raise ValueError("Nonfinite contrast")
+        tol = 32 * np.finfo(float).eps * max(self._matrix.shape)
+        return bool(np.linalg.norm(self._null @ vector) <= tol * np.linalg.norm(vector))
+
+    def adjust(self):
+        """Solve the fixed-weight equations, raising NetworkRankError for deficient geometry."""
+        if self.rank != len(self.labels):
+            raise NetworkRankError(self)
+        weights = self.model.weighting
+        if weights == "covariance":
+            cov = self.values.covariance(self.values).value
+        elif weights == "reading":
+            cov = np.diag(self._variances)
+        else:
+            cov = np.eye(len(self._table))
+        gain = projection(self._matrix, cov)
+
+        # Remove large offsets before solving. These are numerical constants,
+        # so sensitivities still use the gain on the original observations.
+        centre = np.zeros(len(self.labels))
+        for i, (kind, _) in enumerate(self.labels):
+            if kind == "zero":
+                centre[i] = self.values.nominal.value[np.argmax(self._matrix[:, i])]
+        y = self.values - (self._matrix @ centre) * u.uGal
+        beta = transform(gain, y)
+        residuals = y - transform(self._matrix, beta)
+        residual = residuals.nominal.value
+        data = self.table
+        data["fitted_ugal"] = self.values.nominal.value - residual
+        data["residual_ugal"] = residual
+        data["leverage"] = np.sum(self._matrix * gain.T, axis=1)
+        data["residual_std_ugal"] = _standard_errors(residuals)
+        cost = None
+        if weights == "covariance":
+            cost = float(residual @ np.linalg.solve(cov, residual))
+        return RelativeNetworkFit(self, beta + centre * u.uGal, residuals, cost, data)
+
+
+@dataclass(frozen=True, slots=True, eq=False)
+class NetworkTies(_GravitySeries):
+    """Adjusted end-minus-start differences with joint uncertainty."""
+
+    pairs: tuple
+    gravity: Quantity
+
+    @property
+    def table(self):
+        """Directed ties and standard uncertainties in µGal."""
+        return pd.DataFrame(self.pairs, columns=["start", "end"]).assign(
+            delta_ugal=self.gravity.nominal.value,
+            std_ugal=_standard_errors(self.gravity),
+        )
+
+
+@dataclass(frozen=True, slots=True, eq=False)
+class RelativeNetworkFit:
+    """Estimated parameters and residuals at the adopted variance scale.
+
+    ``parameters`` follows ``problem.labels`` in µGal, with drift expressed
+    as a one-hour increment. ``chi_square`` is available only for weighting
+    by the full supplied covariance. The residuals are observed minus fitted.
+    """
+
+    problem: RelativeDesign
+    parameters: Quantity
+    residuals: Quantity
+    chi_square: float | None
+    _table: pd.DataFrame = field(repr=False)
+
+    @property
+    def dof(self):
+        """Number of observations minus design rank."""
+        return len(self._table) - self.problem.rank
+
+    @property
+    def table(self):
+        """Return fitted observations, residuals and local response to each reading.
+
+        The leverage column is the diagonal of the observation-space
+        projection. With correlated errors these signed sensitivities
+        may fall outside [0, 1]. Do not use them as redundancy fractions.
+        """
+        return self._table.copy()
+
+    def covariance(self):
+        """Full parameter covariance in µGal², including one-hour drift increments."""
+        return self.parameters.covariance(self.parameters)
+
+    def parameter(self, kind, key):
+        """Read gravity by point, zero by state, drift by traverse or shift by event.
+
+        Parameters
+        ----------
+        kind : {'gravity','zero','drift','shift'}
+            Estimated term. The reference gravity is exactly zero.
+        key : str, tuple or InstrumentShift
+            Identifier from ``problem.labels`` or the reference point.
+
+        Returns
+        -------
+        gmeterpy.Quantity
+            Scalar in µGal, or µGal/h for drift.
+
+        Raises
+        ------
+        KeyError
+            If the parameter does not exist.
+        """
+        if kind == "gravity" and key == self.problem.model.reference:
+            return Quantity.exact(0 * u.uGal)
+        if (kind, key) not in self.problem.labels:
+            raise KeyError((kind, key))
+        value = self.parameters[self.problem.labels.index((kind, key))]
+        return value / u.h if kind == "drift" else value
+
+    @property
+    def gravity(self):
+        """Point gravities in µGal in ``problem.points`` order including the datum."""
+        return Quantity.stack(self.parameter("gravity", p) for p in self.problem.points)
+
+    def ties(self, pairs=None):
+        """Return adjusted gravity differences in the specified directions.
+
+        Parameters
+        ----------
+        pairs : iterable of (str,str), optional
+            Directed start and end point names, defaulting to all unordered
+            pairs in first appearance order.
+
+        Returns
+        -------
+        NetworkTies
+            End minus start, in µGal. These estimates share information
+            and their closed circuits vanish by construction.
+        """
+        return NetworkTies(
+            *_directed_differences(self.problem.points, pairs, self.gravity)
+        )
