@@ -14,6 +14,13 @@ import pandas as pd
 import gmeterpy.units as u
 from gmeterpy.uncertainty import Quantity
 
+from .differences import (
+    OccupationDifferences,
+    _check_pair,
+    _GravitySeries,
+    _source_table,
+)
+
 if TYPE_CHECKING:
     from gmeterpy.meters.gabl import GABLRevision
 
@@ -218,6 +225,14 @@ class AbsoluteOccupation:
         TypeError, ValueError, RuntimeError
             If the supplied result lacks provenance, an estimate, a
             reporting height, station, datum or a required declaration.
+
+        Notes
+        -----
+        A normalized mean preserves a constant error exactly. For each
+        source column identical across all accepted drops the comparison
+        uses that common response directly, avoiding floating-point
+        residuals when a shared unknown cancels. Other columns retain
+        their evaluated responses. The stored revision stays unchanged.
         """
         from gmeterpy.meters.gabl import GABLRevision
 
@@ -247,7 +262,7 @@ class AbsoluteOccupation:
             height_datum=estimate.height_datum,
             tide_system=tide_system,
             correction_basis=correction_basis,
-            gravity=estimate.gravity,
+            gravity=_comparison_gravity(estimate),
             statistical_error=estimate.statistical_error,
             acquisition_id=key,
             observation_ids=acquisition.observation_ids,
@@ -257,7 +272,29 @@ class AbsoluteOccupation:
         return result
 
 
-class Occupations(Mapping[str, AbsoluteOccupation]):
+def _comparison_gravity(estimate):
+    """A normalized mean transmits a constant error with exactly unit gain."""
+    effects = estimate.gravity._effects.copy()
+    for source, response in estimate.drop_gravity._effects.items():
+        # Keep the archived projection of every varying column. A tiny
+        # residual on an unknown input must never be rounded away.
+        n = response.shape[0]
+        if response.nnz < n:
+            continue
+        columns = response.tocsc()
+        columns.sum_duplicates()
+        full = np.flatnonzero(np.diff(columns.indptr) == n)
+        for index in full:
+            start, stop = columns.indptr[index : index + 2]
+            values = columns.data[start:stop]
+            if np.all(values == values[0]) and effects[source][0, index] != values[0]:
+                fixed = effects[source].tolil()
+                fixed[0, index] = values[0]
+                effects[source] = fixed.tocsr()
+    return Quantity._from(estimate.gravity.nominal, effects)
+
+
+class Occupations(_GravitySeries, Mapping[str, AbsoluteOccupation]):
     """Visits to one physical point at a common reporting height.
 
     Parameters
@@ -341,6 +378,67 @@ class Occupations(Mapping[str, AbsoluteOccupation]):
 
     def __getitem__(self, label):
         return self._visits[label]
+
+    def difference(self, start: str, end: str) -> Quantity:
+        """Subtract start gravity from end gravity at the common height.
+
+        Parameters
+        ----------
+        start, end : str
+            Two distinct visit IDs, in the desired direction.
+
+        Returns
+        -------
+        Quantity
+            Scalar difference of downward gravity in µGal. Shared errors
+            with identical signed responses cancel, including unknowns.
+
+        Raises
+        ------
+        KeyError, ValueError
+            If a visit is missing or the endpoints coincide.
+        """
+        _check_pair(self, start, end)
+        return self[end].gravity - self[start].gravity
+
+    def differences(self, pairs=None) -> OccupationDifferences:
+        """Compute several differences with their joint covariance.
+
+        Parameters
+        ----------
+        pairs : iterable of (str, str), optional
+            Directed (start, end) pairs. By default take all combinations
+            in collection order, irrespective of observation times.
+
+        Returns
+        -------
+        OccupationDifferences
+            Ordered differences in µGal with common sources preserved.
+            See `OccupationDifferences` for pair validation and sign.
+        """
+        return OccupationDifferences(self, pairs)
+
+    def source_table(self, start: str, end: str) -> pd.DataFrame:
+        """Trace shared sources and cancellations for one gravity difference.
+
+        Parameters
+        ----------
+        start, end : str
+            Distinct visit IDs, as in `difference`.
+
+        Returns
+        -------
+        pandas.DataFrame
+            One row per source identity, including correlated blocks.
+            Endpoint and net standard contributions are in µGal. A signed
+            effect is given for known scalar sources. Covariance in µGal²
+            can be negative. Sharing requires overlap of active source
+            columns. A shared source cancels if its full response vanishes.
+            Unknown magnitudes are NaN and `missing` marks unresolved
+            contributions to the difference.
+        """
+        _check_pair(self, start, end)
+        return _source_table(self[start].gravity, self[end].gravity)
 
     @property
     def gravity(self) -> Quantity:

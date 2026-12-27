@@ -3,6 +3,7 @@
 from .adjustment import AdjustmentResults
 from .averaging import arithmetic_mean, weighted_mean
 from .descriptive import rms
+from .differences import OccupationDifferences
 from .interpolation import interpolate
 from .occupations import AbsoluteOccupation, Occupations
 from .rejection import sigma_clip_mask, tau_outlier_test
@@ -11,6 +12,7 @@ from .vgrad import fit_floating_gravity, fit_gravity
 __all__ = [
     "AbsoluteOccupation",
     "AdjustmentResults",
+    "OccupationDifferences",
     "Occupations",
     "arithmetic_mean",
     "fit_floating_gravity",

@@ -321,13 +321,16 @@ class Quantity:
         weights = np.full((1, self._value.size), 1 / self._value.size)
         return _combine(self._value.mean(), (self, sparse.csr_matrix(weights)))
 
-    def covariance(self, other):
+    def covariance(self, other, *, known_only: bool = False):
         """Return the cross-covariance from common sources.
 
         Parameters
         ----------
         other : Quantity
             Second scalar or vector, with arbitrary compatible source history.
+        known_only : bool, optional
+            If True, return only the covariance from evaluated sources.
+            The default requires all shared contributions to be known.
 
         Returns
         -------
@@ -339,8 +342,10 @@ class Quantity:
         ------
         ValueError
             If a shared source with an unknown uncertainty contributes to
-            both results.
+            both results and `known_only` is False.
         """
+        if not isinstance(known_only, bool):
+            raise TypeError("Expected Boolean known_only")
         _check_sources((self, other))
         out = np.zeros((self._value.size, other._value.size))
         for source, a in self._effects.items():
@@ -348,6 +353,8 @@ class Quantity:
                 continue
             b = other._effects[source]
             if not source.known:
+                if known_only:
+                    continue
                 # Distinct unresolved elements may have unequal variances.
                 # Opposite coefficients cannot cancel between elements.
                 if np.intersect1d(a.nonzero()[1], b.nonzero()[1]).size:
