@@ -68,6 +68,18 @@ def fingerprint(root, *, identities=False):
             )
         inputs.append(
             dict(
+                **(
+                    {
+                        "noise": (
+                            item.noise.record.key,
+                            quantity(item.noise.reading[ix]),
+                            quantity(item.noise.installation[ix]),
+                            quantity(item.noise.serial[ix]),
+                        )
+                    }
+                    if item.noise is not None
+                    else {}
+                ),
                 source=_basis(rows),
                 state=t.state,
                 evidence=t.evidence,

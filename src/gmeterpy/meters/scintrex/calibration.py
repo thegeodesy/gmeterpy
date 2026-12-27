@@ -3,6 +3,7 @@
 from dataclasses import dataclass, field
 from datetime import datetime
 from numbers import Integral
+from typing import TYPE_CHECKING
 
 import numpy as np
 import pandas as pd
@@ -12,6 +13,9 @@ from gmeterpy.analysis.vertical import LevelledTraverse, _height
 from gmeterpy.survey import RelativeTraverse
 from gmeterpy.survey.relative import _label
 from gmeterpy.uncertainty import Quantity
+
+if TYPE_CHECKING:
+    from .noise import NoiseAssignment
 
 
 def _utc(stamp):
@@ -134,6 +138,7 @@ class CalibratedTraverse:
     levels: LevelledTraverse
     calibration: ScaleCalibration
     indications: Quantity = field(repr=False)
+    noise: "NoiseAssignment | None" = field(default=None, repr=False)
 
     @property
     def traverse(self):
@@ -150,7 +155,7 @@ class CalibratedTraverse:
         """Detached audit table including scale and height contributions in µGal."""
         record = self.calibration
         scale = self.indications - self.traverse.readings.gravity.to(u.uGal)
-        return self.levels.table.assign(
+        data = self.levels.table.assign(
             calibration=[record.key] * len(self.traverse.readings.ids),
             scale_basis=record.basis,
             scale_factor=record.factor.nominal.value,
@@ -158,6 +163,16 @@ class CalibratedTraverse:
             calibrated_ugal=self.indications.nominal.value,
             observed_ugal=self.values.nominal.value,
         )
+        if self.noise is not None:
+            record = self.noise.record
+            data["noise_reference"] = record.reference
+            data["noise_record"] = [record.key] * len(data)
+            data["installation_std_ugal"] = record.installation_std.to_value(u.uGal)
+            data["serial_std_ugal"] = record.serial_std.to_value(u.uGal)
+            data["reading_std_ugal"] = self.noise.reading.uncertainty.std.to_value(
+                u.uGal
+            )
+        return data
 
 
 def calibrate_traverse(
@@ -248,10 +263,13 @@ def calibrate_traverse(
     ):
         raise ValueError("Calibration reuses field observations")
 
-    result = rows.gravity.to(u.uGal)
+    indications = _scaled(rows.gravity.to(u.uGal), table, calibration)
+    return CalibratedTraverse(levels, calibration, indications)
+
+
+def _scaled(result, table, calibration):
     basis = result
     if calibration.basis == "starting":
         additions = (table.g_result - table.g).to_numpy() * u.mGal
         basis = result - additions
-    indications = result + basis * (calibration.factor - 1)
-    return CalibratedTraverse(levels, calibration, indications)
+    return result + basis * (calibration.factor - 1)

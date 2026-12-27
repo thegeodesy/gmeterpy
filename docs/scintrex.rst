@@ -719,3 +719,34 @@ Two independent installation offsets would share the remaining 7 µGal².
 Here the simulated drift already explains the discrepancy. Use the signed
 estimate to investigate a model before attributing extra variance to
 installations. Keep the full covariance of overlapping closures.
+
+Use a dated noise record
+-------------------------
+
+In this synthetic trial retain the existing independent reading error.
+Assign an additional 2 µGal setup standard deviation and a 1 µGal
+serial component with one-hour decay. The two B readings share a
+setup and are one hour apart.
+
+.. doctest::
+
+    >>> from gmeterpy.meters.scintrex import NoiseRecord, apply_noise
+    >>> record = NoiseRecord(meter=left.traverse.meter, configuration="field",
+    ...     reference="Synthetic trial 1", valid_from="2020-01-01",
+    ...     valid_until="2020-01-02", duration=60*u.s,
+    ...     installation_std=2*u.uGal, serial_std=1*u.uGal, decay=1*u.h)
+    >>> prepared_left = apply_noise(left, [record])
+    >>> full = model.bind([prepared_left, right], epoch="winter")
+    >>> round(float(full.working_covariance()[1, 2]), 5)
+    4.36788
+    >>> full.weighting().noise_reference.iloc[0]
+    'Synthetic trial 1'
+
+The off-diagonal term in µGal² is 4 plus exp(−1). Correlation follows
+actual UTC gaps even across exclusions. Check that the field procedure
+supports the selected duration, configuration and independence between
+installations. Supply ``reading_std`` to fill an entirely unknown native
+reading precision. The supplied value applies after scale calibration.
+Reuse the same prepared objects across revisions and retain the original
+inputs and dated records for replay. No vendor indicator is adopted
+automatically.

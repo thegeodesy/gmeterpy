@@ -52,6 +52,8 @@ def _reading_noise(item):
     """Propagate only the independent indication noise at the nominal scale."""
     from astropy import units as u
 
+    if item.noise is not None:
+        return item.noise.reading
     return item.traverse.readings.gravity.to(u.uGal) * item.calibration.factor.nominal
 
 

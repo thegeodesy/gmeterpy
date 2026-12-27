@@ -147,6 +147,7 @@ class RelativeTieBlock(_GravitySeries):
         item = ties.fit.calibrated
         table = ties.fit.table
         c = item.calibration
+        noise = f", noise {item.noise.record.key}" if item.noise is not None else ""
         return cls(
             name=name,
             epoch=epoch,
@@ -159,7 +160,7 @@ class RelativeTieBlock(_GravitySeries):
             contributors=ties.reading_ids,
             source_rows=zip(table.source, table.source_line, strict=True),
             reference=f"{item.traverse.key}, calibration {c.key}, {c.reference}, "
-            f"weighting {ties.fit.weighting}, linear drift {ties.fit.drift_rate is not None}",
+            f"weighting {ties.fit.weighting}, linear drift {ties.fit.drift_rate is not None}{noise}",
             calibration_ids=c.contributors,
             calibration_rows=c.source_rows,
         )
