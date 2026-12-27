@@ -117,9 +117,7 @@ def main():
 
     # apply gravimeter calibration parameter
     if args.calibration is not None:
-        cparams = pd.read_csv(args.calibration, delim_whitespace=True).drop(
-            "stdev", axis=1
-        )
+        cparams = pd.read_csv(args.calibration, sep=r"\s+").drop("stdev", axis=1)
         readings = readings.merge(cparams)
         readings.data["c_calibr"] = readings.data.g * (readings.data.coef - 1)
         readings.set_correction("c_calibr", "c_calibr")

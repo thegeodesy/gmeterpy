@@ -7,6 +7,7 @@ from .descriptive import rms
 from .differences import OccupationDifferences
 from .interpolation import interpolate
 from .loop_differences import LoopClosures, LoopTies
+from .loop_revision import LoopComparison, LoopRevision
 from .occupations import AbsoluteOccupation, Occupations
 from .rejection import sigma_clip_mask, tau_outlier_test
 from .relative import LoopAdjustment, LoopRankError, fit_relative_loop
@@ -17,7 +18,9 @@ __all__ = [
     "AdjustmentResults",
     "LoopAdjustment",
     "LoopClosures",
+    "LoopComparison",
     "LoopRankError",
+    "LoopRevision",
     "LoopTies",
     "OccupationConsistency",
     "OccupationDifferences",
