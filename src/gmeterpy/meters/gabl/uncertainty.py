@@ -15,6 +15,7 @@ from gmeterpy.meters.freefall.effective_height import (
     free_fall_effective_measurement_height,
 )
 from gmeterpy.meters.gabl._pressure import FACTOR, PRESSURE, drop_order, pressure_inputs
+from gmeterpy.meters.gabl.calibration import CalibrationSchedule, assignment_table
 from gmeterpy.meters.gabl.comparison import GABLComparison
 from gmeterpy.meters.gabl.corrections import _vacuum
 from gmeterpy.models.atmosphere import normal_pressure
@@ -31,15 +32,15 @@ class UncertaintyInputs:
 
     Parameters
     ----------
-    laser_scale, clock_scale : Quantity, optional
+    laser_scale, clock_scale : Quantity or CalibrationSchedule, optional
         Wavelength and counter frequency ratios with nominal value one.
         Supply relative standard uncertainties. Neither changes UTC epochs.
-    barometer, baro_factor : Quantity, optional
+    barometer, baro_factor : Quantity or CalibrationSchedule, optional
         Zero-centred pressure and coefficient errors for the built-in
         atmosphere model, e.g. mmHg and µGal/mmHg. The reference atmosphere
         and station elevation are held fixed. Omit each input already
         supplied through `GABLProject.revise_pressure`.
-    vacuum_pressure, vacuum_coefficient : Quantity, optional
+    vacuum_pressure, vacuum_coefficient : Quantity or CalibrationSchedule, optional
         Zero-centred gauge and aerodynamic coefficient errors, in pressure
         and acceleration per pressure. Supply both or give the uncertainty
         of the entire vacuum correction in ``corrections``.
@@ -76,14 +77,18 @@ class UncertaintyInputs:
     are independent even when labelled identically. Uncertainty inputs
     describe errors about the existing reduction. Revise observations or
     correction settings separately to change nominal values.
+
+    A `CalibrationSchedule` binds the named input to dated certificates
+    using the UTC drop epochs, independently of `drop_ids`. Every drop,
+    including each exclusion, must have exactly one applicable certificate.
     """
 
-    laser_scale: Quantity | None = None
-    clock_scale: Quantity | None = None
-    barometer: Quantity | None = None
-    baro_factor: Quantity | None = None
-    vacuum_pressure: Quantity | None = None
-    vacuum_coefficient: Quantity | None = None
+    laser_scale: Quantity | CalibrationSchedule | None = None
+    clock_scale: Quantity | CalibrationSchedule | None = None
+    barometer: Quantity | CalibrationSchedule | None = None
+    baro_factor: Quantity | CalibrationSchedule | None = None
+    vacuum_pressure: Quantity | CalibrationSchedule | None = None
+    vacuum_coefficient: Quantity | CalibrationSchedule | None = None
     corrections: Mapping[str, Quantity] = field(default_factory=dict)
     drop_ids: tuple | None = None
     setup_errors: Quantity | Mapping | None = None
@@ -137,6 +142,17 @@ class GABLEstimate:
     station: str | None
     height_datum: str | None
     _source_id: UUID = field(repr=False)
+    _assignments: tuple = field(default=(), repr=False)
+
+    @property
+    def calibration_assignments(self) -> pd.DataFrame:
+        """Return the certificate applied to each drop and scheduled input.
+
+        The detached table identifies each original drop, its UTC epoch,
+        instrument, configuration, parameter, document, issue, validity
+        interval and reference. Unscheduled inputs have no rows.
+        """
+        return assignment_table(self._assignments)
 
     @property
     def uncertainty_budget(self) -> UncertaintyBudget:
@@ -202,7 +218,7 @@ def _error(value, unit, name, *, nominal=0, scope=None, size=None):
 
 
 class _Inputs:
-    """Resolve supplied vectors by observation identity, never by time."""
+    """Resolve vectors by drop identity and dated certificates by epoch."""
 
     def __init__(self, project, inputs, rows):
         self.scope = project._source_id
@@ -210,6 +226,9 @@ class _Inputs:
         self.positions = project._fit_positions[project.data["_drop_index"].to_numpy()]
         self.count = project._fit_count
         self.settings = inputs
+        self.epochs = project.data.index
+        self.ids = tuple(rows.id)
+        self.assignments = []
         self.index = (
             None if inputs.drop_ids is None else drop_order(inputs.drop_ids, rows.id)
         )
@@ -220,6 +239,12 @@ class _Inputs:
             term = self.settings.corrections.get(name)
         else:
             term = getattr(self.settings, name, None)
+            if isinstance(term, CalibrationSchedule):
+                if term.parameter != name:
+                    raise ValueError(f"Expected a calibration schedule for {name}")
+                values, assignments = term._resolve(self.epochs, self.ids)
+                self.assignments.extend(assignments)
+                return _error(values, unit, name, nominal=nominal)
         if term is None:
             errors = _error(
                 None,
@@ -436,6 +461,7 @@ def _project_estimate(project, rows, drop_errors, inputs):
         station=project.data.station.iloc[0] if "station" in project.data else None,
         height_datum=_height_datum(project),
         _source_id=inputs.scope,
+        _assignments=tuple(inputs.assignments),
     )
 
 

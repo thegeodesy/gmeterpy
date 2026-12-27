@@ -247,3 +247,53 @@ All drop epochs must be covered, even for excluded drops. A direct match
 takes the observed value regardless of adjacent gaps. The example assumes
 exact timestamps and linear variation between samples. Assess interpolation
 and timing errors separately if they matter for the occupation.
+
+Assign dated calibration certificates
+--------------------------------------
+
+Use the instrument log to identify the physical component and its
+configuration for the occupation. Supplying the schedule declares that
+deployment. The reader cannot infer it from a station name. Use one
+schedule per calibrated input. A certificate covers its first UTC epoch
+and excludes its end. Adjacent intervals can meet at a drop epoch.
+Overlaps and uncovered drops, including exclusions, invalidate the assignment.
+
+In this example a synthetic counter certificate gives a relative standard
+uncertainty of 5 × 10⁻¹⁰. All four drops share that error. A second issue
+retains the reference and adds an independent contribution of 3 × 10⁻¹⁰.
+
+.. doctest::
+
+    >>> from dataclasses import replace
+    >>> from gmeterpy.meters.gabl import CalibrationCertificate, CalibrationSchedule
+    >>> frequency = Quantity(1., uncertainty=5e-10, name="reference")
+    >>> issue = CalibrationCertificate(
+    ...     instrument="F12", configuration="mode A", parameter="clock_scale",
+    ...     certificate_id="C24", version="1", valid_from="2025-01-01",
+    ...     valid_until="2026-01-01", value=frequency)
+    >>> counter = CalibrationSchedule(
+    ...     instrument="F12", configuration="mode A", certificates=[issue])
+    >>> first = base.assign_calibrations(counter, reason="Match counter log")
+    >>> extra = Quantity(0., uncertainty=3e-10, name="repeat")
+    >>> new_issue = replace(issue, version="2", value=frequency + extra)
+    >>> second = first.assign_calibrations(
+    ...     replace(counter, certificates=[new_issue]), replace_existing=True,
+    ...     reason="Updated counter assessment")
+    >>> second.calibration_assignments.version.tolist()
+    ['2', '2', '2', '2']
+    >>> change = second.estimate().compare(first.estimate())
+    >>> float(change.gravity.nominal.to_value(u.uGal))
+    0.0
+    >>> round(float(change.uncertainty_budget.std.to_value(u.uGal)), 3)
+    0.589
+
+The reference cancels in this difference because both issues use the
+same source. Identical document numbers or source names alone imply
+no correlation. Use ``first.calibration_assignments`` for the earlier
+trace and ``first.inputs.clock_scale`` for the original schedule.
+
+An assignment assesses uncertainty around existing observations.
+Changing nominal wavelength or frequency requires a new reduction.
+For revised pressure or admittance, supply the errors with the revised
+values. Include an external sensor's calibration in its sample quantities
+before interpolating them to the drops.
