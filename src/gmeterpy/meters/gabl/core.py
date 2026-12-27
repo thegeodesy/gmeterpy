@@ -25,6 +25,7 @@ from gmeterpy.meters.gabl._pressure import ATMOSPHERE, drop_order, revise_pressu
 from gmeterpy.meters.gabl._provenance import write_ocean_report
 from gmeterpy.meters.gabl.parser import load_from_path
 from gmeterpy.meters.gabl.revision import GABLRevision
+from gmeterpy.meters.gabl.state import GABLFittedState
 from gmeterpy.meters.gabl.uncertainty import GABLEstimate, UncertaintyInputs, estimate
 from gmeterpy.models.ocean_loading import ocean_loading
 from gmeterpy.models.polar_motion import polar_motion_correction
@@ -276,6 +277,7 @@ class GABLProject(Readings):
         self._fit_count = len(drops)
         self._fit_positions = np.arange(self._fit_count)
         self._fit_gradient = 0.0
+        self._fit_settings = {}
         self._set = None
         self._transfer = None
         self._pressure_revisions = {}
@@ -672,6 +674,7 @@ class GABLProject(Readings):
         data = []
         for raw in tqdm(self._drops, disable=not progress):
             drop = copy(raw).truncate(before, after)
+            drop._gabl_time_offset = float(raw.time[before] - raw.time[0])
             try:
                 fit = drop.fit(**kwargs)
             except (ValueError, RuntimeError) as exc:
@@ -685,6 +688,20 @@ class GABLProject(Readings):
         self._drops[:] = fits
         self._source_id = uuid4()
         self._fit_gradient = kwargs.get("gradient", 0.0)
+        self._fit_settings = dict(
+            model=model,
+            before=int(before),
+            after=int(after),
+            light_sampling=light_sampling,
+        )
+        if model == "RLM":
+            norm = fits[0].stats_results.model.M
+            self._fit_settings["norm"] = type(norm).__name__
+            self._fit_settings["norm_parameters"] = {
+                key: value
+                for key, value in getattr(norm, "__dict__", {}).items()
+                if isinstance(value, (int, float, str))
+            }
 
         # Bind the schema as a constant. Readings resolves string arguments
         # as column names, and only g, v0 and duration should follow edits.
@@ -1592,6 +1609,37 @@ class GABLProject(Readings):
             return None
         self._check_occupation_rows()
         return self.occupation.final.g_result.item() * u.uGal
+
+    def fitted_state(self) -> GABLFittedState:
+        """Collect the stored fits and numerical evidence for an occupation.
+
+        Returns
+        -------
+        GABLFittedState
+            A detached record of the retained trajectories, fit covariance,
+            UTC observations, correction sources and reduction tables.
+            Gravity and signed corrections are positive downwards in µGal.
+            Capturing does not refit, evaluate models or reopen input files.
+            Use `snapshot` for uncertainty inputs and reduction history.
+
+        Raises
+        ------
+        RuntimeError
+            If the occupation or individual trajectory fits are missing.
+        ValueError
+            If the reviewed observations no longer match the fits or results.
+
+        Examples
+        --------
+        Inspect a retained fit after calling `process_project`.
+
+        .. code-block:: python
+
+            state = project.fitted_state()
+            fit = state.fit_for(state.inventory.id.iloc[0])
+            print(fit.results["g0"], fit.covariance[1, 1])
+        """
+        return GABLFittedState._capture(self)
 
     def snapshot(
         self,

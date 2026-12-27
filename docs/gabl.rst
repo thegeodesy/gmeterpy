@@ -297,3 +297,32 @@ Changing nominal wavelength or frequency requires a new reduction.
 For revised pressure or admittance, supply the errors with the revised
 values. Include an external sensor's calibration in its sample quantities
 before interpolating them to the drops.
+
+Inspect a fitted occupation
+----------------------------
+
+A fitted state collects the retained crossings, regression diagnostics
+and numerical reduction in a detached record. It includes excluded drops.
+Find a trajectory by its original session, series and number. The UTC
+observation time alone may identify several drops.
+
+.. doctest::
+
+    >>> state = target.fitted_state()
+    >>> fit = state.fit_for(state.inventory.id.iloc[0])
+    >>> fit.time.shape, fit.distance.shape, fit.residuals.shape
+    ((81,), (81,), (81,))
+    >>> bool(fit.params[1] * 1e8 == fit.results["g0"])
+    True
+    >>> state.settings["light_sampling"]
+    'est'
+    >>> bool(state.occupation.final.g_result.item() == target.gravity.value)
+    True
+
+The fitted coefficients are velocity, acceleration and position in SI
+units. The covariance follows that order. Add ``fit.time_offset`` to the
+fit times to recover the retained crossings on the original elapsed
+clock. Discarded crossings and native file bytes remain in the acquisition
+files. The active correction definitions and evaluated columns describe
+the reduction before height transfer. See ``state.contributions`` for the
+signed transfer, weights and final contributions in µGal.
