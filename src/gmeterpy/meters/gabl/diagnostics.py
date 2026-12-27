@@ -13,6 +13,7 @@ import gmeterpy.units as u
 from gmeterpy.uncertainty import Quantity
 
 from .repeatability import DropRepeatability, drop_repeatability
+from .sessions import SessionEffects, session_effects
 
 
 @dataclass(frozen=True, eq=False)
@@ -99,6 +100,44 @@ class GABLDiagnostics:
     bearings: GABLLevel
     _membership: pd.DataFrame = field(repr=False)
     repeatability_assigned: bool = False
+
+    def session_effects(self) -> SessionEffects:
+        """Compare sessions and opposite bearings at the reporting height.
+
+        Returns
+        -------
+        SessionEffects
+            Session offsets and signed differences in µGal. Repeated
+            bearings at distinct weighted UTC epochs can identify a
+            common slope in µGal/h. See `trend_status` if it is absent.
+
+        Raises
+        ------
+        ValueError
+            If the revision has no common reporting height.
+
+        Notes
+        -----
+        Use generalized least squares on an independent set of session
+        contrasts with their full covariance. No residual rescaling is
+        applied. This assumes one linear time dependence across bearings.
+        Singular contrast covariance withholds a rate. This diagnostic
+        does not solve exact constraints in a singular model.
+        Civil timestamps omit leap seconds. A fitted trend can reflect
+        environmental or session changes. It does not establish instrument
+        drift or apply a correction. Check for extrapolation and residual
+        disagreement even if a rate can be estimated.
+
+        Examples
+        --------
+        .. code-block:: python
+
+            from gmeterpy.meters.gabl import GABLRevision
+
+            effects = GABLRevision.load("visit.gabl").diagnostics().session_effects()
+            print(effects.trend_status, effects.table)
+        """
+        return session_effects(self)
 
     def drop_repeatability(self) -> DropRepeatability:
         """Estimate unexplained drop variance within each physical series.

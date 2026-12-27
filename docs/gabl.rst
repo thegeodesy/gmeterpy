@@ -679,16 +679,20 @@ for a real comparison.
 
 .. doctest::
 
-    >>> def observe(day, series_count=1):
+    >>> from datetime import timedelta
+    >>> def observe(day, series_count=1, bearings="n"):
     ...     noise = np.random.default_rng(100 + day)
     ...     readings = []
-    ...     for index in range(4 * series_count):
-    ...         series, i = divmod(index, 4)
+    ...     for index in range(4 * series_count * len(bearings)):
+    ...         session, k = divmod(index, 4 * series_count)
+    ...         series, i = divmod(k, 4)
+    ...         epoch = datetime(2025, 1, day, 8) + timedelta(minutes=index)
     ...         g = 9.81 + (day + i + 2*series)*1e-7
     ...         z = 0.4*t + 0.5*g*t**2 + noise.normal(0, 1e-9, len(t))
     ...         info = dict(
-    ...             station="A", seance="morning", azimuth="n", series=series+1, nn=i+1,
-    ...             time=datetime(2025, 1, day, 8, index), accepted=True, meter_height=1.,
+    ...             station="A", seance="morning" if session == 0 else f"run{session}",
+    ...             azimuth=bearings[session],
+    ...             series=series+1, nn=i+1, time=epoch, accepted=True, meter_height=1.,
     ...             lat=48, lon=15, height=250, xp=0., yp=0., pres=740.+i,
     ...             baro_factor=0.3, temp=20., vac=0.001, aero_coeff=5.)
     ...         readings.append(FreeFallDrop(t, z, meta=info))
@@ -898,3 +902,37 @@ the assessment was made has no estimated variance. For a new estimate
 or to restore such a series, revise the physical parent first and
 repeat the analysis. Archives written in version 3 retain the assignments.
 Versions 1 and 2 remain readable with no empirical components.
+
+Separate session time and orientation
+--------------------------------------
+
+Compare repeated sessions at a common height. One north session
+followed by one south session gives a north minus south difference.
+The observations alone cannot distinguish an orientation effect
+from a change with time.
+
+.. doctest::
+
+    >>> two = observe(4, bearings="ns").revision.diagnostics().session_effects()
+    >>> two.trend_status
+    'no repeated bearing'
+    >>> two.table[["start", "end", "disjoint"]].values.tolist()
+    [['s', 'n', True]]
+    >>> four = observe(4, bearings="nsns").revision.diagnostics().session_effects()
+    >>> four.table.kind.tolist()
+    ['repeat', 'repeat', 'opposite']
+    >>> four.trend_status, four.dof
+    ('estimated', 1)
+    >>> four.slope.nominal.unit == u.uGal/u.h
+    True
+    >>> four.adjusted.covariance(four.adjusted).shape
+    (3, 3)
+
+Each session offset is relative to its own weighted bearing mean.
+The fit uses the first session at each bearing as the origin of its
+independent contrasts. It estimates one common linear rate within this
+visit. The adjusted differences retain the recorded bearing weights
+and subtract that rate times the signed interval. They include the
+covariance with the estimated rate. Check ``disjoint`` for extrapolation
+and inspect the residuals before interpreting this conditional model.
+The original gravity is unchanged.
