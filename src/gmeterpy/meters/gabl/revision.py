@@ -10,6 +10,7 @@ from uuid import UUID, uuid4
 import pandas as pd
 
 import gmeterpy.units as u
+from gmeterpy.meters.gabl.calibration import CalibrationSchedule
 from gmeterpy.meters.gabl.uncertainty import GABLEstimate, UncertaintyInputs
 
 if TYPE_CHECKING:
@@ -171,6 +172,86 @@ class GABLRevision:
 
     def _child(self, project, inputs, operation, reason):
         return self._capture(project, inputs, operation, reason, parent=self)
+
+    @property
+    def calibration_assignments(self) -> pd.DataFrame:
+        """Detached per-drop certificate trace, including excluded drops.
+
+        Times and validity bounds are in UTC. Compare this table with
+        the parent's to inspect a calibration revision. As in `estimate`,
+        a nominal-only snapshot raises RuntimeError.
+        """
+        if self._estimate is None:
+            raise RuntimeError("This revision has no zero-gradient trajectory fits")
+        return self._estimate.calibration_assignments
+
+    def assign_calibrations(
+        self,
+        *schedules: CalibrationSchedule,
+        reason: str,
+        replace_existing: bool = False,
+    ) -> GABLRevision:
+        """Return a child assessed with dated calibration uncertainties.
+
+        Parameters
+        ----------
+        *schedules : CalibrationSchedule
+            One complete schedule per changed input. Supply both vacuum
+            inputs together if neither was previously assessed. Each
+            schedule must cover all drop epochs, including exclusions.
+        reason : str
+            Nonblank reason for the assignment or revision.
+        replace_existing : bool, optional
+            Allow replacement of existing input errors or schedules.
+            Defaults to False. A revised schedule must describe the same
+            instrument and configuration.
+
+        Returns
+        -------
+        GABLRevision
+            A new assessment with unchanged fits, weights and nominal
+            gravity. Unchanged inputs retain their uncertainty sources.
+
+        Raises
+        ------
+        TypeError, ValueError
+            For invalid, missing, duplicate, conflicting or incomplete
+            schedules. Include errors of revised pressure inputs in
+            `revise_pressure` itself.
+        RuntimeError
+            If the occupation does not have fitted trajectories.
+
+        Notes
+        -----
+        To correlate two issues of a certificate, use the same quantity
+        for their shared reference error and add any independent terms
+        separately. The resulting covariance is included by `compare`.
+        """
+        if not schedules:
+            raise ValueError("Supply at least one calibration schedule")
+        if not isinstance(replace_existing, bool):
+            raise TypeError("replace_existing must be a boolean")
+        inputs = self.inputs
+        changes = {}
+        for schedule in schedules:
+            if not isinstance(schedule, CalibrationSchedule):
+                raise TypeError("Expected a CalibrationSchedule")
+            name = schedule.parameter
+            if name in changes:
+                raise ValueError(f"Duplicate calibration schedule for {name}")
+            current = getattr(inputs, name)
+            if current is not None and not replace_existing:
+                raise ValueError(f"Use replace_existing=True to replace {name}")
+            if isinstance(current, CalibrationSchedule) and (
+                current.instrument != schedule.instrument
+                or current.configuration != schedule.configuration
+            ):
+                raise ValueError(f"Changed instrument or configuration for {name}")
+            changes[name] = schedule
+
+        return self._child(
+            self._project, replace(inputs, **changes), "calibration", reason
+        )
 
     def revise_screening(self, *, reject=(), reinstate=(), reason: str) -> GABLRevision:
         """Return a child after manual changes to the current selection.

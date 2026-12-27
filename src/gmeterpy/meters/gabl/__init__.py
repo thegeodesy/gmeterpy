@@ -1,6 +1,7 @@
 """GABL drop processing and occupation estimates."""
 
 from . import corrections
+from .calibration import CalibrationCertificate, CalibrationSchedule
 from .comparison import GABLComparison
 from .core import GABLProject, GABLSet
 from .pressure import PressureSeries
@@ -10,6 +11,8 @@ from .uncertainty import GABLEstimate, UncertaintyInputs
 from .workflow import process_project
 
 __all__ = [
+    "CalibrationCertificate",
+    "CalibrationSchedule",
     "GABLComparison",
     "GABLEstimate",
     "GABLProject",
