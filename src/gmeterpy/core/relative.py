@@ -5,8 +5,9 @@ from copy import copy, deepcopy
 import networkx as nx
 import numpy as np
 import pandas as pd
-import statsmodels.api as sm
 from scipy.cluster.vq import kmeans, vq, whiten
+from statsmodels.robust.norms import HuberT
+from statsmodels.robust.robust_linear_model import RLM
 
 from gmeterpy.analysis.adjustment import AdjustmentResults
 from gmeterpy.analysis.dmatrices import dmatrix_relative_gravity_readings, dmatrix_ties
@@ -181,14 +182,14 @@ class RelativeReadings(Readings):
         self,
         gravity=True,
         drift_args=None,
-        sm_model=sm.RLM,
+        sm_model=RLM,
         sm_model_args=None,
         **kwargs,
     ):
         """Least squares adjustment of the relative readings."""
 
         if sm_model_args is None:
-            sm_model_args = {"M": sm.robust.norms.HuberT()}
+            sm_model_args = {"M": HuberT()}
         if drift_args is None:
             drift_args = {"drift_order": 1}
         t0 = self.data.jd.min()
