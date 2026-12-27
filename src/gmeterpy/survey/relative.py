@@ -7,6 +7,8 @@ import pandas as pd
 
 from gmeterpy.uncertainty import Quantity
 
+from .stations import StationAssignment, _assigned, _clusters, _sequences
+
 
 def _label(value, name):
     if not isinstance(value, str) or not value.strip():
@@ -32,6 +34,8 @@ class RelativeObservations:
     gravity : gmeterpy.Quantity
         Downward-positive indications in mGal, shape ``(n,)``, in table
         order. A relative indication includes the instrument zero.
+    assignments : tuple of StationAssignment
+        Field interpretations in decision order. Empty before confirmation.
     """
 
     loop: str
@@ -42,6 +46,8 @@ class RelativeObservations:
     _table: pd.DataFrame = field(repr=False)
     _sources: dict = field(repr=False)
     _origin: tuple = field(repr=False)
+    _last_number: int = field(repr=False)
+    assignments: tuple[StationAssignment, ...] = field(default=(), repr=False)
 
     @property
     def table(self):
@@ -137,6 +143,10 @@ class RelativeObservations:
             != 1
         ):
             raise ValueError("Incompatible loop, meter or correction choices")
+        if any(p.assignments != first.assignments for p in parts):
+            raise ValueError(
+                "Combine the fragments before assigning setups or use the same assignment"
+            )
         table = pd.concat([p._table for p in parts], ignore_index=True)
         if (
             table.number.duplicated().any()
@@ -166,6 +176,7 @@ class RelativeObservations:
             gravity=gravity,
             _sources=sources,
             _origin=min(p._origin for p in parts),
+            _last_number=max(p._last_number for p in parts),
         )
         return joined.take(table.sort_values("number").id)
 
@@ -227,3 +238,130 @@ class RelativeObservations:
             selection or reason.
         """
         return self._review(ids, True, reason)
+
+    def cluster(self, k, *, channel="g_result", seed=0):
+        """Suggest gravity groups independently of station codes and gaps.
+
+        Parameters
+        ----------
+        k : int
+            Group count, from one to the number of distinct accepted values.
+        channel : {'g_result', 'g_vendor'}, optional
+            Initial recalculation (default) or printed gravity, in mGal.
+        seed : int, optional
+            Seed for 20 local random starts at distinct levels. Default 0.
+
+        Returns
+        -------
+        pandas.DataFrame
+            All reading IDs, codes, gravity, suggested one-based groups
+            ordered by centre, centres and absolute distances in mGal.
+            The attributes record the channel, seed and group count.
+
+        Raises
+        ------
+        ValueError
+            For invalid inputs or insufficient distinct data.
+
+        Notes
+        -----
+        Only accepted readings determine the centres. Excluded readings
+        are assigned to the nearest centre for inspection. Drift, height
+        and resets can separate readings of one point, and different
+        stations can have equal gravity. Confirm against field evidence
+        with ``assign``. No station or setup is changed here.
+        """
+        return _clusters(self._table, k, channel, seed)
+
+    def sequences(self, gap):
+        """Inspect possible installation boundaries using time alone.
+
+        Parameters
+        ----------
+        gap : astropy.units.Quantity
+            Positive finite interval, for example five minutes.
+
+        Returns
+        -------
+        pandas.DataFrame
+            In acquisition order, elapsed seconds, sequence starting at
+            one, missing-row flag and clock warning for repeated or
+            reversed times. A gap strictly exceeding the limit or missing
+            acquisition numbers starts a sequence. Includes rejected rows.
+
+        Raises
+        ------
+        ValueError
+            If the threshold is invalid.
+        """
+        return _sequences(self._table, gap)
+
+    def assign(self, points=None, *, starts=(), reason):
+        """Confirm a complete station layout against the field record.
+
+        Parameters
+        ----------
+        points : mapping of str to str, optional
+            Reading ID to physical point. Each omitted ID uses its original
+            station code, including when replacing a previous assignment.
+        starts : iterable of str, optional
+            IDs beginning additional installations at the same point.
+            Point changes always begin a new setup. Defaults to none.
+        reason : str
+            Field evidence supporting this complete interpretation.
+
+        Returns
+        -------
+        RelativeObservations
+            New collection with ``point``, one-based ``setup`` and within-
+            setup ``sample``. Preserves codes, selection and previous layouts.
+            Numbering uses all readings in acquisition order.
+
+        Raises
+        ------
+        KeyError, ValueError
+            For unknown IDs, missing point labels, acquisition gaps,
+            duplicate starts or a blank reason.
+        """
+        if len(self._table) != self._last_number - self._origin[0] + 1:
+            raise ValueError("Assign a complete traverse before taking fragments")
+        points = {} if points is None else dict(points)
+        starts = (starts,) if isinstance(starts, str) else tuple(starts)
+        if points:
+            self._positions(points)
+        if starts:
+            self._positions(starts)
+        table = self.table
+        plan = _assigned(table, points, set(starts), _label(reason, "reason"))
+        return replace(self, _table=table, assignments=(*self.assignments, plan))
+
+    def summary(self):
+        """Summarize confirmed setups without merging later visits.
+
+        Returns
+        -------
+        pandas.DataFrame
+            Per setup, point, first and last UTC epochs in acquisition
+            order, recorded and accepted counts, arithmetic mean and
+            sample standard deviation of accepted gravity in mGal.
+            The mean is missing for an empty selection, the scatter
+            for fewer than two accepted readings.
+
+        Raises
+        ------
+        ValueError
+            If no station layout has been confirmed.
+        """
+        if not self.assignments:
+            raise ValueError("Assign stations before summarizing setups")
+        table = self._table.sort_values("number")
+        table["retained"] = table.g_result.where(table.accepted)
+        return table.groupby("setup", as_index=False).agg(
+            point=("point", "first"),
+            start=("utc", "first"),
+            end=("utc", "last"),
+            recorded=("id", "size"),
+            accepted=("accepted", "sum"),
+            mean_mgal=("retained", "mean"),
+            scatter_mgal=("retained", "std"),
+        )

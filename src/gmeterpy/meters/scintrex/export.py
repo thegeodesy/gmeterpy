@@ -200,4 +200,5 @@ class ScintrexExport:
             table,
             {source: self},
             (int(first), table.utc.iloc[0]),
+            int(first) + len(table) - 1,
         )

@@ -1,7 +1,7 @@
 #!/usr/bin/env python
 
 import datetime
-from copy import deepcopy
+from copy import copy, deepcopy
 
 import networkx as nx
 import numpy as np
@@ -46,7 +46,7 @@ class RelativeReadings(Readings):
         super().__init__(*args, **kwargs)
 
         if auto_sid and nos is not None:
-            self.auto_station_id(nos)
+            self.auto_sid(nos)
 
         self.setup_id()
 
@@ -61,9 +61,27 @@ class RelativeReadings(Readings):
         return self.data.meter_sn.unique()
 
     def auto_sid(self, number_of_stations):
+        """Replace working station codes with legacy gravity cluster labels.
+
+        Parameters
+        ----------
+        number_of_stations : int
+            Number of gravity groups requested from SciPy k-means.
+
+        Returns
+        -------
+        RelativeReadings
+            This object, with updated ``sid`` and consecutive setups.
+            The first set of codes remains in ``sid_original``. For
+            reproducible suggestions before changing any assignments use
+            ``RelativeObservations.cluster`` on a native import.
+        """
         whitened = whiten(np.asarray(self.data["g_result"]))
         codebook, _ = kmeans(whitened, number_of_stations, iter=100)
         code, _ = vq(whitened, np.sort(codebook[::-1]))
+        if "sid_original" not in self._data and "sid" in self._data:
+            self._data["sid_original"] = self._data["sid"]
+            self._saved_codes = True
         self._data["sid"] = code
         self.setup_id()
 
@@ -113,7 +131,12 @@ class RelativeReadings(Readings):
     def to_file(self, *args, **kwargs):
         kwargs["before"] = ["sid", "meter_sn"]
         kwargs["after"] = ["stdev"]
-        super().to_file(*args, **kwargs)
+        # The historical text format carries only the active assignment.
+        export = self
+        if getattr(self, "_saved_codes", False):
+            export = copy(self)
+            export._data = self.data.drop(columns="sid_original", errors="ignore")
+        Readings.to_file(export, *args, **kwargs)
 
     def get_repeated_mask(self):
         # TODO: return not only mask, but RelativeReadings
