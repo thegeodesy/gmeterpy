@@ -36,7 +36,7 @@ VELOCITY = 0.45  # m/s at the first crossing
 TICK = 1 / (150_000_000 * 256)  # seconds
 
 
-def write_drop(path, *, gravity=GRAVITY, elapsed=0, rng=None):
+def write_drop(path, *, gravity=GRAVITY, elapsed=0, pressure=750, rng=None):
     """Write a drop and return the unquantised trajectory in SI units."""
     count = 5702
     divider = 250
@@ -66,7 +66,7 @@ def write_drop(path, *, gravity=GRAVITY, elapsed=0, rng=None):
     # are vacuum, atmospheric pressure and temperature.
     date = 45658.5 + elapsed / 86400
     header = struct.pack(
-        "<4sdiidfff", b"GABL", date, count, divider, wavelength_um, 0.001, 750, 20
+        "<4sdiidfff", b"GABL", date, count, divider, wavelength_um, 0.001, pressure, 20
     )
     path.write_bytes(header + words.astype("<u4").tobytes())
     return time, distance
@@ -353,6 +353,16 @@ def test_drop_results_require_fitted_trajectories(tmp_path, short_session):
     for project in (raw, GABLProject(data=table)):
         with pytest.raises(RuntimeError, match="proc_drops"):
             _ = project.drop_results
+
+
+def test_reprocess_requires_a_drop_table(tmp_path, short_session):
+    project = GABLProject.load(tmp_path)
+
+    with pytest.raises(RuntimeError, match="proc_drops"):
+        project.reprocess()
+
+    assert project.data.empty
+    assert project.occupation is None
 
 
 @pytest.mark.parametrize("model", ["OLS", "RLM"])
@@ -968,6 +978,92 @@ def test_light_sampling_survives_input_edits(tmp_path, short_session, schema):
         "schema": schema,
         "beam_splitter_above": False,
     }
+
+
+@pytest.mark.parametrize("model", ["OLS", "RLM"])
+def test_revised_pressure_matches_fresh_occupation(tmp_path, monkeypatch, model):
+    data = tmp_path / "data"
+    first = write_session(data)
+    second = data / "Series002"
+    second.mkdir()
+    tide = tmp_path / "tide.dat"
+    tide.write_text("20250101 120000 400 100 20\n20250101 121500 400 100 20\n")
+
+    def reduce_files(pressures):
+        for i, pressure in enumerate(pressures):
+            series = first if i < 4 else second
+            write_drop(
+                series / f"SingleDrop{i % 4 + 1:03}",
+                gravity=GRAVITY + i * 1e-8,
+                elapsed=10 * i,
+                pressure=pressure,
+            )
+
+        return process_project(
+            data,
+            tide=tide,
+            prolet_ocean="separate",
+            polar_model="iers",
+            ellipsoidal_height=280,
+            drop_model=model,
+            baro_factor=0.5,
+            sigma=2.25,
+            reject_by="seance",
+            mean_by="azimuth",
+        )
+
+    # Move the +40 mmHg offset to a different series. At 2.25 sigma the
+    # session rejects it, but neither four-drop series could do so alone.
+    recorded = np.array([750.0] * 7 + [790.0])
+    replacement = np.array([792.0] + [752.0] * 7)
+    original = reduce_files(recorded)
+    fresh = reduce_files(replacement)
+    before = original.drop_results
+    revised = original.copy()
+    fits = revised.get_drops(accepted=False)
+    monkeypatch.chdir(tmp_path)
+
+    revised.add_quantity_column("pres", replacement * u.cds.mmHg)
+    assert revised.occupation is None
+    with (
+        patch.object(FreeFallDrop, "fit", side_effect=AssertionError("refit")),
+        patch.object(GABLProject, "load", side_effect=AssertionError("reload")),
+        patch.object(
+            GABLProject, "_update_correction", side_effect=AssertionError("refresh")
+        ),
+    ):
+        assert revised.reprocess() is revised
+
+    assert not list(tmp_path.glob("*.txt"))
+    assert revised.get_drops(accepted=False) == fits
+    pd.testing.assert_frame_equal(original.drop_results, before, check_exact=True)
+    after = revised.drop_results
+    assert before.loc[~before.accepted, "id"].item() == ("data", 2, 4)
+    assert after.loc[~after.accepted, "id"].item() == ("data", 1, 1)
+    # At fixed elevation the normal pressure cancels. Allow roundoff in
+    # the pressure conversion and subtraction of corrections, in µGal.
+    np.testing.assert_allclose(
+        after.c_atm - before.c_atm, 0.5 * (replacement - recorded), rtol=0, atol=1e-12
+    )
+    pd.testing.assert_frame_equal(after, fresh.drop_results, check_exact=True)
+    pd.testing.assert_frame_equal(
+        revised.group_means, fresh.group_means, check_exact=True
+    )
+    assert revised.occupation.seances is fresh.occupation.seances is None
+    for name in ("azimuths", "directions", "final"):
+        pd.testing.assert_frame_equal(
+            getattr(revised.occupation, name),
+            getattr(fresh.occupation, name),
+            check_exact=True,
+        )
+
+    with pd.option_context("display.float_format", None):
+        revised.report()
+        reports = {path: path.read_bytes() for path in tmp_path.glob("*.txt")}
+        fresh.report()
+    assert len(reports) == 4
+    for path, contents in reports.items():
+        assert path.read_bytes() == contents
 
 
 def test_process_project_and_cli_share_the_same_reduction(

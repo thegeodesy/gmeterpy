@@ -351,6 +351,20 @@ def process_project(
         )
         final = project.occupation.final.iloc[0]
         print(final.g_result, final.err, final.accepted, final.rejected)
+
+    Test a pressure revision of +2 mmHg on a copy. The atmospheric
+    correction updates when the pressure changes. Reuse the fitted drops,
+    screening limit and grouping to compare the two estimates in µGal.
+
+    .. code-block:: python
+
+        from astropy.units import cds
+
+        revised = project.copy()
+        pressure = revised.quantity("pres") + 2 * cds.mmHg
+        revised.add_quantity_column("pres", pressure)
+        revised.reprocess()
+        print(revised.occupation.final.g_result.item() - final.g_result)
     """
     path = Path(path)
     if tide is not None:
@@ -474,9 +488,7 @@ def process_project(
         for note in _source_notes(project):
             notify(note)
 
-    project.filter(by=GROUPS[reject_by], sigma=sigma)
-    project.mean(by=GROUPS[mean_by])
-    project._set.proc()
+    project.reprocess(sigma=sigma, reject_by=reject_by, mean_by=mean_by)
 
     if notify is not None:
         for note in project._set._direction_notes():
