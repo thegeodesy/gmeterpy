@@ -12,6 +12,8 @@ from gmeterpy.survey import RelativeObservations
 from gmeterpy.uncertainty import Quantity
 from gmeterpy.uncertainty.quantity import _combine
 
+from .loop_differences import _closures, _ties
+
 
 class LoopRankError(ValueError):
     """The requested point levels and drift are not separately estimable."""
@@ -88,6 +90,42 @@ class LoopAdjustment:
     def gravity(self):
         """Relative point gravities in µGal, including exact zero at the reference."""
         return self.indications - self.zero
+
+    def ties(self, pairs=None):
+        """Form end minus start differences at the fitted reporting levels.
+
+        Parameters
+        ----------
+        pairs : iterable of (str, str), optional
+            Ordered (start, end) point names. The default connects
+            consecutive points in order of first accepted appearance.
+
+        Returns
+        -------
+        LoopTies
+            Adjusted differences with full joint covariance, including
+            shared endpoints and any drift fitted to the same readings.
+
+        Raises
+        ------
+        KeyError, ValueError
+            For unknown points, a self tie, duplicate directed pairs or
+            an empty choice. Both orientations may be requested together.
+        """
+        return _ties(self, pairs)
+
+    def closures(self):
+        """Check later visits against the first retained setup at each point.
+
+        Returns
+        -------
+        LoopClosures
+            Signed returns from weighted means, their changes after
+            drift removal and independent closure contrasts in µGal.
+            A single nonzero return interval cannot check a free linear
+            rate independently using the setup means alone.
+        """
+        return _closures(self)
 
     @property
     def residuals(self):
