@@ -396,3 +396,32 @@ The two marks have independent synthetic surveys with identical values.
 The fit treats vertical survey levels as fixed. Installation and reporting
 heights can carry uncertainty. Standard uncertainties are conditional on
 the profile model. The transfer keeps the sensor indications intact.
+
+Apply a dated scale
+-------------------
+
+Select the basis specified by the calibration. With ``corrected`` a
+residual scale multiplies the pre-drift import result. With ``starting``
+it multiplies the reconstructed initial indication and the additive
+corrections keep their original magnitude. Both choices leave the
+height transfer unscaled.
+
+.. doctest::
+
+    >>> from gmeterpy.meters.scintrex import ScaleCalibration, calibrate_traverse
+    >>> certificate = ScaleCalibration(
+    ...     meter=first.meter, configuration="field", certificate_id="demo", version="1",
+    ...     reference="Synthetic line", valid_from="2020-01-01", valid_until="2020-02-01",
+    ...     factor=Quantity(1.001, uncertainty=0.0001), basis="corrected")
+    >>> scaled = calibrate_traverse(at_level, [certificate], configuration="field")
+    >>> scaled.table.scale_ugal.round(4).tolist()
+    [10.0, 10.012, 10.013, 10.003]
+    >>> float(scaled.values.nominal.value[0].round(3))
+    9860.0
+
+Check the recorded serial and configuration. The end of validity is
+exclusive. Reuse one record across all applicable traverses. Recreating
+a factor from its printed uncertainty creates an independent error.
+A unity factor with unknown uncertainty keeps the budget incomplete.
+Reserve exact unity for a justified assumption or an explicit sensitivity
+test. Never use a manufacturer's conversion constant as a residual factor.
