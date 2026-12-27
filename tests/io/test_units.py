@@ -63,3 +63,49 @@ def test_invalid_records_do_not_fall_back_to_a_unit_parser(bad):
 def test_unrepresentable_unit_is_not_silently_made_dimensionless():
     with pytest.raises(ValueError, match="Unsupported physical unit"):
         unit_record(u.def_unit("unregistered_sensor_count"))
+
+
+@pytest.mark.parametrize(
+    ("text", "record"),
+    [
+        ("", ""),
+        ("ct", "ct"),
+        ("ph", "ph"),
+        ("deg_C", "deg_C"),
+        ("%", "percent"),
+        ("100 cm", {"scale": 100, "powers": [["cm", 1]]}),
+        ("1e-05 mmHg", {"scale": 1e-5, "powers": [["mmHg", 1]]}),
+        ("100000 uGal / mmHg", {"scale": 1e5, "powers": [["mmHg", -1], ["uGal", 1]]}),
+        ("1e-09 / s2", {"scale": 1e-9, "powers": [["s", -2]]}),
+        ("uGal s(1/2)", {"scale": 1, "powers": [["s", 0.5], ["uGal", 1]]}),
+        ("uGal / (m s2)", {"scale": 1, "powers": [["m", -1], ["s", -2], ["uGal", 1]]}),
+    ],
+)
+def test_historical_wire_spellings(text, record):
+    from gmeterpy.io._unit_text import legacy_record, network_unit_text
+
+    assert legacy_record(text) == record
+    assert network_unit_text(record) == text
+    assert unit_record(read_unit(record)) == record
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "m / ",
+        "1 / ()",
+        "s(1/0)",
+        "0 cm",
+        "m m",
+        "m0",
+        "m / s / s",
+        "unknown",
+        "m + s",
+        "1e999 s",
+    ],
+)
+def test_historical_unit_validation(text):
+    from gmeterpy.io._unit_text import legacy_record
+
+    with pytest.raises(ValueError, match="unit"):
+        read_unit(legacy_record(text))

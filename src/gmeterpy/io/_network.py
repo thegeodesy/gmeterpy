@@ -9,6 +9,7 @@ from scipy import sparse
 from gmeterpy.uncertainty import QuantityState
 
 from ._loop import _basis, _json
+from ._unit_text import network_unit_text
 from ._units import unit_record
 
 _FORMAT = "gmeterpy.relative-network/2"
@@ -48,10 +49,10 @@ def fingerprint(root, *, identities=False, legacy=False):
                 )
         # Version 1 hashed the physical library's display text. Recreate
         # that digest only for the original recipe format.
-        unit = state.nominal.unit
+        record = unit_record(state.nominal.unit)
         return (
             position,
-            str(unit) if legacy else unit_record(unit),
+            network_unit_text(record) if legacy else record,
             state.nominal.value.tolist(),
         )
 

@@ -181,14 +181,15 @@ def test_supplied_measurement_keeps_its_source_through_inspection(
     assert loaded.column_metadata["c_bias"]["source"]["station"] == "A"
 
 
-def test_version_three_measurement_import(tmp_path):
+@pytest.mark.parametrize("version", [1, 2, 3])
+def test_historical_measurement_import(tmp_path, version):
     # A scalar from the original four-field physical record. The wire unit
     # is the historical spelling, independent of the installed formatter.
     data = np.asarray(-0.31, dtype="<f8").tobytes()
     key = hashlib.sha256(data).hexdigest()
     manifest = {
         "format": "gmeterpy.gabl",
-        "version": 3,
+        "version": version,
         "kind": "sample",
         "state": [
             "physical",
