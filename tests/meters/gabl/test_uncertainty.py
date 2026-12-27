@@ -579,3 +579,65 @@ def test_invalid_pressure_revisions_leave_original_drop_review_intact():
         copy.reprocess()
         with pytest.raises(ValueError, match="built-in"):
             copy.revise_pressure(pressure)
+
+
+def test_fitted_occupation_migration_baseline():
+    """Replay a seeded OLS occupation before rounding any intermediate results."""
+    project = occupation(sampling="est")
+    common = Quantity(0 * u.uGal, uncertainty=2, name="calibration")
+    inputs = replace(FIT_ONLY, corrections={"c_vac": common, "c_polar": -common / 4})
+
+    estimate = project.estimate(inputs)
+    rows = project.drop_contributions
+
+    # Fixed reference from the pre-migration OLS reduction. Compare offsets
+    # to 981 Gal in µGal. Allow 0.001 µGal for platform differences in the
+    # trajectory solve and 2 ppm absolute in the resulting drop weights.
+    assert rows.accepted.tolist() == [True] * 3 + [False] + [True] * 4
+    assert estimate.drop_ids == tuple(
+        (session, 1, i)
+        for session, count in [("s1", 3), ("s2", 4)]
+        for i in range(1, count + 1)
+    )
+    np.testing.assert_allclose(
+        rows.g_result - 981000000,
+        [
+            -10.675286,
+            2.477460,
+            24.170620,
+            45.656889,
+            74.341786,
+            82.781605,
+            121.884454,
+            144.065761,
+        ],
+        rtol=0,
+        atol=0.001,
+    )
+    np.testing.assert_allclose(
+        rows.weight, [0.241199669] * 3 + [0] + [0.069100249] * 4, rtol=0, atol=2e-6
+    )
+    np.testing.assert_allclose(
+        project.correction_summary.loc[["c_atm", "c_dop", "c_vac", "c_polar"]],
+        [4.350546, -14.163555, 0.005, 0],
+        rtol=0,
+        atol=1e-5,
+    )
+    np.testing.assert_allclose(
+        estimate.gravity.nominal.to_value(u.uGal) - 981000000,
+        33.087124,
+        rtol=0,
+        atol=0.001,
+    )
+
+    # One calibration enters twice with opposite signs. Its covariance
+    # with gravity is (1 - 1/4) * 2² µGal², independent of the OLS fit.
+    np.testing.assert_allclose(
+        estimate.gravity.covariance(common).to_value(u.uGal**2), 3, rtol=0, atol=1e-13
+    )
+    np.testing.assert_allclose(
+        estimate.uncertainty_budget.std.to_value(u.uGal),
+        np.hypot(2.772359, 1.5),
+        rtol=0,
+        atol=0.001,
+    )
