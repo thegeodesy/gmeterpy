@@ -8,7 +8,7 @@ import pytest
 from astropy import units as u
 
 from gmeterpy import Quantity
-from gmeterpy.analysis import AbsoluteOccupation
+from gmeterpy.analysis import AbsoluteOccupation, Occupations
 from gmeterpy.meters.gabl import GABLRevision, UncertaintyInputs
 from gmeterpy.models import VerticalGravityProfile
 
@@ -143,3 +143,81 @@ def test_gabl_observation_uses_original_provenance_and_full_interval(
 def test_invalid_inputs(change):
     with pytest.raises((ValueError, TypeError)):
         replace(report(), **change)
+
+
+def test_visits_keep_order_scatter_and_controlled_covariance():
+    shared = Quantity(0 * u.uGal, uncertainty=2, name="zero")
+    a = report(gravity=Quantity(10 * u.uGal, uncertainty=1) + shared)
+    b = report(
+        gravity=Quantity(12 * u.uGal, uncertainty=1) + shared,
+        acquisition_id="day2",
+        instrument="M2",
+        height=1.3 * u.m,
+    )
+    rows = {"second": b, "first": a}
+    visits = Occupations(rows)
+    rows.clear()
+
+    assert list(visits) == ["second", "first"]
+    assert visits["first"] is a
+    np.testing.assert_array_equal(visits.gravity.nominal.value, [12, 10])
+    np.testing.assert_array_equal(
+        visits.gravity.covariance(visits.gravity).value, [[5, 4], [4, 5]]
+    )
+    frame = visits.table
+    assert list(frame.index) == list(visits)
+    assert frame.statistical_error_ugal.isna().all()
+    assert (frame.std_ugal == np.sqrt(5)).all()
+    frame.loc["first", "gravity_ugal"] = 0
+    assert visits.table.loc["first", "gravity_ugal"] == 10
+
+    incomplete = Occupations({"first": a, "other": report(acquisition_id="other")})
+    assert incomplete.table.loc["other", "missing"] == ("reported gravity",)
+    assert pd.isna(incomplete.table.loc["other", "std_ugal"])
+    assert incomplete.table.loc["other", "known_std_ugal"] == 0
+
+
+def test_overlapping_subsets_and_revisions_cannot_be_separate_visits(fitted_project):
+    profile = VerticalGravityProfile(
+        [0, -300], station="A", height_datum="mark", height_range=(0.0, 1.5)
+    )
+    target = fitted_project.transfer(
+        height=1.3 * u.m, profile=profile, height_datum="mark"
+    )
+    start = target.snapshot()
+    changed = start.revise_screening(reject=("first", 1, 2), reason="Check")
+    a = AbsoluteOccupation.from_gabl(start, **CONVENTIONS)
+    b = AbsoluteOccupation.from_gabl(changed, **CONVENTIONS)
+
+    with pytest.raises(ValueError, match="Reused acquisition"):
+        Occupations({"original": a, "reviewed": b})
+    subset = target.split("seance")[0].reprocess().snapshot()
+    part = AbsoluteOccupation.from_gabl(subset, **CONVENTIONS)
+    with pytest.raises(ValueError, match="Reused observation"):
+        Occupations({"part": part, "whole": a})
+    excluded = a.observation_ids[0]
+    with pytest.raises(ValueError, match="Reused observation"):
+        Occupations({"original": a, "report": report(observation_ids=[excluded])})
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        dict(station="B"),
+        dict(point="second"),
+        dict(height_datum="floor"),
+        dict(height=1.300001 * u.m),
+        dict(tide_system="mean-tide"),
+        dict(correction_basis="other"),
+    ],
+)
+def test_mismatched_comparison_basis(change):
+    other = report(acquisition_id="second", **change)
+    with pytest.raises(ValueError):
+        Occupations({"first": report(), "second": other})
+
+
+def test_invalid_visit_identifiers_and_types():
+    for invalid in ([], {}, {"": report()}, {" visit": report()}, {"visit": None}):
+        with pytest.raises((TypeError, ValueError)):
+            Occupations(invalid)

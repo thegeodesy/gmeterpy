@@ -10,6 +10,36 @@ from gmeterpy import Quantity
 from gmeterpy.uncertainty import UncertaintyBudget
 
 
+def test_stack_preserves_signed_columns_units_and_order():
+    original = Quantity([1.0, 2.0, 3.0] * u.cm, uncertainty=[1.0, 2.0, 3.0])
+    selected = Quantity.stack([original[2], -original[0].to(u.mm), original[2]])
+    np.testing.assert_array_equal(selected.nominal.value, [3, -1, 3])
+    np.testing.assert_array_equal(
+        selected.covariance(original).to_value(u.cm**2),
+        [[0, 0, 9], [-1, 0, 0], [0, 0, 9]],
+    )
+    independent = Quantity(1 * u.cm, uncertainty=1)
+    mixed = Quantity.stack([original[0], independent, Quantity.exact(1 * u.cm)])
+    np.testing.assert_array_equal(mixed.covariance(mixed).value, np.diag([1, 1, 0]))
+    assert Quantity.stack([independent]).nominal.shape == (1,)
+
+
+def test_stack_retains_unknown_effects_and_validates_dimensions():
+    common = Quantity(0 * u.m, name="unknown")
+    pair = Quantity.stack([common, common + 1 * u.m])
+    assert pair.uncertainty.missing == ("unknown",)
+    assert (pair[1] - pair[0]).uncertainty.std.value == 0
+
+    for invalid in (
+        [],
+        [common, 1 * u.m],
+        [Quantity([1] * u.m)],
+        [common, Quantity(1 * u.s)],
+    ):
+        with pytest.raises((TypeError, ValueError)):
+            Quantity.stack(invalid)
+
+
 def test_common_offset_survives_mean_and_cancels_from_difference():
     observations = Quantity([426.5, 427.5] * u.mm, uncertainty=0.8, name="reading")
     offset = Quantity(-2.5 * u.cm, uncertainty=0.6 * u.mm, name="scale")

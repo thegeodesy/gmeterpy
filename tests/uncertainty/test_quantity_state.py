@@ -82,6 +82,8 @@ def test_definition_conflicts_are_transactional():
             replace(known, effects=(*new.effects, conflict)).restore(sources)
         standalone = replace(known, effects=(conflict,)).restore()
         with pytest.raises(ValueError, match="Conflicting"):
+            Quantity.stack([known.restore(), standalone])
+        with pytest.raises(ValueError, match="Conflicting"):
             first.covariance(standalone)
         with pytest.raises(ValueError, match="Conflicting"):
             first - standalone

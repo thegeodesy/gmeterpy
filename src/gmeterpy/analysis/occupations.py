@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from datetime import datetime
 from re import fullmatch
@@ -254,3 +255,130 @@ class AbsoluteOccupation:
         )
         object.__setattr__(result, "revision", revision)
         return result
+
+
+class Occupations(Mapping[str, AbsoluteOccupation]):
+    """Visits to one physical point at a common reporting height.
+
+    Parameters
+    ----------
+    visits : mapping of str to AbsoluteOccupation
+        Nonempty mapping of distinct visit labels to observations. Its
+        iteration order defines the rows of `gravity` and `table`. Labels
+        must be nonblank and have no surrounding whitespace.
+
+    Raises
+    ------
+    TypeError, ValueError
+        If a visit is invalid, an acquisition or original observation
+        occurs more than once, conventions disagree or shared sources
+        have conflicting definitions.
+
+    Notes
+    -----
+    Stations, marks, local height datums, permanent tide systems and
+    correction bases must agree. Transfer each solution to the same
+    physical height before assembling the collection. The height check
+    allows only floating-point rounding in the unit conversion.
+
+    Coincident times and repeated local drop numbers are allowed.
+    Provided observation IDs must be globally scoped. An external
+    summary without drop IDs relies on its declared acquisition ID.
+    Verify the provenance and correction declarations independently.
+    Supply common measurement sources explicitly for shared errors.
+    """
+
+    def __init__(self, visits: Mapping[str, AbsoluteOccupation]):
+        if not isinstance(visits, Mapping):
+            raise TypeError("Supply a mapping of visit IDs to absolute occupations")
+        if not visits:
+            raise ValueError("Expected at least one occupation")
+        self._visits = dict(visits)
+        first = next(iter(self._visits.values()))
+        acquisitions = {}
+        observations = {}
+        for label, visit in self._visits.items():
+            if _label(label, "visit ID") != label:
+                raise ValueError("Unexpected whitespace around visit ID")
+            if not isinstance(visit, AbsoluteOccupation):
+                raise TypeError(f"Expected an AbsoluteOccupation for {label!r}")
+            for name in (
+                "station",
+                "point",
+                "height_datum",
+                "tide_system",
+                "correction_basis",
+            ):
+                if getattr(visit, name) != getattr(first, name):
+                    raise ValueError(f"Incompatible {name} for visit {label!r}")
+
+            key = visit.acquisition_id
+            if key in acquisitions:
+                raise ValueError(
+                    f"Reused acquisition in {acquisitions[key]!r} and {label!r}"
+                )
+            acquisitions[key] = label
+            for identifier in visit.observation_ids:
+                if identifier in observations:
+                    raise ValueError(
+                        f"Reused observation {identifier!r} in {observations[identifier]!r} and {label!r}"
+                    )
+                observations[identifier] = label
+
+        heights = [visit.height.to_value(u.m) for visit in self.values()]
+        # Bound unit conversion roundoff symmetrically across the whole set.
+        if not np.isclose(
+            min(heights), max(heights), rtol=4 * np.finfo(float).eps, atol=0
+        ):
+            raise ValueError("Transfer occupations to a common reporting height")
+        self._gravity = Quantity.stack(visit.gravity for visit in self.values())
+
+    def __len__(self):
+        return len(self._visits)
+
+    def __iter__(self):
+        return iter(self._visits)
+
+    def __getitem__(self, label):
+        return self._visits[label]
+
+    @property
+    def gravity(self) -> Quantity:
+        """Downward gravity vector in µGal in visit order, retaining dependencies."""
+        return self._gravity
+
+    @property
+    def table(self) -> pd.DataFrame:
+        """Return a detached summary indexed by visit ID in input order.
+
+        The observation span is inclusive in UTC and height is in metres.
+        Gravity, statistical error, known subtotal and combined standard
+        uncertainty are in µGal. The combined value is missing while any
+        unresolved source contributes. `missing` lists those sources.
+        """
+        rows = []
+        for label, visit in self.items():
+            budget = visit.gravity.uncertainty
+            scatter = visit.statistical_error
+            rows.append(
+                dict(
+                    visit=label,
+                    station=visit.station,
+                    point=visit.point,
+                    instrument=visit.instrument,
+                    start=visit.start,
+                    end=visit.end,
+                    height_m=visit.height.value,
+                    height_datum=visit.height_datum,
+                    tide_system=visit.tide_system,
+                    correction_basis=visit.correction_basis,
+                    gravity_ugal=visit.gravity.nominal.value,
+                    statistical_error_ugal=np.nan if scatter is None else scatter.value,
+                    known_std_ugal=budget.known_std.value,
+                    std_ugal=np.nan if budget.missing else budget.std.value,
+                    missing=budget.missing,
+                    acquisition_id=visit.acquisition_id,
+                    reference=visit.reference,
+                )
+            )
+        return pd.DataFrame(rows).set_index("visit")
