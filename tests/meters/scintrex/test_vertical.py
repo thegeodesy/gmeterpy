@@ -1,0 +1,154 @@
+"""Compare the directed-tie fit with independent floating-level and analytical controls."""
+
+from pathlib import Path
+
+import numpy as np
+import pandas as pd
+import pytest
+from astropy import units as u
+from numpy.testing import assert_allclose
+
+from gmeterpy.analysis import (
+    fit_floating_gravity,
+    fit_vertical_survey,
+    transfer_traverse,
+)
+from gmeterpy.survey import RelativeTraverse
+from gmeterpy.uncertainty import Quantity
+
+
+def sochi():
+    return pd.read_csv(Path(__file__).parents[3] / "examples/vgfit/sochi.csv")
+
+
+def fit(rows, **kwargs):
+    return fit_vertical_survey(rows, station="Sochi", height_datum="mark", **kwargs)
+
+
+def test_sochi_and_fixed_level_wls():
+    rows = sochi()
+    levels, control = fit_floating_gravity(rows)
+    result = fit(rows)
+    assert len(levels) == 17 and result.dof == 7
+    # Direct contrasts and floating offsets differ only by dense solve roundoff.
+    assert_allclose(
+        result.amplitudes.nominal.value, control.params[-2:], rtol=0, atol=1e-9
+    )
+    assert_allclose(
+        result.amplitudes.covariance(result.amplitudes).value,
+        control.cov_params().to_numpy()[-2:, -2:],
+        atol=1e-9,
+        rtol=0,
+    )
+    assert_allclose(result.level_std.value, np.sqrt(control.scale), atol=1e-10, rtol=0)
+    assert_allclose(
+        result.table.residual_ugal, result.residuals.nominal.value, atol=1e-10, rtol=0
+    )
+    change = result.difference(80 * u.cm, 1.2 * u.m)
+    assert_allclose(
+        [change.nominal.value, change.uncertainty.std.value],
+        [-131.611768, 0.831721],
+        rtol=0,
+        atol=5e-7,
+    )
+    with pytest.raises(ValueError, match="range"):
+        result.difference(0.8 * u.m, 1.3 * u.m)
+    out = result.difference(0.8 * u.m, 1.3 * u.m, allow_extrapolation=True)
+    assert_allclose(out.nominal.value, -163.95228, rtol=0, atol=5e-6)
+
+
+def test_correlated_levels_and_ties():
+    rows = sochi()
+    levels, _ = fit_floating_gravity(rows)
+    keys = pd.MultiIndex.from_arrays([levels.ci, (1000 * levels.h).round()])
+    h = levels.h.to_numpy()
+    run = levels.ci.to_numpy()
+    cov = np.diag((0.8 + 0.6 * h) ** 2) + 0.25 * np.outer(h, h) * (run[:, None] == run)
+    block = pd.DataFrame(cov, index=keys, columns=keys)
+    known = fit(rows, level_covariance=block.iloc[::-1])
+    change = known.difference(0.8 * u.m, 1.2 * u.m)
+    assert_allclose(
+        [change.nominal.value, change.uncertainty.std.value],
+        [-131.603906, 0.690379],
+        atol=5e-7,
+        rtol=0,
+    )
+    assert known.level_std is None
+    ties = pd.DataFrame(np.eye(len(rows)), index=rows.index, columns=rows.index)
+    a = fit(rows, tie_covariance=ties)
+    b = fit(rows.iloc[::-1], tie_covariance=ties.iloc[:, ::-1] * 4)
+    assert_allclose(b.amplitudes.uncertainty.std, 2 * a.amplitudes.uncertainty.std)
+    assert_allclose(b.amplitudes.nominal, a.amplitudes.nominal)
+    with pytest.raises(ValueError, match="axes"):
+        fit(rows, level_covariance=block.iloc[1:])
+    with pytest.raises(ValueError, match="positive definite"):
+        fit(rows, tie_covariance=ties * 0)
+    with pytest.raises(ValueError, match="only one"):
+        fit(rows, tie_covariance=ties, level_covariance=block)
+
+
+def test_profile_validation():
+    rows = sochi()
+    with pytest.raises(ValueError, match="degree"):
+        fit(rows, degree=3)
+    with pytest.raises(ValueError, match="station"):
+        fit(rows.assign(station="B"))
+    with pytest.raises(ValueError, match="heights"):
+        fit(rows.assign(level_2=rows.level_1))
+    with pytest.raises(ValueError, match="redundant"):
+        fit(rows.iloc[:2])
+    with pytest.raises(ValueError, match="rank"):
+        fit(rows.assign(level_1=0, level_2=1, runn=range(len(rows))))
+
+
+def test_shared_profile_and_height(traverse):
+    from dataclasses import replace
+
+    data = pd.DataFrame(
+        dict(
+            runn=[1, 2], level_1=[0, 0], level_2=[1000, 1000], delta_g=[-301.0, -299.0]
+        )
+    )
+    a = fit_vertical_survey(data, station="A", height_datum="mark", degree=1)
+    b = replace(a.profile, station="B")
+    rows = traverse("AABA")
+    t = RelativeTraverse(rows, "one", "zero tide", "log")
+    h = Quantity(0.2 * u.m, uncertainty=1 * u.mm)
+    options = dict(
+        heights={1: h, 2: h, 3: 0.2 * u.m},
+        height=0.7 * u.m,
+        profiles={"A": a, "B": b},
+        height_datum="mark",
+    )
+
+    moved = transfer_traverse(t, **options)
+    assert_allclose(moved.table.transfer_ugal, -150.0)
+    # Shared coefficient contributes 0.25, shared sensor height 0.09 µGal².
+    change = moved.correction
+    assert_allclose(
+        change[0].covariance(change).value, [0.34, 0.34, 0.09, 0.25], atol=1e-12
+    )
+    assert_allclose((change[0] - change[1]).uncertainty.std.value, 0)
+    assert rows.table.columns.isin(["transfer_ugal"]).sum() == 0
+    with pytest.raises(ValueError, match="datum"):
+        transfer_traverse(t, **(options | dict(height_datum="other")))
+    with pytest.raises(ValueError, match="setup"):
+        transfer_traverse(t, **(options | dict(heights={})))
+    with pytest.raises(ValueError, match="already"):
+        transfer_traverse(
+            replace(t, readings=replace(rows, active_corrections=("c_height",))),
+            **options,
+        )
+
+
+def test_no_independent_information_from_a_closed_triangle():
+    ties = pd.DataFrame(
+        dict(
+            runn=[1] * 3,
+            level_1=[0, 1000, 0],
+            level_2=[1000, 2000, 2000],
+            delta_g=[-300, -300, -600],
+        )
+    )
+    with pytest.raises(ValueError, match="positive definite"):
+        fit(ties, degree=1)
