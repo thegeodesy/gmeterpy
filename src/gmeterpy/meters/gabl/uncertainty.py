@@ -3,6 +3,7 @@
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from functools import partial
+from uuid import UUID
 
 import numpy as np
 import pandas as pd
@@ -13,15 +14,15 @@ from gmeterpy.meters.freefall import finite_speed_of_light_correction
 from gmeterpy.meters.freefall.effective_height import (
     free_fall_effective_measurement_height,
 )
+from gmeterpy.meters.gabl._pressure import FACTOR, PRESSURE, drop_order, pressure_inputs
+from gmeterpy.meters.gabl.comparison import GABLComparison
 from gmeterpy.meters.gabl.corrections import _vacuum
-from gmeterpy.models.atmosphere import atmospheric_pressure_correction, normal_pressure
+from gmeterpy.models.atmosphere import normal_pressure
 from gmeterpy.uncertainty import Quantity, UncertaintyBudget
 from gmeterpy.uncertainty.quantity import _combine, _Source
 
 _SPEED = u.m / u.s
 _ACCEL = u.m / u.s**2
-_PRESSURE = u.cds.mmHg
-_FACTOR = u.uGal / _PRESSURE
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -36,7 +37,8 @@ class UncertaintyInputs:
     barometer, baro_factor : Quantity, optional
         Zero-centred pressure and coefficient errors for the built-in
         atmosphere model, e.g. mmHg and µGal/mmHg. The reference atmosphere
-        and station elevation are held fixed.
+        and station elevation are held fixed. Omit each input already
+        supplied through `GABLProject.revise_pressure`.
     vacuum_pressure, vacuum_coefficient : Quantity, optional
         Zero-centred gauge and aerodynamic coefficient errors, in pressure
         and acceleration per pressure. Supply both or give the uncertainty
@@ -110,6 +112,14 @@ class GABLEstimate:
         Common height in metres, if a transfer was applied.
     reference : str
         Description supplied with the uncertainty inputs.
+    input_ids, weights : tuple
+        All original drop identifiers in input order and corresponding
+        dimensionless weights. Rejected drops have weight zero.
+    pressure, baro_factor : Quantity or None
+        Inputs of the built-in pressure correction in mmHg and µGal/mmHg,
+        including errors in ``input_ids`` order. None for other models.
+    station, height_datum : str or None
+        Station name and declared local height datum, if available.
     """
 
     gravity: Quantity
@@ -120,11 +130,58 @@ class GABLEstimate:
     group_ids: tuple
     reference_height: u.Quantity | None
     reference: str
+    input_ids: tuple
+    weights: tuple
+    pressure: Quantity | None
+    baro_factor: Quantity | None
+    station: str | None
+    height_datum: str | None
+    _source_id: UUID = field(repr=False)
 
     @property
     def uncertainty_budget(self) -> UncertaintyBudget:
         """First-order contributions to the occupation result in µGal."""
         return self.gravity.uncertainty
+
+    def compare(self, before: "GABLEstimate") -> GABLComparison:
+        """Compare this reduction with a previous estimate of the same drops.
+
+        Parameters
+        ----------
+        before : GABLEstimate
+            Baseline derived from the same fits. Reuse calibration quantities
+            for sources common to both solutions. Independent quantities
+            with the same label remain independent.
+
+        Returns
+        -------
+        GABLComparison
+            Current minus baseline gravity in µGal, its conditional budget
+            and the changes attributable to individual drops.
+
+        Raises
+        ------
+        ValueError
+            If the original fits, drop sets, station or declared height
+            datums differ. Equal drop IDs alone do not establish a pairing.
+
+        Examples
+        --------
+        Compare two calibration assessments without changing nominal gravity.
+        The new frequency certificate is independent of the first.
+
+        .. code-block:: python
+
+            from dataclasses import replace
+            from gmeterpy import Quantity
+            from gmeterpy.meters.gabl import UncertaintyInputs
+
+            initial = UncertaintyInputs(clock_scale=Quantity(1, uncertainty=1e-9))
+            update = replace(initial, clock_scale=Quantity(1, uncertainty=5e-10))
+            difference = project.estimate(update).compare(project.estimate(initial))
+            print(difference.gravity.nominal, difference.uncertainty_budget.std)
+        """
+        return GABLComparison(before, self)
 
 
 def _error(value, unit, name, *, nominal=0, scope=None, size=None):
@@ -149,17 +206,14 @@ class _Inputs:
 
     def __init__(self, project, inputs, rows):
         self.scope = project._source_id
+        self.sources = project._uncertainty_sources
         self.positions = project._fit_positions[project.data["_drop_index"].to_numpy()]
         self.count = project._fit_count
         self.settings = inputs
-        self.index = None
-        if inputs.drop_ids is not None:
-            keys = pd.Index(list(inputs.drop_ids), tupleize_cols=False)
-            if not keys.is_unique or len(keys) != len(rows):
-                raise ValueError("Expected one unique ID per GABL drop")
-            self.index = keys.get_indexer(rows.id)
-            if (self.index < 0).any():
-                raise ValueError("Uncertainty drop IDs do not match the occupation")
+        self.index = (
+            None if inputs.drop_ids is None else drop_order(inputs.drop_ids, rows.id)
+        )
+        self.pressure, self.baro_factor = pressure_inputs(project, rows, self)
 
     def error(self, name, unit, *, nominal=0, correction=False):
         if correction:
@@ -172,7 +226,7 @@ class _Inputs:
                 unit,
                 name,
                 nominal=nominal,
-                scope=(self.scope, correction),
+                scope=(self.sources.get((name, correction), self.scope), correction),
                 size=self.count,
             )
             return errors[self.positions]
@@ -326,17 +380,25 @@ def _height_error(project, inputs, rows, geometry):
     )
 
 
-def _pressure_error(project, inputs):
-    """Apply the pressure and coefficient derivatives in the same pressure unit."""
-    pressure = project.quantity("pres").to(_PRESSURE)
-    reference = normal_pressure(project.quantity("height")).to(_PRESSURE)
-    coefficient = project.quantity("baro_factor").to(_FACTOR)
-    return inputs.error("barometer", _PRESSURE) * coefficient + inputs.error(
-        "baro_factor", _FACTOR
-    ) * (pressure - reference)
+def _height_datum(project):
+    """Require consistent local origins even before transferring a solution."""
+    datum = project.meta.get("height_datum")
+    if project.height_profile is not None:
+        datum = project.height_profile.height_datum
+    if "height_datum" in project.data:
+        recorded = project.data.height_datum.dropna().unique()
+        if len(recorded) > 1 or (
+            len(recorded) and datum is not None and datum != recorded[0]
+        ):
+            raise ValueError("Conflicting GABL height datums")
+        if len(recorded):
+            datum = recorded[0]
+    if datum is not None and (not isinstance(datum, str) or not datum.strip()):
+        raise ValueError("Expected a nonempty GABL height datum")
+    return datum
 
 
-def _project_estimate(project, rows, drop_errors, reference):
+def _project_estimate(project, rows, drop_errors, inputs):
     """Project errors only, keeping the production order of nominal arithmetic."""
     accepted = rows.accepted.to_numpy(dtype=bool)
     active = rows.loc[accepted]
@@ -357,15 +419,23 @@ def _project_estimate(project, rows, drop_errors, reference):
     groups = _combine(means.g_result.to_numpy() * u.uGal, (drops, average))
     weights = sparse.csr_matrix(active.weight.to_numpy()[None, :])
     gravity = _combine(project.gravity, (drops, weights))
+
     return GABLEstimate(
-        gravity,
-        project.occupation.final.err.item() * u.uGal,
-        drops,
-        groups,
-        tuple(active.id),
-        tuple(means.index),
-        project.reference_height,
-        reference,
+        gravity=gravity,
+        statistical_error=project.occupation.final.err.item() * u.uGal,
+        drop_gravity=drops,
+        group_gravity=groups,
+        drop_ids=tuple(active.id),
+        group_ids=tuple(means.index),
+        reference_height=project.reference_height,
+        reference=inputs.settings.reference,
+        input_ids=tuple(rows.id),
+        weights=tuple(rows.weight),
+        pressure=inputs.pressure,
+        baro_factor=inputs.baro_factor,
+        station=project.data.station.iloc[0] if "station" in project.data else None,
+        height_datum=_height_datum(project),
+        _source_id=inputs.scope,
     )
 
 
@@ -395,18 +465,11 @@ def _physical_terms(project, inputs, arguments, errors):
         result = result + _differentiate(model, arguments, errors, u.uGal)
         remaining.remove("c_dop")
 
-    provider, binding = project.corrections.get("c_atm", (None, {}))
-    if provider is atmospheric_pressure_correction:
-        if binding != {
-            "height": "height",
-            "pressure": "pres",
-            "barometric_factor": "baro_factor",
-        }:
-            raise ValueError("Cannot resolve the GABL pressure inputs")
-        result = result + _pressure_error(project, inputs)
+    if inputs.pressure is not None:
+        reference = normal_pressure(project.quantity("height")).to(PRESSURE)
+        atmosphere = inputs.baro_factor * (inputs.pressure - reference)
+        result = result + (atmosphere - atmosphere.nominal)
         remaining.remove("c_atm")
-    elif settings.barometer is not None or settings.baro_factor is not None:
-        raise ValueError("Pressure inputs require the built-in atmospheric correction")
 
     if settings.vacuum_pressure is not None or settings.vacuum_coefficient is not None:
         if settings.vacuum_pressure is None or settings.vacuum_coefficient is None:
@@ -415,12 +478,12 @@ def _physical_terms(project, inputs, arguments, errors):
             raise ValueError("Specify the active vacuum term only once")
         if project.corrections["c_vac"] != (_vacuum, {"x": "aero_coeff", "y": "vac"}):
             raise ValueError("Vacuum inputs require the built-in vacuum correction")
-        result = result + inputs.error("vacuum_pressure", _PRESSURE) * project.quantity(
+        result = result + inputs.error("vacuum_pressure", PRESSURE) * project.quantity(
             "aero_coeff"
-        ).to(_FACTOR)
-        result = result + inputs.error(
-            "vacuum_coefficient", _FACTOR
-        ) * project.quantity("vac").to(_PRESSURE)
+        ).to(FACTOR)
+        result = result + inputs.error("vacuum_coefficient", FACTOR) * project.quantity(
+            "vac"
+        ).to(PRESSURE)
         remaining.remove("c_vac")
 
     for name in project.corrections:
@@ -468,4 +531,4 @@ def estimate(project, settings):
             project, inputs, rows.loc[accepted], geometry[accepted]
         )
 
-    return _project_estimate(project, rows, selected, settings.reference)
+    return _project_estimate(project, rows, selected, inputs)

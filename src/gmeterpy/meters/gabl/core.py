@@ -21,10 +21,10 @@ from gmeterpy.meters.freefall import (
 from gmeterpy.meters.freefall.fsol import LIGHT_SAMPLING
 from gmeterpy.meters.gabl import corrections, processing
 from gmeterpy.meters.gabl._height import HeightTransfer
+from gmeterpy.meters.gabl._pressure import ATMOSPHERE, revise_pressure
 from gmeterpy.meters.gabl._provenance import write_ocean_report
 from gmeterpy.meters.gabl.parser import load_from_path
 from gmeterpy.meters.gabl.uncertainty import GABLEstimate, UncertaintyInputs, estimate
-from gmeterpy.models.atmosphere import atmospheric_pressure_correction
 from gmeterpy.models.ocean_loading import ocean_loading
 from gmeterpy.models.polar_motion import polar_motion_correction
 from gmeterpy.models.vgrad import VerticalGravityProfile
@@ -80,10 +80,7 @@ _corrections = {
         {"xp": "xp", "yp": "yp", "lat": "lat", "lon": "lon"},
     ),
     "c_vac": (corrections._vacuum, {"x": "aero_coeff", "y": "vac"}),
-    "c_atm": (
-        atmospheric_pressure_correction,
-        {"height": "height", "pressure": "pres", "barometric_factor": "baro_factor"},
-    ),
+    "c_atm": ATMOSPHERE,
     "c_dop": (
         finite_speed_of_light_correction,
         {"gravity": "g", "initial_velocity": "v0", "drop_duration": "drop_duration"},
@@ -274,11 +271,13 @@ class GABLProject(Readings):
 
         self._drops = drops
         self._source_id = uuid4()
+        self._uncertainty_sources = {}
         self._fit_count = len(drops)
         self._fit_positions = np.arange(self._fit_count)
         self._fit_gradient = 0.0
         self._set = None
         self._transfer = None
+        self._pressure_revisions = {}
         self._reduction = _ReductionSettings()
         self._needs_filter = False
         self._path = None
@@ -902,6 +901,34 @@ class GABLProject(Readings):
             if rescreen:
                 _clear_screening(edited._data)
 
+            # A replaced model or reading has its own unassessed error.
+            # Keeping the column name alone does not imply a common source.
+            replaced = {
+                (name, True)
+                for name, term in edited.corrections.items()
+                if term is not self.corrections.get(name)
+                or name not in self._data
+                or name not in edited._data
+                or not self._data[name].equals(edited._data[name])
+            }
+            readings = {"pres": "barometer", "baro_factor": "baro_factor"}
+            changed = {
+                key
+                for key in readings
+                if key in edited._data
+                and (
+                    key not in self._data
+                    or self.units.get(key) != edited.units.get(key)
+                    or not self._data[key].equals(edited._data[key])
+                )
+            }
+
+        for key in changed:
+            self._pressure_revisions.pop(key, None)
+            replaced.add((readings[key], False))
+        for source in replaced:
+            self._uncertainty_sources[source] = uuid4()
+
         # Keep the grid while its column survives, including drop=False.
         self._prolet_samples = {
             name: series
@@ -1258,6 +1285,75 @@ class GABLProject(Readings):
         self._needs_filter = False
         self._sync_acceptance()
         return self
+
+    def revise_pressure(
+        self, pressure=None, *, baro_factor=None, drop_ids=None
+    ) -> Self:
+        """Reprocess a copy with revised pressure readings or barometer calibration.
+
+        Parameters
+        ----------
+        pressure : astropy.units.Quantity or gmeterpy.Quantity, optional
+            Positive absolute pressure, for example in hPa or mmHg. Give
+            the replacement values including any offset. Omit to retain
+            the current readings and their sources.
+        baro_factor : astropy.units.Quantity or gmeterpy.Quantity, optional
+            Signed coefficient in acceleration per pressure. The built-in
+            correction adds this factor times measured minus normal pressure
+            to downward gravity. Omit to keep the current factor.
+        drop_ids : sequence of tuple, optional
+            IDs for vector inputs, one per drop including exclusions.
+            By default vectors follow the current `drop_results` order.
+            Each ID is ``(seance, series, nn)``. Scalars apply to all drops.
+
+        Returns
+        -------
+        GABLProject
+            Independent copy with the same trajectory fits, manual exclusions,
+            screening settings, averaging groups and optional height transfer.
+            The original project is unchanged.
+
+        Raises
+        ------
+        RuntimeError
+            If the fitted occupation is unavailable.
+        TypeError
+            If a value has no physical units.
+        ValueError
+            If neither input is given, a unit, value or ID is invalid,
+            the built-in atmospheric correction is inactive or the new
+            occupation cannot be reduced.
+
+        Notes
+        -----
+        Unknown errors in the original inputs are replaced along with their
+        values. Ordinary Astropy replacements are exact. Use `gmeterpy.Quantity`
+        to retain uncertainty, including an unassessed error. Include each
+        revised input's uncertainty here and omit its corresponding
+        `UncertaintyInputs` field when calling `estimate`. Reuse a source to
+        describe the same calibration in two solutions.
+
+        Examples
+        --------
+        Apply a common calibration increment to all readings and keep the
+        original errors, even when observation times coincide.
+
+        .. code-block:: python
+
+            from astropy import units as u
+            from gmeterpy import Quantity
+            from gmeterpy.meters.gabl import process_project
+
+            project = process_project("sessions", tide="tide.dat", prolet_ocean="embedded")
+            before = project.estimate()
+            offset = Quantity(0 * u.hPa, uncertainty=0.2, name="calibration")
+            revised = project.revise_pressure(
+                before.pressure + offset, drop_ids=before.input_ids
+            )
+            change = revised.estimate().compare(before)
+            print(change.gravity.nominal, change.uncertainty_budget.table())
+        """
+        return revise_pressure(self, pressure, baro_factor, drop_ids)
 
     def transfer(
         self,

@@ -264,3 +264,296 @@ def test_estimate_requires_complete_fit_and_valid_inputs():
             project.estimate(settings)
     with pytest.raises(ValueError, match="zero-gradient"):
         occupation(gradient=3e-6).estimate()
+
+
+def test_shared_offset_and_independent_calibrations():
+    project = occupation()
+    original = project.estimate()
+    pressure = original.pressure
+    increment = Quantity(0 * u.hPa, uncertainty=0.2, name="calibration")
+    trial = project.revise_pressure(pressure + increment, drop_ids=original.input_ids)
+    difference = trial.estimate().compare(original)
+
+    # The same fitted drops, original readings and unresolved common terms
+    # cancel. A new common offset is visible once, even with 7 accepted drops.
+    assert difference.gravity.nominal == 0 * u.uGal
+    expected = (0.2 * u.hPa).to_value(PRESSURE) * 0.3
+    assert difference.uncertainty_budget.std.value == pytest.approx(expected, abs=1e-15)
+    assert not difference.drop_changes.change.any()
+    assert "barometer" in trial.estimate().uncertainty_budget.missing
+
+    repeated = trial.revise_pressure(pressure + increment).estimate()
+    assert repeated.compare(trial.estimate()).uncertainty_budget.std.value == 0
+    other = Quantity(0 * u.hPa, uncertainty=0.2, name="calibration")
+    independent = trial.revise_pressure(pressure + other).estimate()
+    delta = independent.compare(repeated)
+    assert delta.uncertainty_budget.std.value == pytest.approx(
+        np.sqrt(2) * expected, abs=1e-15
+    )
+    unresolved = trial.revise_pressure(Quantity(pressure.nominal, name="new sensor"))
+    assert (
+        "new sensor"
+        in unresolved.estimate().compare(original).uncertainty_budget.missing
+    )
+
+
+def test_calibration_only_revision_keeps_the_fits_and_nominal_gravity():
+    project = occupation()
+    clock = Quantity(1, uncertainty=1e-9, name="clock")
+    first = UncertaintyInputs(clock_scale=clock)
+    second = replace(first, clock_scale=Quantity(1, uncertainty=5e-10, name="clock"))
+    difference = project.estimate(second).compare(project.estimate(first))
+
+    g = project.correction_summary["g"]
+    d = project.correction_summary["c_dop"]
+    expected = (2 * g + 3 * d) * np.hypot(5e-10, 1e-9)
+    assert difference.gravity.nominal.value == 0
+    assert difference.uncertainty_budget.std.value == pytest.approx(expected, abs=1e-14)
+    assert (
+        project.copy()
+        .estimate(first)
+        .compare(project.estimate(first))
+        .uncertainty_budget.std.value
+        == 0
+    )
+
+
+def test_paired_pressure_replacement_by_id_survives_changes_of_order_and_split():
+    project = occupation()
+    ids = tuple(project.drop_results.id)
+    # All eight epochs coincide. Only the IDs can distinguish observations.
+    values = np.arange(998.0, 1006.0)
+    std = np.arange(1, 9) * 0.1
+    inputs = Quantity(values * u.hPa, uncertainty=std, name="readout")
+    offset = Quantity(0 * u.hPa, uncertainty=0.2, name="zero")
+    revised = project.revise_pressure(
+        inputs[::-1] + offset, drop_ids=ids[::-1], baro_factor=0.3 * u.uGal / u.hPa
+    )
+    settings = replace(FIT_ONLY, barometer=None, baro_factor=None)
+    estimate = revised.estimate(settings)
+    w = np.array(estimate.weights)
+    table = estimate.uncertainty_budget.table().set_index("source")
+
+    np.testing.assert_array_equal(revised.quantity("pres").value, values)
+    # Allow two rounding steps for the hPa to mmHg round trip.
+    tolerance = 2 * np.finfo(float).eps
+    np.testing.assert_allclose(
+        estimate.pressure.nominal.to_value(u.hPa), values, rtol=tolerance
+    )
+    assert table.loc["readout", "std"] == pytest.approx(
+        np.linalg.norm(0.3 * w * std), abs=1e-15
+    )
+    assert table.loc["zero", "signed"] == pytest.approx(0.06, abs=1e-15)
+    assert estimate.input_ids == ids
+    assert estimate.weights[3] == 0
+
+    revised.data = revised.data.iloc[::-1].copy()
+    reversed_result = revised.estimate(settings)
+    assert reversed_result.input_ids == ids[::-1]
+    comparison = reversed_result.compare(estimate)
+    assert comparison.uncertainty_budget.std.value == pytest.approx(0, abs=1e-15)
+    assert not comparison.drop_changes.change.any()
+
+    parts = revised.split("seance")
+    part = parts[0].reprocess().estimate(settings)
+    np.testing.assert_allclose(
+        part.pressure.nominal.to_value(u.hPa), values[3::-1], rtol=tolerance
+    )
+    # The first session still shares its fit and sensor sources with the full run.
+    start = estimate.input_ids.index(part.input_ids[0])
+    assert (part.pressure[0] - estimate.pressure[start]).uncertainty.std.value == 0
+    with pytest.raises(ValueError, match="same fitted"):
+        part.compare(estimate)
+
+
+def test_change_of_coefficient_retains_pressure_and_height_sources():
+    project = occupation()
+    profile = VerticalGravityProfile(
+        [0, -300], station="A", height_datum="mark", height_range=(0, 1.4)
+    )
+    target = project.transfer(height=1.3 * u.m, profile=profile, height_datum="mark")
+    offset = Quantity(0 * PRESSURE, uncertainty=0.2, name="sensor")
+    first = target.revise_pressure(project.quantity("pres") + offset)
+    revised = first.revise_pressure(baro_factor=0.4 * FACTOR)
+    inputs = replace(
+        FIT_ONLY,
+        barometer=None,
+        baro_factor=None,
+        profile_errors=Quantity([0] * u.uGal, uncertainty=2.0, name="profile"),
+        setup_errors=0 * u.mm,
+    )
+    before = first.estimate(replace(inputs, baro_factor=0 * FACTOR))
+    after = revised.estimate(inputs)
+    delta = after.compare(before)
+    report = delta.uncertainty_budget.table().set_index("source")
+
+    assert after.reference_height == before.reference_height == 1.3 * u.m
+    assert report.loc["sensor", "signed"] == pytest.approx(0.02, abs=1e-15)
+    assert after.height_datum == "mark"
+    assert after.station == "A"
+    assert delta.gravity.nominal == revised.gravity - first.gravity
+    assert delta.drop_changes.change.sum() == pytest.approx(
+        delta.gravity.nominal.value, abs=5e-7
+    )
+    assert delta.drop_changes.weight_effect.abs().sum() > 0
+
+    # Cross-covariance with the original solution reduces the variance.
+    v1, v2 = [x.uncertainty_budget.std.value**2 for x in (before, after)]
+    cov = before.gravity.covariance(after.gravity).value
+    assert cov > 0
+    assert delta.uncertainty_budget.std.value**2 == pytest.approx(
+        v1 + v2 - 2 * cov, abs=2e-14
+    )
+
+    other = revised.transfer(height=1.2 * u.m).estimate(inputs)
+    shift = other.compare(after)
+    # Both levels use the same fitted profile, whose gradient has u = 2 µGal/m.
+    assert shift.gravity.nominal.value == pytest.approx(30, abs=5e-7)
+    assert shift.uncertainty_budget.std.value == pytest.approx(0.2, abs=2e-15)
+
+
+def test_revision_rescreens_from_original_decisions_and_traces_entries():
+    project = occupation().reprocess(sigma=1.5, reject_by="seance", mean_by="azimuth")
+    pressure = project.quantity("pres")
+    initial = pressure.copy()
+    initial[0] += 1000 * PRESSURE
+    first = project.revise_pressure(initial)
+    previous = first.drop_contributions
+    updated = pressure.copy()
+    updated[2] += 1000 * PRESSURE
+
+    second = first.revise_pressure(updated)
+    # Independent reduction from the original fits, with the settings explicit.
+    direct = project.copy()
+    direct.add_quantity_column("pres", updated)
+    direct.reprocess(sigma=1.5, reject_by="seance", mean_by="azimuth")
+
+    assert previous.accepted.tolist()[:4] == [False, True, True, False]
+    assert second.drop_results.accepted.tolist()[:4] == [True, True, False, False]
+    pd.testing.assert_frame_equal(
+        second.drop_contributions, direct.drop_contributions, check_exact=True
+    )
+    pd.testing.assert_frame_equal(first.drop_contributions, previous, check_exact=True)
+    assert first.fit_for(previous.id.iloc[0]).model._meta["accepted"] is False
+
+    inputs = replace(FIT_ONLY, barometer=None)
+    baseline = first.estimate(inputs)
+    trial = second.estimate(inputs)
+    difference = trial.compare(baseline)
+    changes = difference.drop_changes
+    np.testing.assert_array_equal(changes.accepted_before, previous.accepted)
+    np.testing.assert_array_equal(changes.accepted_after, second.drop_results.accepted)
+    assert not changes.value_effect.any()
+    assert changes.change.iloc[3] == 0
+    assert changes.weight_effect.sum() == pytest.approx(
+        difference.gravity.nominal.value, abs=5e-7
+    )
+    changes["change"] = np.nan
+    assert difference.drop_changes.change.notna().all()
+
+    # Reuse each fit dispersion with its signed change in occupation weight.
+    all_drops = project.estimate(FIT_ONLY)
+    variance = all_drops.drop_gravity.uncertainty.std.value**2
+    dw = (changes.weight_after - changes.weight_before).to_numpy()[
+        project.data.accepted
+    ]
+    assert difference.uncertainty_budget.std.value**2 == pytest.approx(
+        dw**2 @ variance, rel=2e-14
+    )
+
+
+def test_replacement_sources_are_checked_even_when_the_model_name_is_unchanged():
+    project = occupation()
+    other = occupation()
+    with pytest.raises(ValueError, match="same fitted"):
+        other.estimate().compare(project.estimate())
+
+    changed = project.copy()
+    changed.set_correction("c_polar", project.quantity("c_polar"))
+    result = changed.reprocess().estimate()
+    comparison = result.compare(project.estimate())
+    assert comparison.gravity.nominal.value == 0
+    assert comparison.uncertainty_budget.missing == ("c_polar", "c_polar")
+
+    sensor = Quantity(750 * PRESSURE, uncertainty=0.1, name="sensor")
+    trial = project.revise_pressure(sensor)
+    original = trial.estimate()
+    trial.add_quantity_column("pres", 760 * PRESSURE)
+    updated = trial.reprocess().estimate()
+    assert "barometer" in updated.uncertainty_budget.missing
+    assert "sensor" not in updated.uncertainty_budget.table().source.values
+    assert "sensor" in original.uncertainty_budget.table().source.values
+
+
+def test_comparison_requires_consistent_station_and_recorded_datum():
+    project = occupation()
+    project.data["height_datum"] = "mark"
+    before = project.reprocess().estimate()
+    assert before.height_datum == "mark"
+
+    other = project.copy()
+    other.data["height_datum"] = "floor"
+    with pytest.raises(ValueError, match="datums differ"):
+        other.reprocess().estimate().compare(before)
+    other.meta["height_datum"] = "mark"
+    with pytest.raises(ValueError, match="Conflicting"):
+        other.estimate()
+
+    renamed = project.copy()
+    renamed.data["station"] = "B"
+    with pytest.raises(ValueError, match="stations differ"):
+        renamed.reprocess().estimate().compare(before)
+
+
+def test_invalid_pressure_revisions_leave_original_drop_review_intact():
+    project = occupation().reprocess(sigma=1.5, reject_by="azimuth")
+    previous = project.drop_contributions
+    pressure = project.quantity("pres")
+    ids = tuple(previous.id)
+
+    with pytest.raises(RuntimeError, match="fitted"):
+        GABLProject().revise_pressure(pressure)
+    with pytest.raises(TypeError, match="units"):
+        project.revise_pressure(750)
+    for kwargs in [
+        {},
+        dict(pressure=0 * PRESSURE),
+        dict(pressure=1 * u.m),
+        dict(pressure=np.nan * u.hPa),
+        dict(pressure=pressure[:-1]),
+        dict(pressure=pressure, drop_ids=(*ids[:-1], ids[0])),
+        dict(pressure=pressure, drop_ids=(*ids[:-1], ("other", 1, 1))),
+        dict(baro_factor=0.3 * u.uGal),
+    ]:
+        with pytest.raises(ValueError):
+            project.revise_pressure(**kwargs)
+
+    # A late failure in averaging must leave the old fits and flags intact.
+    changed = pressure.copy()
+    changed[:2] += 1200 * PRESSURE
+    with pytest.raises(ValueError, match="only one accepted"):
+        project.revise_pressure(changed)
+    pd.testing.assert_frame_equal(
+        project.drop_contributions, previous, check_exact=True
+    )
+
+    pressure.info.meta = {"sensor": "auxiliary"}
+    revised = project.revise_pressure(pressure)
+    pressure.info.meta["sensor"] = "other"
+    assert revised.quantity("pres").info.meta == {"sensor": "auxiliary"}
+    with pytest.raises(ValueError, match="revised input only"):
+        revised.estimate(FIT_ONLY)
+    revised.data["pres"] += 1.0
+    revised.refresh_corrections("c_atm")
+    with pytest.raises(ValueError, match="revise_pressure"):
+        revised.reprocess().estimate()
+
+    for remove in (True, False):
+        copy = project.copy()
+        if remove:
+            copy.del_correction("c_atm")
+        else:
+            copy.set_correction("c_atm", 3 * u.uGal)
+        copy.reprocess()
+        with pytest.raises(ValueError, match="built-in"):
+            copy.revise_pressure(pressure)
