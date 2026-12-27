@@ -11,11 +11,18 @@ from .loop_revision import LoopComparison, LoopRevision
 from .occupations import AbsoluteOccupation, Occupations
 from .rejection import sigma_clip_mask, tau_outlier_test
 from .relative import LoopAdjustment, LoopRankError, fit_relative_loop
+from .vertical import (
+    LevelledTraverse,
+    VerticalSurveyFit,
+    fit_vertical_survey,
+    transfer_traverse,
+)
 from .vgrad import fit_floating_gravity, fit_gravity
 
 __all__ = [
     "AbsoluteOccupation",
     "AdjustmentResults",
+    "LevelledTraverse",
     "LoopAdjustment",
     "LoopClosures",
     "LoopComparison",
@@ -25,13 +32,16 @@ __all__ = [
     "OccupationConsistency",
     "OccupationDifferences",
     "Occupations",
+    "VerticalSurveyFit",
     "arithmetic_mean",
     "fit_floating_gravity",
     "fit_gravity",
     "fit_relative_loop",
+    "fit_vertical_survey",
     "interpolate",
     "rms",
     "sigma_clip_mask",
     "tau_outlier_test",
+    "transfer_traverse",
     "weighted_mean",
 ]

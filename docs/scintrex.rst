@@ -364,3 +364,35 @@ origins. Retain the field evidence for that decision. Times are UTC.
 The example groups two different tide conventions for inventory only.
 Inspect ``survey.table`` for original codes, scoped installations,
 corrections, clock offsets and exclusions before reconciling conventions.
+
+Fit a profile and transfer readings
+-----------------------------------
+
+Use end-minus-start vertical differences in µGal and upward levels
+in mm. A repeated level within a run shares its error. Here two
+independent runs measure the same interval. The fitted slope has
+standard uncertainty 1 µGal/m. Use the same fit for all installations
+at a mark so the errors remain correlated.
+
+.. doctest::
+
+    >>> import pandas as pd
+    >>> from gmeterpy.analysis import fit_vertical_survey, transfer_traverse
+    >>> from gmeterpy.uncertainty import Quantity
+    >>> ties = pd.DataFrame(dict(runn=[1, 2], level_1=[0, 0],
+    ...                          level_2=[1000, 1000], delta_g=[-301., -299.]))
+    >>> def profile(p):
+    ...     return fit_vertical_survey(ties, station=p, height_datum="mark", degree=1)
+    >>> curves = {p: profile(p) for p in ("A", "B")}
+    >>> sensor = Quantity(20*u.cm, uncertainty=1*u.mm)
+    >>> at_level = transfer_traverse(first, heights={1:sensor, 2:21*u.cm, 3:20*u.cm},
+    ...                              profiles=curves, height=70*u.cm, height_datum="mark")
+    >>> at_level.table.transfer_ugal.round(4).tolist()
+    [-150.0, -147.0, -147.0, -150.0]
+    >>> round(float(at_level.correction[0].uncertainty.std.value), 6)
+    0.583095
+
+The two marks have independent synthetic surveys with identical values.
+The fit treats vertical survey levels as fixed. Installation and reporting
+heights can carry uncertainty. Standard uncertainties are conditional on
+the profile model. The transfer keeps the sensor indications intact.

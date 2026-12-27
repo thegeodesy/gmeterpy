@@ -46,6 +46,11 @@ def main():
             work / "tests",
             ignore=shutil.ignore_patterns("__pycache__", "*.pyc"),
         )
+        if args.project == "gmeterpy":
+            # Exercise the same vertical survey against each installed distribution.
+            survey = Path("examples/vgfit/sochi.csv")
+            (work / survey.parent).mkdir(parents=True)
+            shutil.copyfile(repository / survey, work / survey)
         probe = (
             "from pathlib import Path; import sysconfig; "
             f"import {args.project} as package; "
