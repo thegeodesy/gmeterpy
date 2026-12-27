@@ -26,6 +26,7 @@ from .network import (
 )
 from .network_revision import NetworkComparison, NetworkRevision
 from .occupations import AbsoluteOccupation, Occupations
+from .reading_noise import ReadingNoise, estimate_reading_noise
 from .reduced import RelativeTieBlock
 from .rejection import sigma_clip_mask, tau_outlier_test
 from .relative import LoopAdjustment, LoopRankError, fit_relative_loop
@@ -60,6 +61,7 @@ __all__ = [
     "OccupationConsistency",
     "OccupationDifferences",
     "Occupations",
+    "ReadingNoise",
     "RelativeDesign",
     "RelativeGravityModel",
     "RelativeNetworkFit",
@@ -67,6 +69,7 @@ __all__ = [
     "VerticalSurveyFit",
     "arithmetic_mean",
     "compare_meters",
+    "estimate_reading_noise",
     "fit_calibrated_traverse",
     "fit_calibration_line",
     "fit_floating_gravity",
