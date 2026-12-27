@@ -83,6 +83,22 @@ def test_invalid_limit_does_not_change_acceptance(sigma):
     pd.testing.assert_frame_equal(project.data, original)
 
 
+@pytest.mark.parametrize(
+    ("setting", "value"),
+    [("sigma", 0), ("sigma", np.nan), ("reject_by", "time"), ("mean_by", "nn")],
+)
+def test_invalid_reprocessing_settings_preserve_occupation(setting, value):
+    project = core.GABLProject(corrections={})
+    project.data = reviewed_drops([("north", "n", 1, 0, 1)])
+    project.reprocess()
+    original = project.occupation.final
+
+    with pytest.raises(ValueError, match=setting):
+        project.reprocess(**{setting: value})
+
+    assert project.occupation.final is original
+
+
 @pytest.mark.parametrize("value", [np.nan, np.inf, -np.inf])
 def test_nonfinite_drops_never_enter_clipping_limits(value):
     project = core.GABLProject(corrections={})

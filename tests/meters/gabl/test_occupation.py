@@ -126,10 +126,77 @@ def test_rescreen_after_replacing_a_correction(tmp_path, monkeypatch):
         project.report()
     assert not list(tmp_path.glob("*.txt"))
 
-    project.filter().mean()
+    project.reprocess()
     assert len(project.get_drops(seance="north_1")) == 11
-    assert project._set._data.loc[("north_1", "n", 1), "rejected"] == 0
+    assert project.group_means.loc[("north_1", "n", 1), "rejected"] == 0
     assert len(project.get_drops(seance="south")) == 18
+    assert project.occupation.final.accepted.item() == 79
+
+
+def test_reprocess_reconsiders_automatic_exclusions_only():
+    project, _, _ = make_occupation(we_shift=0)
+    apply_tide_corrections(project)
+    manual = (project.data.seance == "north_1") & (project.data.nn == 1)
+    project.data.loc[manual, "accepted"] = False
+    project.reprocess()
+    assert project.occupation.final.accepted.item() == 79
+
+    # With 11 finite drops per series none can be outside four sigma.
+    project.reprocess(sigma=4, mean_by="seance")
+
+    rows = project.drop_results
+    assert rows.loc[~rows.accepted, "id"].tolist() == [("north_1", 1, 1)]
+    assert len(project.get_drops()) == project.occupation.final.accepted.item() == 87
+    assert project.group_means.index.names == ["azimuth", "seance"]
+
+    project.set_correction("offset", 1.0)
+    project.reprocess()
+
+    pd.testing.assert_series_equal(project.drop_results.accepted, rows.accepted)
+    assert project.group_means.index.names == ["azimuth", "seance"]
+
+
+def test_reprocess_remembers_independent_filter_and_mean_settings():
+    project, _, _ = make_occupation(we_shift=0)
+    apply_tide_corrections(project)
+    keys = ["seance", "series"]
+    project.filter(by=keys, sigma=4).mean(by="azimuth", corrections=False)
+    expected = project.group_means.copy()
+
+    keys.clear()
+    project.reprocess()
+
+    pd.testing.assert_frame_equal(project.group_means, expected, check_exact=True)
+    assert project.occupation.final.accepted.item() == 88
+    assert project.occupation.seances is None
+
+
+def test_failed_reprocess_retains_fits_results_and_settings():
+    project, _, _ = make_occupation(we_shift=0)
+    apply_tide_corrections(project)
+    # Only two drops remain in the first series. Lowering the limit
+    # rejects one of them, so that series would have no sample error.
+    manual = (project.data.seance == "north_1") & (project.data.nn <= 9)
+    project.data.loc[manual, "accepted"] = False
+    project.reprocess(sigma=4, mean_by="azimuth")
+    before = project.data.copy()
+    accepted = project.get_drops()
+    means = project.group_means
+    final = project.occupation.final
+
+    with pytest.raises(ValueError, match=r"north_1.*one accepted drop"):
+        project.reprocess(sigma=3, mean_by="series")
+
+    pd.testing.assert_frame_equal(project.data, before, check_exact=True)
+    assert project.get_drops() == accepted
+    assert project.group_means is means
+    assert project.occupation.final is final
+
+    project.reprocess()
+
+    pd.testing.assert_frame_equal(project.data, before, check_exact=True)
+    pd.testing.assert_frame_equal(project.group_means, means, check_exact=True)
+    pd.testing.assert_frame_equal(project.occupation.final, final, check_exact=True)
 
 
 def test_drop_flags_follow_individual_fits_at_repeated_epochs():
@@ -148,7 +215,7 @@ def test_drop_flags_follow_individual_fits_at_repeated_epochs():
     assert [drop.model._meta["nn"] for drop in accepted] == list(range(1, 11))
 
     project.del_correction("c_tide")
-    project.filter()
+    project.reprocess()
     assert len(project.get_drops(seance="north_1")) == 11
 
 
@@ -178,10 +245,9 @@ def test_deliberate_split_preserves_only_the_selected_fits():
 
     assert len(groups) == 5
     for group in groups:
-        assert group._set is None
-        group.filter().mean()
-        group._set.proc()
-        final = group._set._final.iloc[0]
+        assert group.occupation is None
+        group.reprocess()
+        final = group.occupation.final.iloc[0]
         assert final.accepted == len(group.get_drops())
         assert final.accepted + final.rejected == len(group.get_drops(accepted=False))
     assert len(project.get_drops()) == 80

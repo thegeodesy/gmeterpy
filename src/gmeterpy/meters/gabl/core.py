@@ -3,6 +3,7 @@
 from contextlib import contextmanager
 from copy import copy, deepcopy
 from functools import partial
+from typing import NamedTuple, Self
 
 import numpy as np
 import pandas as pd
@@ -23,6 +24,12 @@ from gmeterpy.meters.gabl.parser import load_from_path
 from gmeterpy.models.atmosphere import atmospheric_pressure_correction
 from gmeterpy.models.ocean_loading import ocean_loading
 from gmeterpy.models.polar_motion import polar_motion_correction
+
+GROUPS = {
+    "series": ["azimuth", "seance", "series"],
+    "seance": ["azimuth", "seance"],
+    "azimuth": ["azimuth"],
+}
 
 _formatters = {
     "doy": "{:.0f}".format,
@@ -85,6 +92,25 @@ mean_time = processing.mean_time
 group_wmean = processing.group_wmean
 
 
+class _ReductionSettings(NamedTuple):
+    """Keep the actual grouping columns, including custom filter and mean keys."""
+
+    sigma: float = 3.0
+    reject_by: tuple[str, ...] = tuple(GROUPS["series"])
+    mean_by: tuple[str, ...] = tuple(GROUPS["series"])
+    mean_corrections: bool = True
+
+
+def _group_columns(option, choice, previous):
+    if choice is None:
+        return list(previous)
+    if not isinstance(choice, str) or choice not in GROUPS:
+        raise ValueError(
+            f"Invalid {option}: {choice!r}. Choose series, seance or azimuth."
+        )
+    return GROUPS[choice]
+
+
 def _valid_drop_id(key):
     """Require three nonmissing fields that can serve as an inventory key."""
     return (
@@ -116,6 +142,12 @@ def _screen_gravity(values, sigma):
     if keep.any():
         keep[keep] = sigma_clip_mask(gravity[keep], sigma=sigma)
     return keep
+
+
+def _clear_screening(data):
+    """Reinstate only drops excluded by automatic screening."""
+    if "_sigma_rejected" in data:
+        data["accepted"] = data.accepted | data.pop("_sigma_rejected")
 
 
 def _check_station(data):
@@ -237,6 +269,7 @@ class GABLProject(Readings):
 
         self._drops = drops
         self._set = None
+        self._reduction = _ReductionSettings()
         self._needs_filter = False
         self._path = None
         self._prolet_samples = {}
@@ -831,8 +864,7 @@ class GABLProject(Readings):
                 edited._data.g_result
             )
             if rescreen:
-                rejected = edited._data.pop("_sigma_rejected")
-                edited._data["accepted"] = edited._data.accepted | rejected
+                _clear_screening(edited._data)
 
         # Keep the grid while its column survives, including drop=False.
         self._prolet_samples = {
@@ -932,16 +964,26 @@ class GABLProject(Readings):
         Nonfinite corrected gravity is rejected before clipping. Previously
         excluded finite drops contribute to the limits and remain excluded.
         Changing corrected gravity clears only exclusions made
-        by this filter. Repeat the screening with the desired grouping and
-        limit before calculating new means.
+        by this filter. Use `reprocess` to repeat the screening and update
+        the full occupation with the last grouping and limit.
         """
         if by is None:
-            by = ["azimuth", "seance", "series"]
+            by = GROUPS["series"]
+        self._screen(by, sigma, reset=False)
+        self._sync_acceptance()
+        return self
+
+    def _screen(self, by, sigma, *, reset):
+        """Screen a copy of the table, leaving the trajectory flags untouched."""
         if not np.isfinite(sigma) or sigma <= 0:
             raise ValueError("GABL sigma must be finite and positive")
 
         self._check_drop_indices()
+        by = [by] if isinstance(by, str) else list(by)
         data = processing._reviewed_drops(self._data, by)
+        if reset:
+            _clear_screening(data)
+
         groups = data.groupby(by, observed=True)
         within_limits = groups.g_result.transform(_screen_gravity, sigma=sigma)
         newly_rejected = data.accepted & ~within_limits
@@ -949,21 +991,21 @@ class GABLProject(Readings):
         data["accepted"] = data.accepted & within_limits
 
         self._data = data.sort_index(kind="stable")
-        self._sync_acceptance()
+        self._reduction = self._reduction._replace(sigma=sigma, reject_by=tuple(by))
         self._needs_filter = False
         self._set = None
-        return self
 
     def _reporting_data(self):
-        """Express the active pole coordinates in the report's arcseconds."""
+        """Express pole coordinates in arcseconds and pressure in mmHg."""
         # A reviewed drop table can also be supplied without a trajectory fit.
         self._check_drop_indices()
         _check_station(self.data)
         _check_tide_sources(self.corrections, self.index, complete=True)
         data = self._data.copy(deep=False)
-        for key in ("xp", "yp"):
-            if self.units.get(key, u.arcsec) != u.arcsec:
-                data[key] = self.quantity(key).to_value(u.arcsec)
+        for key in ("xp", "yp", "pres"):
+            unit = _units[key]
+            if self.units.get(key, unit) != unit:
+                data[key] = self.quantity(key).to_value(unit)
         return data
 
     def _drop_decisions(self):
@@ -1018,6 +1060,115 @@ class GABLProject(Readings):
             processing.aggregate_drops(self._reporting_data(), by, corrs)
         )
         self._set._decisions = self._drop_decisions().copy()
+        self._reduction = self._reduction._replace(
+            mean_by=tuple(self._set._data.index.names), mean_corrections=corrections
+        )
+        return self
+
+    def reprocess(
+        self,
+        *,
+        sigma: float | None = None,
+        reject_by: str | None = None,
+        mean_by: str | None = None,
+    ) -> Self:
+        """Screen the current corrected drops and recompute occupation gravity.
+
+        Use this after revising a correction or to try another screening
+        limit or grouping. The final downward gravity and its standard error
+        are in ``occupation.final`` in µGal. Use `copy` first to keep both
+        solutions for comparison.
+
+        Parameters
+        ----------
+        sigma : float or None, optional
+            Positive finite clipping limit in population standard deviations.
+            None reuses the last successful limit, initially 3.0.
+        reject_by, mean_by : {"series", "seance", "azimuth"} or None, optional
+            Independent groups for screening and averaging. Group by series
+            within each session and azimuth, by session within each azimuth,
+            or by azimuth alone. None reuses the corresponding last successful
+            grouping, initially "series". Explicit `filter` and `mean` calls
+            also set these defaults.
+
+        Returns
+        -------
+        GABLProject
+            This project with time-ordered drops, updated acceptance flags,
+            `group_means` and `occupation`. Call `report` to write the new
+            tables. A failed reduction leaves the project as it was at entry.
+
+        Raises
+        ------
+        RuntimeError
+            If the project has no drop table yet. Fit raw drops with
+            `proc_drops` first.
+        ValueError
+            If a setting, drop identity, station or tide source is invalid,
+            no drops survive or a contributing group has fewer than two
+            accepted drops or lacks a positive finite standard error.
+
+        Notes
+        -----
+        `add_quantity_column` and `set_correction` update the affected
+        corrections. After editing model inputs directly, call
+        `refresh_corrections` first. This method reads stored ``g_result``
+        values at the UTC drop epochs without refitting trajectories,
+        evaluating models or writing files. Summaries and reports express
+        pressure in mmHg, preserving the input unit in the drop table.
+
+        Automatic rejections are reconsidered. Drops excluded before
+        screening stay excluded. Setting ``accepted=False`` again on an
+        automatically rejected drop records no separate manual decision.
+        As in `filter`, all finite values contribute to the clipping limits.
+        The last `mean` choice to include or omit individual correction
+        columns is retained. See `~gmeterpy.meters.gabl.process_occupation`
+        for the weighting of groups and opposing azimuths.
+
+        Examples
+        --------
+        Apply a signed offset to a copy of a synthetic drop table.
+
+        >>> import pandas as pd
+        >>> from gmeterpy.meters.gabl import GABLProject
+        >>> drops = pd.DataFrame(
+        ...     dict(seance="north", azimuth="n", series=1, doy=1, year=2025,
+        ...          nn=[1, 2], g=[980000001., 980000003.], err=1.,
+        ...          accepted=True, xp=0., yp=0.,
+        ...          pres=750., temp=20., h_eff=0.8, v0=0.45),
+        ...     index=pd.date_range("2025-01-01", periods=2, freq="10s"),
+        ... )
+        >>> original = GABLProject(data=drops).reprocess()
+        >>> revised = original.copy()
+        >>> revised.set_correction("c_bias", -2.0)
+        >>> revised.reprocess().occupation.final.g_result.item()
+        980000000.0
+        >>> original.occupation.final.g_result.item()
+        980000002.0
+        """
+        if self._data.empty or not all(
+            isinstance(drop, FreeFallDropResults) for drop in self._drops
+        ):
+            raise RuntimeError("Fit raw GABL drops with proc_drops() first.")
+
+        settings = self._reduction
+        if sigma is None:
+            sigma = settings.sigma
+        screening = _group_columns("reject_by", reject_by, settings.reject_by)
+        averaging = _group_columns("mean_by", mean_by, settings.mean_by)
+
+        # The staged project shares the fitted trajectories. Defer updating
+        # their flags until the occupation estimate succeeds.
+        staged = copy(self)
+        staged._screen(screening, sigma, reset=True)
+        staged.mean(by=averaging, corrections=settings.mean_corrections)
+        staged._set.proc()
+
+        self._data = staged._data
+        self._set = staged._set
+        self._reduction = staged._reduction
+        self._needs_filter = False
+        self._sync_acceptance()
         return self
 
     @property
@@ -1028,9 +1179,9 @@ class GABLProject(Readings):
         -------
         pandas.DataFrame or None
             One row per group, including fully rejected groups. Gravity and
-            its standard error are in µGal. Returns None before averaging
-            or after a correction change or a new screening. Treat the
-            returned table as read-only.
+            its standard error are in µGal. Pressure is in mmHg. Returns
+            None before averaging or after a correction change or a new
+            screening. Treat the returned table as read-only.
         """
         return None if self._set is None else self._set._data
 
@@ -1153,8 +1304,8 @@ class GABLProject(Readings):
         Raises
         ------
         RuntimeError
-            If the current drop table has no processed occupation. Compute
-            means and process the set again after editing corrections.
+            If the current drop table has no processed occupation. Call
+            `reprocess` after editing corrections.
         ValueError
             If reviewed drop decisions or counts no longer match the
             occupation, station fields in the drop table are inconsistent,
@@ -1165,6 +1316,10 @@ class GABLProject(Readings):
 
         Notes
         -----
+        The tables give pressure in mmHg and pole coordinates in arcseconds.
+        Use separate directories when comparing solutions. Averaging by
+        azimuth alone leaves any earlier ``seances.txt`` untouched.
+
         A modelled solution includes the station geometry, downward
         gravity coefficients in µGal, prediction settings and actual
         Earth orientation data. A PROLET series retains the file digest,
