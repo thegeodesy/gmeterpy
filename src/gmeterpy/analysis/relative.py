@@ -233,7 +233,7 @@ def _transfer(table, heights, datum, profiles, height, active):
     return tuple(used)
 
 
-def _solve(values, design, precision):
+def _solve(y, design, precision):
     """Scale columns before the SVD and centre the large meter indication."""
     weighted = design * precision[:, None]
     scales = np.linalg.norm(weighted, axis=0)
@@ -244,7 +244,6 @@ def _solve(values, design, precision):
     if rank != design.shape[1]:
         raise LoopRankError(rank, design.shape[1])
     gain = ((right.T / singular) @ left.T) * precision / scales[:, None]
-    y = values.nominal.value
     centered = y - y[0]
     beta = gain @ centered
     prediction = design @ beta
@@ -399,13 +398,18 @@ def _fit_indications(
         design = np.column_stack((design, elapsed))
     precision = np.ones(len(data))
     if weighting == "uncertainty":
-        if noise.uncertainty.missing or np.any(noise.uncertainty.std.value <= 0):
+        budget = noise.uncertainty
+        if budget.missing or np.any(budget.std.to_value(u.uGal) <= 0):
             raise ValueError(
                 "Supply positive standard uncertainties or request equal weights"
             )
-        precision = 1 / noise.uncertainty.std.value
-    gain, beta, predicted, residual, leverage = _solve(values, design, precision)
-    levels = beta[: len(points)] + values.nominal.value[0]
+        precision = 1 / budget.std.to_value(u.uGal)
+
+    values = values.to(u.uGal)
+    observed = values.nominal.to_value(u.uGal)
+    gain, beta, predicted, residual, leverage = _solve(observed, design, precision)
+    levels = beta[: len(points)] + observed[0]
+
     indications = _combine(
         levels * u.uGal, (values, sparse.csr_matrix(gain[: len(points)]))
     )
@@ -414,7 +418,7 @@ def _fit_indications(
         rate = _combine(beta[-1] * u.uGal / u.h, (values, sparse.csr_matrix(gain[-1:])))
 
     data["weight"] = precision**2
-    data["observed_ugal"] = values.nominal.value
+    data["observed_ugal"] = observed
     data["fitted_ugal"] = predicted
     data["residual_ugal"] = residual
     data["leverage"] = leverage

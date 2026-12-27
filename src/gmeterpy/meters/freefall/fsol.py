@@ -68,12 +68,30 @@ def finite_speed_of_light_correction(
     >>> float(correction.quantity.to_value(u.uGal).round(3))
     -16.618
     """
-    sign = 1 if beam_splitter_above else -1
+    acceleration = u.m / u.s**2
+    speed = u.m / u.s
+    # Preserve complex inputs used to differentiate the trajectory model.
+    correction = _light_acceleration(
+        gravity.to_value(acceleration),
+        initial_velocity.to_value(speed),
+        drop_duration.to_value(u.s),
+        const.c.to_value(speed),
+        1 if beam_splitter_above else -1,
+        schema,
+    )
+    output_unit = gravity.unit / const.c.unit * initial_velocity.unit
+    fsol = (correction * acceleration).to(output_unit)
 
-    T = drop_duration
-    g0 = gravity
-    v0 = initial_velocity
+    metadata = {
+        "effect": "finite_speed_of_light",
+        "schema": schema,
+        "beam_splitter_above": beam_splitter_above,
+    }
+    return Measurement(fsol, metadata)
 
+
+def _light_acceleration(g0, v0, T, light_speed, sign, schema):
+    """Signed correction in m/s² for SI accelerations, speeds and times."""
     if schema == "est":
         c1 = 0.5 * T
     elif schema == "esd":
@@ -92,11 +110,4 @@ def finite_speed_of_light_correction(
             f"Unknown light sampling {schema!r}. Choose one of {LIGHT_SAMPLING}."
         )
 
-    fsol = sign * 3 * g0 / const.c * (v0 + g0 * c1)
-
-    metadata = {
-        "effect": "finite_speed_of_light",
-        "schema": schema,
-        "beam_splitter_above": beam_splitter_above,
-    }
-    return Measurement(fsol, metadata)
+    return sign * 3 * g0 / light_speed * (v0 + g0 * c1)
