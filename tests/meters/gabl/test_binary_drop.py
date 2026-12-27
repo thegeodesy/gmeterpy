@@ -1059,6 +1059,8 @@ def test_revised_pressure_matches_fresh_occupation(tmp_path, monkeypatch, model)
 
     revised.add_quantity_column("pres", replacement * u.cds.mmHg)
     assert revised.occupation is None
+    assert revised.drop_contributions is None
+    assert revised.correction_summary is None
     with (
         patch.object(FreeFallDrop, "fit", side_effect=AssertionError("refit")),
         patch.object(GABLProject, "load", side_effect=AssertionError("reload")),
@@ -1067,6 +1069,8 @@ def test_revised_pressure_matches_fresh_occupation(tmp_path, monkeypatch, model)
         ),
     ):
         assert revised.reprocess() is revised
+        contributions = revised.drop_contributions
+        summary = revised.correction_summary
 
     assert not list(tmp_path.glob("*.txt"))
     assert revised.get_drops(accepted=False) == fits
@@ -1080,6 +1084,12 @@ def test_revised_pressure_matches_fresh_occupation(tmp_path, monkeypatch, model)
         after.c_atm - before.c_atm, 0.5 * (replacement - recorded), rtol=0, atol=1e-12
     )
     pd.testing.assert_frame_equal(after, fresh.drop_results, check_exact=True)
+    pd.testing.assert_frame_equal(
+        contributions, fresh.drop_contributions, check_exact=True
+    )
+    pd.testing.assert_series_equal(summary, fresh.correction_summary, check_exact=True)
+    assert contributions.loc[contributions.weight == 0, "id"].item() == ("data", 1, 1)
+    assert original.drop_contributions.loc[~before.accepted, "weight"].item() == 0
     pd.testing.assert_frame_equal(
         revised.group_means, fresh.group_means, check_exact=True
     )
