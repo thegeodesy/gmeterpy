@@ -6,6 +6,7 @@ from .consistency import OccupationConsistency
 from .descriptive import rms
 from .differences import OccupationDifferences
 from .interpolation import interpolate
+from .loop_differences import LoopClosures, LoopTies
 from .occupations import AbsoluteOccupation, Occupations
 from .rejection import sigma_clip_mask, tau_outlier_test
 from .relative import LoopAdjustment, LoopRankError, fit_relative_loop
@@ -15,7 +16,9 @@ __all__ = [
     "AbsoluteOccupation",
     "AdjustmentResults",
     "LoopAdjustment",
+    "LoopClosures",
     "LoopRankError",
+    "LoopTies",
     "OccupationConsistency",
     "OccupationDifferences",
     "Occupations",

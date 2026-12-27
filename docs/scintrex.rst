@@ -176,3 +176,50 @@ If reinstallation heights differ, pass ``heights`` keyed by setup,
 desired ``height``. Both sensor and reporting levels must fall within
 each profile's range. These transfers treat heights and profiles as
 fixed. The uncertainty here covers the supplied reading errors alone.
+
+Check directed ties and measured returns
+----------------------------------------
+
+Ask for ties in the reporting direction. Shared readings give both
+orientations equal standard uncertainties and opposite signed effects.
+
+.. doctest::
+
+    >>> both = fit.ties([("A", "B"), ("B", "A")])
+    >>> both.table.delta_ugal.round(6).tolist()
+    [11.0, -11.0]
+    >>> both.covariance().value.round(6).tolist()
+    [[1.0, -1.0], [-1.0, 1.0]]
+    >>> fit.closures().gravity is None
+    True
+
+A circuit made from fitted point values always sums to zero. Use the
+original returns to check closure. With one return and a free linear
+rate, the setup means give no additional drift-free check. The reading
+residuals still carry information within setups.
+
+Now introduce two returns with unequal elapsed intervals. The first
+return spans four hours and the second spans two. Subtracting half of
+the first from the second removes any common linear drift.
+
+.. doctest::
+
+    >>> route = fragment([("A", 10., 2), ("B", 10.019, 3), ("C", 9.981, 4),
+    ...                   ("B", 10.025, 5), ("A", 10.008, 6)], 1)
+    >>> route = route.assign(reason="Field book checked")
+    >>> adjusted = fit_relative_loop(route, drift="linear")
+    >>> checks = adjusted.closures()
+    >>> checks.table.raw_ugal.round(6).tolist()
+    [8.0, 6.0]
+    >>> checks.table.return_ugal.round(6).tolist()
+    [-0.8, 1.6]
+    >>> checks.contrasts.tolist()
+    [[-0.5, 1.0]]
+    >>> checks.gravity.nominal.value.round(6).tolist()
+    [2.0]
+    >>> checks.covariance().value.round(6).tolist()
+    [[2.5]]
+
+The closure is +2 µGal with variance 2.5 µGal². The rate and returns
+share readings. The returned quantities keep this covariance when you
+subtract the fitted rate or compare against a different selection.
