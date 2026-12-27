@@ -70,3 +70,59 @@ def traverse(export_file):
         return obs.assign(reason="Field log")
 
     return make
+
+
+@pytest.fixture
+def prepared(export_file):
+    """Build a calibrated traverse from prespecified synthetic indications in µGal."""
+    from gmeterpy.meters.scintrex import ScaleCalibration, calibrate_traverse
+    from gmeterpy.survey import RelativeTraverse
+    from gmeterpy.uncertainty import Quantity
+
+    def make(
+        points,
+        values,
+        *,
+        meter=ScintrexCG5,
+        serial="007",
+        loop="west",
+        state="one",
+        start=0,
+        error=1 * u.uGal,
+        scale=None,
+        tide="zero tide",
+        level=0.2 * u.m,
+        datum="mark",
+        offset=100.0,
+        reject=(),
+        reverse=False,
+    ):
+        data = [
+            (p, start + i, offset + g / 1000)
+            for i, (p, g) in enumerate(zip(points, values, strict=True))
+        ]
+        raw = export_file(data, meter=meter, serial=serial, use_drift=False).native
+        obs = raw.observations(loop=loop, utc_offset=0 * u.h, uncertainty=error).assign(
+            reason="log"
+        )
+        if reject:
+            obs = obs.reject([obs.ids[i] for i in reject], reason="trial")
+        if reverse:
+            obs = obs.take(obs.ids[::-1])
+        t = RelativeTraverse(obs, state, tide, "record")
+        c = ScaleCalibration(
+            meter=t.meter,
+            configuration="demo",
+            certificate_id="standard",
+            version="1",
+            reference="synthetic",
+            valid_from="2020-01-01",
+            valid_until="2021-01-01",
+            factor=Quantity.exact(1.0) if scale is None else scale,
+            basis="corrected",
+        )
+        return calibrate_traverse(
+            t, [c], configuration="demo", height=level, height_datum=datum
+        )
+
+    return make

@@ -1,6 +1,9 @@
 """Adjustment of one reviewed relative traverse."""
 
+from __future__ import annotations
+
 from dataclasses import dataclass, field
+from typing import TYPE_CHECKING
 
 import numpy as np
 import pandas as pd
@@ -13,6 +16,9 @@ from gmeterpy.uncertainty import Quantity
 from gmeterpy.uncertainty.quantity import _combine
 
 from .loop_differences import _closures, _ties
+
+if TYPE_CHECKING:
+    from gmeterpy.meters.scintrex import CalibratedTraverse
 
 
 class LoopRankError(ValueError):
@@ -57,7 +63,8 @@ class LoopAdjustment:
         Design rank and residual degrees of freedom.
     chi_square : float or None
         Sum of squared residuals divided by their respective input
-        variances for uncertainty weights. None with equal weighting.
+        variances for uncertainty weights. None with equal weighting or
+        externally calibrated readings with shared effects.
     height_datum : str or None
         Common description of the local vertical origin at each point.
     """
@@ -75,6 +82,7 @@ class LoopAdjustment:
     height_datum: str | None
     _table: pd.DataFrame = field(repr=False)
     _profiles: tuple = field(repr=False)
+    calibrated: CalibratedTraverse | None = field(default=None, repr=False)
 
     @property
     def table(self):
@@ -356,6 +364,34 @@ def fit_relative_loop(
     )
     values = gravity + data.transfer_ugal.to_numpy() * u.uGal
 
+    return _fit_indications(
+        observations,
+        data,
+        values,
+        values,
+        points,
+        reference,
+        drift,
+        weighting,
+        height_datum,
+        used,
+    )
+
+
+def _fit_indications(
+    observations,
+    data,
+    values,
+    noise,
+    points,
+    reference,
+    drift,
+    weighting,
+    height_datum,
+    used,
+    calibrated=None,
+):
+    """Keep independent reading weights separate from propagated shared effects."""
     elapsed = (data.utc - observations.origin).dt.total_seconds().to_numpy() / 3600
     data["elapsed_h"] = elapsed
     design = (data.point.to_numpy()[:, None] == np.array(points)).astype(float)
@@ -363,11 +399,11 @@ def fit_relative_loop(
         design = np.column_stack((design, elapsed))
     precision = np.ones(len(data))
     if weighting == "uncertainty":
-        if values.uncertainty.missing or np.any(values.uncertainty.std.value <= 0):
+        if noise.uncertainty.missing or np.any(noise.uncertainty.std.value <= 0):
             raise ValueError(
                 "Supply positive standard uncertainties or request equal weights"
             )
-        precision = 1 / values.uncertainty.std.value
+        precision = 1 / noise.uncertainty.std.value
     gain, beta, predicted, residual, leverage = _solve(values, design, precision)
     levels = beta[: len(points)] + values.nominal.value[0]
     indications = _combine(
@@ -384,7 +420,7 @@ def fit_relative_loop(
     data["leverage"] = leverage
     cost = (
         float(np.sum((precision * residual) ** 2))
-        if weighting == "uncertainty"
+        if weighting == "uncertainty" and calibrated is None
         else None
     )
     rank = design.shape[1]
@@ -402,4 +438,5 @@ def fit_relative_loop(
         height_datum,
         data,
         used,
+        calibrated,
     )

@@ -9,6 +9,12 @@ from .differences import OccupationDifferences
 from .interpolation import interpolate
 from .loop_differences import LoopClosures, LoopTies
 from .loop_revision import LoopComparison, LoopRevision
+from .meter_comparison import (
+    MeterComparison,
+    MeterConsistency,
+    compare_meters,
+    fit_calibrated_traverse,
+)
 from .occupations import AbsoluteOccupation, Occupations
 from .rejection import sigma_clip_mask, tau_outlier_test
 from .relative import LoopAdjustment, LoopRankError, fit_relative_loop
@@ -32,11 +38,15 @@ __all__ = [
     "LoopRankError",
     "LoopRevision",
     "LoopTies",
+    "MeterComparison",
+    "MeterConsistency",
     "OccupationConsistency",
     "OccupationDifferences",
     "Occupations",
     "VerticalSurveyFit",
     "arithmetic_mean",
+    "compare_meters",
+    "fit_calibrated_traverse",
     "fit_calibration_line",
     "fit_floating_gravity",
     "fit_gravity",

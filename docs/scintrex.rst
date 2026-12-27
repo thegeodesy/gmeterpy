@@ -455,3 +455,40 @@ is common to all estimated factors. Keep ``result.covariance()`` when
 comparing them. Issue records with ``result.certificate(...)`` only after
 reviewing the operating configuration and validity dates. Reserve
 separate traverses for validation.
+
+Compare independent instruments
+-------------------------------
+
+These synthetic readings illustrate a single epoch and common height.
+The earlier CG-5 indication increases by 1 µGal/h. A second instrument
+has a different zero and no drift. Both use the same unreduced convention.
+The exact unity records here are a simulation assumption.
+
+.. doctest::
+
+    >>> from dataclasses import replace
+    >>> from gmeterpy.analysis import compare_meters
+    >>> data = "/ Drift Rate: 0\n/ Drift Zero Time: 2020-01-01\n"
+    >>> for i, (point, g) in enumerate([("A",90.), ("B",90.009), ("A",90.)]):
+    ...     data += (f"{point} 2020-01-01 0{i}:00:00 {g} 1 .008 .001 {g} "
+    ...              "1 2 25 0 0 0 0 60 1 45 12 100 -- -- -- 01011\n")
+    >>> new = load(ScintrexCG6, data, use_drift=False, use_tide=False)
+    >>> rows = new.native.observations(loop="west", serial="009",
+    ...     utc_offset=0*u.h, uncertainty=1*u.uGal)
+    >>> second = RelativeTraverse(rows.assign(reason="Field log"), "one", "unreduced", "Log")
+    >>> def prepare(t):
+    ...     record = replace(certificate, meter=t.meter, factor=Quantity.exact(1))
+    ...     return calibrate_traverse(t, [record], configuration="field",
+    ...                               height=.2*u.m, height_datum="mark")
+    >>> left, right = prepare(first), prepare(second)
+    >>> comparison = compare_meters(left, right, epoch="winter", drift="linear")
+    >>> comparison.table.difference_ugal.round(5).tolist()
+    [2.0]
+    >>> comparison.consistency().dof
+    1
+
+The discrepancy is the left instrument's B minus A less the right
+instrument's B minus A. Adding the reverse tie would repeat the same
+test. Check the individual ties even when the total agrees. Only
+interpret the nominal tail probability under a justified covariance
+model and a common gravity hypothesis.
