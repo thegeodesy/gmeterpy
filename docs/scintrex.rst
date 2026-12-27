@@ -223,3 +223,117 @@ the first from the second removes any common linear drift.
 The closure is +2 µGal with variance 2.5 µGal². The rate and returns
 share readings. The returned quantities keep this covariance when you
 subtract the fitted rate or compare against a different selection.
+
+Compare and replay reductions
+-----------------------------
+
+Start each trial from the intended parent. Here each of three setups
+has three readings. Compare the first two samples to the last two.
+Always use the original sample numbers, even after an exclusion.
+
+.. doctest::
+
+    >>> from gmeterpy.analysis import LoopRevision
+    >>> samples = [(p, 100 + (p == "B") * .010 + i * .001, i)
+    ...            for i, p in enumerate("AAABBBAAA")]
+    >>> observations = fragment(samples, 1)
+    >>> assigned = observations.assign(reason="Matched the field book")
+    >>> base = LoopRevision.start(assigned, drift="linear", reason="All observations")
+    >>> early = base.window(1, 2, reason="Omit last sample")
+    >>> late = base.window(2, 3, reason="Allow for settling")
+    >>> change = late.compare(early)
+    >>> len(change.added), len(change.removed)
+    (3, 3)
+    >>> bool(abs(change.table.change_ugal.iloc[0]) < 1e-8)
+    True
+    >>> bool(change.table.std_ugal.iloc[0] > 0)
+    True
+    >>> equal = late.revise(weighting="equal", reason="Compare equal weights")
+    >>> equal.parent is late and late.parent is base
+    True
+
+The nominal change is zero to rounding for this linear example. The
+selection changed, so its uncertainty is positive. Use
+``change.covariance()`` for joint changes across ties. A rate change is
+available when both fits estimate drift. The reported standard errors
+are conditional on selection and weighting.
+
+Save the decisions as JSON. Keep the original files, import options,
+reading uncertainties and software version alongside them. A recipe
+contains point labels, geometry and field notes. Handle it with the
+same care as the original data.
+
+.. doctest::
+
+    >>> with TemporaryDirectory() as directory:
+    ...     path = Path(directory) / "late.json"
+    ...     _ = path.write_text(late.recipe(), encoding="utf-8")
+    ...     saved = path.read_text(encoding="utf-8")
+    >>> fresh = fragment(samples, 1)
+    >>> second = LoopRevision.replay(fresh, saved)
+    >>> first = LoopRevision.replay(fresh, early.recipe())
+    >>> second.sample_window
+    (2, 3)
+    >>> second.compare(first).removed == change.removed
+    True
+    >>> bool((second.compare(first).covariance() == change.covariance()).all())
+    True
+
+Replay checks file contents, original row numbering, UTC epochs,
+correction choices, results and reading errors. It repeats the fits.
+Use one fresh input collection for both recipes so the shared errors
+cancel where appropriate. Independently importing the same observations
+twice would create two separate error models.
+
+Apply the procedure to a field file
+-----------------------------------
+
+For a CG-6 export with verified clock, flags, serial and compatible
+sensor heights, the following example assumes independent reported
+standard errors and no previous drift removal in the starting channel.
+Replace the example offset, loop name, station mapping and sample
+window with choices justified by the survey.
+
+.. code-block:: python
+
+   from astropy import units as u
+   from gmeterpy.analysis import LoopRevision
+   from gmeterpy.meters.scintrex import ScintrexCG6
+
+   raw = ScintrexCG6("survey.dat", use_drift=False).native
+   rows = raw.observations(
+       loop="west", utc_offset=0*u.h, uncertainty=raw.quantity("stderr")
+   )
+   print(rows.sequences(5*u.min))
+   print(rows.cluster(3))
+   names = {"1": "A", "2": "B", "3": "C"}
+   points = {row.id: names[row.sid] for row in rows.table.itertuples()}
+   reviewed = rows.assign(points, reason="Confirmed against field log")
+   print(reviewed.summary())
+   initial = LoopRevision.start(reviewed, drift="linear", reason="All readings")
+   trial = initial.window(3, 10, reason="Check settling")
+   print(trial.fit.ties().table)
+   print(trial.fit.closures().table)
+   print(trial.compare(initial).table)
+
+For CG-5, pass the CG-5 reader's native record and a justified
+independent standard uncertainty for each reading. The reported scatter
+is not a standard error. Check the exported tide switch and the
+reconstructed gravity. If the standard uncertainties are unknown,
+fit with ``weighting="equal"`` and keep the uncertainty incomplete.
+
+The historical command line remains available for both models. Use
+``--meter-type cg5`` for a CG-5 file. For example, from the directory
+containing a compatible CG-6 export, run
+
+.. code-block:: console
+
+   $ scx2 --meter-type cg6 --remove-drift survey.dat
+   $ loop --tb 2 --ta 1 readings.txt
+
+These commands write converted readings, a trimmed table, a robust
+fit report, ties and a plot in the working directory. Use a separate
+directory for each run to avoid replacing earlier outputs. The legacy
+robust model and the Python adjustment above have different weighting
+and parameter conventions. Check rank warnings before interpreting
+individual parameters.

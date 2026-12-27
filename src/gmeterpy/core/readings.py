@@ -247,11 +247,11 @@ class Readings:
 
     def truncate(self, by=None, before=0, after=0):
         data = self._data.reset_index()
-        data = (
-            data.groupby(by)
-            .apply(lambda x: x.iloc[before : (len(x) - after)])
-            .reset_index(drop=True)
-        )
+        # Keep the setup key as an observation column on every pandas version.
+        parts = [
+            group.iloc[before : len(group) - after] for _, group in data.groupby(by)
+        ]
+        data = pd.concat(parts, ignore_index=True) if parts else data.iloc[:0]
         self._data = data.set_index("time")
 
         self._proc["truncate_before"] = before

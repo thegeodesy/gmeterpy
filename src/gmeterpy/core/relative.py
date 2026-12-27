@@ -1,6 +1,5 @@
 #!/usr/bin/env python
 
-import datetime
 from copy import copy, deepcopy
 
 import networkx as nx
@@ -114,15 +113,30 @@ class RelativeReadings(Readings):
 
     @classmethod
     def from_file(self, fname, **kwargs):
-        def parser(x):
-            return datetime.datetime.strptime(x, "%Y-%m-%d %H:%M:%S")
+        """Read a legacy whitespace table written by ``scx2``.
 
-        df = pd.read_csv(
-            fname,
-            delim_whitespace=True,
-            parse_dates=[["date", "time"]],
-            index_col=0,
-            date_parser=parser,
+        Parameters
+        ----------
+        fname : path-like or file-like
+            Converted readings with separate date and time columns.
+        **kwargs
+            Accepted for compatibility. The table supplies the active
+            correction columns.
+
+        Returns
+        -------
+        RelativeReadings
+            Working readings indexed by the exported clock labels.
+            The legacy format does not specify time scale or units.
+
+        Raises
+        ------
+        KeyError, ValueError
+            For missing columns or invalid clock labels.
+        """
+        df = pd.read_csv(fname, sep=r"\s+")
+        df.index = pd.to_datetime(
+            df.pop("date") + " " + df.pop("time"), format="%Y-%m-%d %H:%M:%S"
         )
         df.index.name = "time"
 
@@ -344,7 +358,7 @@ class Ties:
 
     @classmethod
     def from_file(self, fname):
-        df = pd.read_csv(fname, delim_whitespace=True, parse_dates=[2])
+        df = pd.read_csv(fname, sep=r"\s+", parse_dates=[2])
         return Ties(df=df)
 
     def to_file(self, fname="ties.txt"):

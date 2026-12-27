@@ -73,16 +73,14 @@ def plot_temperature(in_temp, out_temp=None, ax=None, **kwads):
     if ax is None:
         _fig, ax = plt.subplots()
 
-    lns1 = ax.plot_date(
-        in_temp.index.to_pydatetime(), in_temp.values, "k.", label="in_temp"
-    )
+    lns1 = ax.plot(in_temp.index.to_pydatetime(), in_temp.values, "k.", label="in_temp")
     ax.yaxis.set_major_locator(ticker.LinearLocator(3))
     ax.yaxis.set_major_formatter(ticker.FormatStrFormatter("%.2f"))
     ax.set_ylabel("Inside temp. (mK)")
 
     if out_temp is not None:
         ax2 = ax.twinx()
-        lns2 = ax2.plot_date(
+        lns2 = ax2.plot(
             out_temp.index.to_pydatetime(), out_temp.values, "kx", label="out_temp"
         )
         ax2.yaxis.set_major_locator(ticker.LinearLocator(3))
@@ -105,8 +103,8 @@ def plot_tilts(tilt_y, tilt_x, ax=None, **kwargs):
     if ax is None:
         _fig, ax = plt.subplots()
 
-    ax.plot_date(tilt_x.index.to_pydatetime(), tilt_x.values, "k.", label="tilt_x")
-    ax.plot_date(tilt_y.index.to_pydatetime(), tilt_y.values, "kx", label="tilt_y")
+    ax.plot(tilt_x.index.to_pydatetime(), tilt_x.values, "k.", label="tilt_x")
+    ax.plot(tilt_y.index.to_pydatetime(), tilt_y.values, "kx", label="tilt_y")
 
     max_tilt = max([abs(tilt_x).max(), abs(tilt_y).max()])
 
@@ -179,7 +177,7 @@ def plot_drift(drift, ax=None):
 
     # start, end = line.data.sort_index().index[[0, -1]]
     start, end = drift.readings.data.sort_index().index[[0, -1]]
-    x = pd.date_range(start=start, end=end, freq="T")
+    x = pd.date_range(start=start, end=end, freq="min")
     # drift.readings.data.jd[0]
     y = -drift.drift()(x.to_julian_date() - drift.t0) * 1e3
 
