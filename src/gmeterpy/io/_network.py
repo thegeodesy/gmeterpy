@@ -138,6 +138,7 @@ def _step(node):
     model = node.fit.problem.model
     return dict(
         **({"setup_weights": model.setup_weights} if model.setup_weights else {}),
+        **({"reml_terms": model.reml_terms} if model.reml_terms else {}),
         reason=node.reason,
         reject=node._reject,
         accept=node._accept,
@@ -170,6 +171,7 @@ def replay(items, ties, text):
             reference=step["reference"],
             drift=step["drift"],
             weighting=step["weighting"],
+            reml_terms=tuple(step.get("reml_terms", ())),
             setup_weights=tuple(
                 (tuple(k), v) for k, v in step.get("setup_weights", ())
             ),
