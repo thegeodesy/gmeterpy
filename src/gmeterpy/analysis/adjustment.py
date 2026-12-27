@@ -1,7 +1,6 @@
 #!/usr/bin/env python
 
 import numpy as np
-import statsmodels.api as sm
 from scipy.stats import chi2
 
 
@@ -92,11 +91,13 @@ class AdjustmentResults:
 
     def qqplot(self, ax=None, **kwargs):
         """Q-Q plot of the residuals."""
+        from statsmodels.graphics.gofplots import qqplot
+
         if ax is None:
             import matplotlib.pylab as plt
 
             _fig, ax = plt.subplots(figsize=(4, 3))
 
-        sm.graphics.qqplot(self.res.resid, fit=True, line="s", ax=ax, **kwargs)
+        qqplot(self.res.resid, fit=True, line="s", ax=ax, **kwargs)
         ax.set_title("Normal Q-Q plot")
         return ax

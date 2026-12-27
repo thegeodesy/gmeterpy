@@ -23,6 +23,14 @@ __all__ = [
 ]
 
 
+def _resolve(package, exports, name):
+    """Look up a declared public object without loading sibling modules."""
+    if name not in exports:
+        raise AttributeError(f"module {package!r} has no attribute {name!r}")
+    module = _import_module("." + exports[name], package)
+    return module if name == exports[name] else getattr(module, name)
+
+
 def __getattr__(name):
     """Load a public submodule on first access, including through a package alias."""
     if name == "Quantity":

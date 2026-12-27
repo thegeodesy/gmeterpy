@@ -22,6 +22,9 @@ assert gm.__version__
 assert {"analysis", "core", "io", "meters", "models"} <= set(dir(gm))
 assert "gmeterpy.meters" not in sys.modules
 
+assert "freefall" in dir(gm.meters)
+assert callable(gm.meters.freefall.FreeFallDrop)
+assert "gmeterpy.meters.gabl" not in sys.modules
 assert gm.meters.GABLProject is gm.meters.gabl.GABLProject
 assert issubclass(gm.meters.GABLProject, gm.core.Readings)
 assert callable(gm.io.read_prolet)
@@ -65,3 +68,54 @@ def test_fit_and_evaluate_vertical_profile():
 
     np.testing.assert_allclose(fit.params, [-300, 2])
     assert change == pytest.approx(-148.5)
+
+
+@pytest.mark.parametrize(
+    ("action", "unrelated"),
+    [
+        (
+            "from gmeterpy.meters.scintrex import ScintrexCG5, ScintrexCG6\n"
+            "assert gm.meters.ScintrexCG5 is ScintrexCG5\n"
+            "assert gm.meters.ScintrexCG6 is ScintrexCG6",
+            [
+                "meters.gabl",
+                "meters.gphone",
+                "core.network",
+                "analysis.reml",
+                "analysis.vertical",
+            ],
+        ),
+        (
+            "mean, std = gm.analysis.weighted_mean([2., 5.], [1., 2.], method='propagated')\n"
+            "assert abs(mean - 2.6) < 1e-14 and abs(std**2 - 0.8) < 1e-14",
+            ["meters", "models", "survey", "analysis.network", "analysis.reml"],
+        ),
+        (
+            "assert callable(gm.models.VerticalGravityProfile)",
+            ["meters", "models.ocean_loading", "models.tides", "analysis"],
+        ),
+    ],
+)
+def test_independent_imports(tmp_path, action, unrelated):
+    script = f"""
+import sys
+import gmeterpy as gm
+
+{action}
+for name in {unrelated!r}:
+    assert 'gmeterpy.' + name not in sys.modules, name
+for module in ('matplotlib.pyplot','statsmodels.api','gmeterpy.cli'):
+    assert module not in sys.modules, module
+"""
+    subprocess.run([sys.executable, "-c", script], cwd=tmp_path, check=True)
+
+
+@pytest.mark.parametrize(
+    "package", [gm.analysis, gm.models, gm.meters, gm.meters.scintrex, gm.core]
+)
+def test_public_names_resolve(package):
+    assert set(package.__all__) <= set(dir(package))
+    for name in package.__all__:
+        assert getattr(package, name) is getattr(package, name)
+    with pytest.raises(AttributeError, match="absent_name"):
+        _ = package.absent_name

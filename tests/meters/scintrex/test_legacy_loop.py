@@ -52,5 +52,8 @@ def test_scx2_to_loop(export_file, tmp_path, monkeypatch):
         .tolist()
     )
     assert (tmp_path / "report_line_1.txt").stat().st_size > 0
-    assert len(Ties.from_file("ties_line_1.txt").data) == 2
+    ties = Ties.from_file("ties_line_1.txt").data
+    # The repeated pattern is identical at all three stations. The trimmed
+    # visits are symmetric in elapsed time, so both directed ties are 1 mGal.
+    np.testing.assert_allclose(ties.delta_g, [1, 1], atol=0.00005, rtol=0)
     assert (tmp_path / "plot_line_1.png").read_bytes().startswith(b"\x89PNG")

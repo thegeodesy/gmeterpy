@@ -1,29 +1,29 @@
 """Physical models for gravity observations."""
 
-from . import ocean_loading, tides
-from .atmosphere import atmospheric_pressure_correction, normal_pressure
-from .polar_motion import (
-    get_polar_motion,
-    get_polar_motion_auto,
-    polar_motion_correction,
-)
-from .tides import solid_earth_tide
-from .vgrad import (
-    VerticalGravityProfile,
-    polynomial_vgg_correction,
-    polynomial_vgg_correction_uncertainty,
-)
+from gmeterpy import _resolve
 
-__all__ = [
-    "VerticalGravityProfile",
-    "atmospheric_pressure_correction",
-    "get_polar_motion",
-    "get_polar_motion_auto",
-    "normal_pressure",
-    "ocean_loading",
-    "polar_motion_correction",
-    "polynomial_vgg_correction",
-    "polynomial_vgg_correction_uncertainty",
-    "solid_earth_tide",
-    "tides",
-]
+_EXPORTS = {
+    "VerticalGravityProfile": "vgrad",
+    "atmospheric_pressure_correction": "atmosphere",
+    "get_polar_motion": "polar_motion",
+    "get_polar_motion_auto": "polar_motion",
+    "normal_pressure": "atmosphere",
+    "ocean_loading": "ocean_loading",
+    "polar_motion_correction": "polar_motion",
+    "polynomial_vgg_correction": "vgrad",
+    "polynomial_vgg_correction_uncertainty": "vgrad",
+    "solid_earth_tide": "tides",
+    "tides": "tides",
+}
+__all__ = sorted(_EXPORTS)
+
+
+def __getattr__(name):
+    """Resolve a public name on first use."""
+    value = _resolve(__name__, _EXPORTS, name)
+    globals()[name] = value
+    return value
+
+
+def __dir__():
+    return sorted(set(globals()) | set(__all__))
