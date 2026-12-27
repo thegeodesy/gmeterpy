@@ -96,15 +96,15 @@ def prepared(export_file):
         offset=100.0,
         reject=(),
         reverse=False,
+        starts=(),
     ):
         data = [
             (p, start + i, offset + g / 1000)
             for i, (p, g) in enumerate(zip(points, values, strict=True))
         ]
         raw = export_file(data, meter=meter, serial=serial, use_drift=False).native
-        obs = raw.observations(loop=loop, utc_offset=0 * u.h, uncertainty=error).assign(
-            reason="log"
-        )
+        obs = raw.observations(loop=loop, utc_offset=0 * u.h, uncertainty=error)
+        obs = obs.assign(starts=[obs.ids[i] for i in starts], reason="log")
         if reject:
             obs = obs.reject([obs.ids[i] for i in reject], reason="trial")
         if reverse:

@@ -125,6 +125,7 @@ def fingerprint(root, *, identities=False):
 def _step(node):
     model = node.fit.problem.model
     return dict(
+        **({"setup_weights": model.setup_weights} if model.setup_weights else {}),
         reason=node.reason,
         reject=node._reject,
         accept=node._accept,
@@ -157,6 +158,9 @@ def replay(items, ties, text):
             reference=step["reference"],
             drift=step["drift"],
             weighting=step["weighting"],
+            setup_weights=tuple(
+                (tuple(k), v) for k, v in step.get("setup_weights", ())
+            ),
             shifts=tuple(InstrumentShift(tuple(k), t) for k, t in step["shifts"]),
         )
 

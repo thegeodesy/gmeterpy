@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from datetime import datetime
+from numbers import Integral, Real
 
 import numpy as np
 import pandas as pd
@@ -74,11 +75,18 @@ class RelativeGravityModel:
     drift : {'linear','none'}
         A separate rate per traverse in elapsed UTC hours from its
         original origin, or no drift.
-    weighting : {'reading','covariance','equal'}, optional
+    weighting : {'reading','covariance','equal','setup'}, optional
         Default to inverse independent reading variances at nominal
         scales. Use 'covariance' for fixed positive definite full input
-        covariance, or 'equal' for unit weights. Every option propagates
-        all shared effects and keeps missing uncertainty unresolved.
+        covariance, 'equal' for unit weights per reading or 'setup'
+        for a provisional unit total per independent installation.
+        Choose 'setup' only for comparable installations, including
+        across meters. All choices propagate shared effects separately
+        and keep missing uncertainty unresolved.
+    setup_weights : iterable of (tuple, float), optional
+        Override specific totals in 'setup' mode. Each key is (model,
+        serial, loop, one-based setup). Use finite positive dimensionless
+        totals. An empty installation keeps its override for reinstatement.
     shifts : iterable of InstrumentShift, optional
         Known event times at which to estimate steps. Defaults to none.
 
@@ -96,15 +104,38 @@ class RelativeGravityModel:
     drift: str
     weighting: str = "reading"
     shifts: tuple[InstrumentShift, ...] = ()
+    setup_weights: tuple = ()
 
     def __post_init__(self):
         object.__setattr__(self, "reference", _label(self.reference, "reference"))
         if self.drift not in ("linear", "none") or self.weighting not in (
             "reading",
             "equal",
+            "setup",
             "covariance",
         ):
             raise ValueError("Invalid network drift or weighting")
+        overrides = {}
+        for key, total in self.setup_weights:
+            if (
+                self.weighting != "setup"
+                or not isinstance(key, tuple)
+                or len(key) != 4
+                or not all(isinstance(s, str) and s.strip() for s in key[:3])
+                or not isinstance(key[-1], Integral)
+                or isinstance(key[-1], bool)
+                or key[-1] < 1
+                or key in overrides
+                or not isinstance(total, Real)
+                or isinstance(total, bool)
+                or not np.isfinite(float(total))
+                or total <= 0
+            ):
+                raise ValueError(
+                    "Supply distinct installation keys and positive setup weights in setup mode"
+                )
+            overrides[(*key[:3], int(key[-1]))] = float(total)
+        object.__setattr__(self, "setup_weights", tuple(sorted(overrides.items())))
         steps = tuple(self.shifts)
         if not all(isinstance(step, InstrumentShift) for step in steps) or len(
             set(steps)
@@ -211,6 +242,8 @@ def _assemble(model, items, survey, blocks, epoch):
     values = []
     variances = []
     states = {}
+    totals = dict(model.setup_weights)
+    available = set()
     for item in items:
         t = item.traverse
         _state_check(states.setdefault(t.state, item), item)
@@ -225,6 +258,13 @@ def _assemble(model, items, survey, blocks, epoch):
         indices = rows.index.to_numpy()
         observed = item.values[indices]
         values.extend(observed[i] for i in range(len(rows)))
+        if model.weighting == "setup":
+            available.update((*t.key, k) for k in all_rows.setup.unique())
+            counts = rows.groupby("setup").setup.transform("size")
+            variances.extend(
+                float(count) / totals.get((*t.key, k), 1.0)
+                for k, count in zip(rows.setup, counts, strict=True)
+            )
         if model.weighting == "reading":
             errors = _reading_noise(item)[indices].uncertainty
             if errors.missing or np.any(errors.std.value <= 0):
@@ -233,6 +273,8 @@ def _assemble(model, items, survey, blocks, epoch):
                 )
             variances.extend(errors.std.value**2)
 
+    if totals.keys() - available:
+        raise ValueError("Unknown installation in setup weights")
     table = pd.concat(frames, ignore_index=True) if frames else pd.DataFrame()
     points = tuple(table.point.unique()) if frames else ()
     terms = {
@@ -374,17 +416,63 @@ class RelativeDesign:
         tol = 32 * np.finfo(float).eps * max(self._matrix.shape)
         return bool(np.linalg.norm(self._null @ vector) <= tol * np.linalg.norm(vector))
 
+    def working_covariance(self):
+        """Return the matrix whose inverse weights the observations.
+
+        Returns
+        -------
+        numpy.ndarray
+            Fresh (n, n) array in ``table`` order. Units are µGal²
+            for 'reading' and 'covariance', dimensionless for 'equal'
+            and 'setup'. The latter two describe relative weights only.
+
+        Raises
+        ------
+        ValueError
+            If a requested uncertainty source is unresolved.
+        """
+        if self.model.weighting == "covariance":
+            return self.values.covariance(self.values).value
+        if self.model.weighting in ("reading", "setup"):
+            return np.diag(self._variances)
+        return np.eye(len(self._table))
+
+    def weighting(self):
+        """Preview the active weights without solving the network.
+
+        Returns
+        -------
+        pandas.DataFrame
+            One row per observation with ID, scheme and provisional
+            status. Diagonal rules show nominal weights, installation
+            totals and any explicit override. Units are inverse µGal²
+            for 'reading' or dimensionless for 'equal' and 'setup'.
+            For full covariance inspect ``working_covariance()`` instead of
+            attributing independent scalar weights to correlated data.
+
+        Examples
+        --------
+        Use ``design.weighting()`` before ``design.adjust()`` to check
+        how an exclusion redistributes the remaining weights.
+        """
+        rows = self.table
+        mode = self.model.weighting
+        out = rows[["id"]].assign(scheme=mode, provisional=mode in ("setup", "equal"))
+        if mode != "covariance":
+            out["installation"] = [
+                (*t, k) for t, k in zip(rows.traverse, rows.setup, strict=True)
+            ]
+            out["weight"] = 1.0 if mode == "equal" else 1 / self._variances
+            out["total"] = out.groupby("installation").weight.transform("sum")
+            out["override"] = out.installation.isin(dict(self.model.setup_weights))
+        return out
+
     def adjust(self):
         """Solve the fixed-weight equations, raising NetworkRankError for deficient geometry."""
         if self.rank != len(self.labels):
             raise NetworkRankError(self)
         weights = self.model.weighting
-        if weights == "covariance":
-            cov = self.values.covariance(self.values).value
-        elif weights == "reading":
-            cov = np.diag(self._variances)
-        else:
-            cov = np.eye(len(self._table))
+        cov = self.working_covariance()
         gain = projection(self._matrix, cov)
 
         # Remove large offsets before solving. These are numerical constants,
