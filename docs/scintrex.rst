@@ -665,3 +665,27 @@ the total over the remaining readings. The working covariance in setup
 mode is dimensionless. Physical uncertainty still comes from the original
 sources. A provisional total supplies no missing variance or significance
 test. Use full covariance for correlated ties.
+
+Study within-run reading precision
+----------------------------------
+
+Use the bound design before adjustment. The first instrument has
+one pair of consecutive readings at B. The second has only singletons.
+
+.. doctest::
+
+    >>> from gmeterpy.analysis import estimate_reading_noise
+    >>> noise = estimate_reading_noise(design, max_gap=60*u.min)
+    >>> noise.runs.dof.tolist()
+    [0, 1, 0, 0, 0, 0]
+    >>> noise.pairs.delta_ugal.round(5).tolist()
+    [1.0]
+    >>> noise.lags.two_sample_ugal.round(4).tolist()
+    [0.7071]
+
+Inspect ``noise.groups`` for pooled within-run scatter and separate
+RMS values of the native indicators. CG-5 scatter and CG-6 standard
+error have different meanings. Review the actual time gaps and
+``noise.dates.omit_ugal`` before pooling days. Consecutive differences
+share readings. The reported scatter assumes a stable level within
+each run. Even a quiet run gives no information on reinstalling the meter.
