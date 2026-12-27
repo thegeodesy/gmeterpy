@@ -5,3 +5,4 @@
    :caption: Processing examples
 
    gabl
+   scintrex
