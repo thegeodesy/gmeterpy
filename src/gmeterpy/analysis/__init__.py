@@ -31,6 +31,7 @@ from .reading_noise import ReadingNoise, estimate_reading_noise
 from .reduced import RelativeTieBlock
 from .rejection import sigma_clip_mask, tau_outlier_test
 from .relative import LoopAdjustment, LoopRankError, fit_relative_loop
+from .variance import VarianceDesign, scintrex_variances, variance_design
 from .vertical import (
     LevelledTraverse,
     VerticalSurveyFit,
@@ -68,6 +69,7 @@ __all__ = [
     "RelativeGravityModel",
     "RelativeNetworkFit",
     "RelativeTieBlock",
+    "VarianceDesign",
     "VerticalSurveyFit",
     "arithmetic_mean",
     "compare_meters",
@@ -81,8 +83,10 @@ __all__ = [
     "installation_repeatability",
     "interpolate",
     "rms",
+    "scintrex_variances",
     "sigma_clip_mask",
     "tau_outlier_test",
     "transfer_traverse",
+    "variance_design",
     "weighted_mean",
 ]
