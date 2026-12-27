@@ -1,7 +1,8 @@
 """Gravity differences predicted by a vertical gravity profile."""
 
 import itertools
-from dataclasses import KW_ONLY, dataclass
+from dataclasses import KW_ONLY, dataclass, field
+from uuid import UUID, uuid4
 
 import numpy as np
 
@@ -52,6 +53,9 @@ class VerticalGravityProfile:
     station: str
     height_datum: str
     height_range: tuple[float, float] | None = None
+    _source_id: UUID = field(
+        default_factory=uuid4, init=False, repr=False, compare=False
+    )
 
     def __post_init__(self):
         for name in ("station", "height_datum"):

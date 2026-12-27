@@ -6,6 +6,7 @@ from importlib.metadata import version as _version
 __version__ = _version("gmeterpy")
 
 __all__ = [
+    "Quantity",
     "__version__",
     "analysis",
     "cli",
@@ -16,12 +17,15 @@ __all__ = [
     "meters",
     "models",
     "plotting",
+    "uncertainty",
     "units",
 ]
 
 
 def __getattr__(name):
     """Load a public submodule on first access, including through a package alias."""
+    if name == "Quantity":
+        return _import_module(".uncertainty", __name__).Quantity
     if name not in __all__:
         raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 

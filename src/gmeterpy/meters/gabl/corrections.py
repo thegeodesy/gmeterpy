@@ -50,6 +50,11 @@ class PolarMotion(NamedTuple):
     yp: u.Quantity
 
 
+def _vacuum(x, y):
+    """Multiply the aerodynamic coefficient by the measured vacuum pressure."""
+    return x * y
+
+
 def _angle(name, angle, shape, limit):
     if not angle.isscalar and angle.shape != shape:
         raise ValueError(f"Expected one {name} per drop or a scalar")

@@ -4,6 +4,7 @@ from contextlib import contextmanager
 from copy import copy, deepcopy
 from functools import partial
 from typing import NamedTuple, Self
+from uuid import uuid4
 
 import numpy as np
 import pandas as pd
@@ -22,6 +23,7 @@ from gmeterpy.meters.gabl import corrections, processing
 from gmeterpy.meters.gabl._height import HeightTransfer
 from gmeterpy.meters.gabl._provenance import write_ocean_report
 from gmeterpy.meters.gabl.parser import load_from_path
+from gmeterpy.meters.gabl.uncertainty import GABLEstimate, UncertaintyInputs, estimate
 from gmeterpy.models.atmosphere import atmospheric_pressure_correction
 from gmeterpy.models.ocean_loading import ocean_loading
 from gmeterpy.models.polar_motion import polar_motion_correction
@@ -77,7 +79,7 @@ _corrections = {
         polar_motion_correction,
         {"xp": "xp", "yp": "yp", "lat": "lat", "lon": "lon"},
     ),
-    "c_vac": (lambda x, y: x * y, {"x": "aero_coeff", "y": "vac"}),
+    "c_vac": (corrections._vacuum, {"x": "aero_coeff", "y": "vac"}),
     "c_atm": (
         atmospheric_pressure_correction,
         {"height": "height", "pressure": "pres", "barometric_factor": "baro_factor"},
@@ -271,6 +273,10 @@ class GABLProject(Readings):
             kwargs.setdefault("corrections", _corrections)
 
         self._drops = drops
+        self._source_id = uuid4()
+        self._fit_count = len(drops)
+        self._fit_positions = np.arange(self._fit_count)
+        self._fit_gradient = 0.0
         self._set = None
         self._transfer = None
         self._reduction = _ReductionSettings()
@@ -674,6 +680,8 @@ class GABLProject(Readings):
             data.append(pd.Series({**fit.results, **fit.model._meta}))
 
         self._drops[:] = fits
+        self._source_id = uuid4()
+        self._fit_gradient = kwargs.get("gradient", 0.0)
 
         # Bind the schema as a constant. Readings resolves string arguments
         # as column names, and only g, v0 and duration should follow edits.
@@ -950,6 +958,7 @@ class GABLProject(Readings):
             project._set = None
             if project._drops:
                 indices = project.data["_drop_index"]
+                project._fit_positions = self._fit_positions[indices.to_numpy()]
                 project._drops = [project._drops[i] for i in indices]
                 project._data = project.data.assign(_drop_index=np.arange(len(indices)))
 
@@ -1057,6 +1066,14 @@ class GABLProject(Readings):
             "station",
             "height_datum",
             "h_eff",
+            "meter_height",
+            "v0",
+            "drop_duration",
+            "baro_factor",
+            "pres",
+            "height",
+            "vac",
+            "aero_coeff",
             "g",
             "err",
             *self.corrections,
@@ -1346,6 +1363,63 @@ class GABLProject(Readings):
             return None
         self._check_occupation_rows()
         return self.occupation.final.g_result.item() * u.uGal
+
+    def estimate(self, inputs: UncertaintyInputs | None = None) -> GABLEstimate:
+        """Propagate shared inputs through a fitted GABL occupation.
+
+        Parameters
+        ----------
+        inputs : UncertaintyInputs or None, optional
+            Uncertainty assumptions for the current corrected observations.
+            With None the known component comes from the joint trajectory
+            fit covariance. Missing calibrations and correction uncertainties
+            remain visible. No instrument specifications are inferred.
+
+        Returns
+        -------
+        GABLEstimate
+            Original downward gravity, conditional budget, statistical
+            standard error, accepted drops and contributing groups in µGal.
+            The result is independent of later changes to the project.
+
+        Raises
+        ------
+        RuntimeError
+            If fitted trajectories or a completed occupation are missing.
+        TypeError
+            If inputs are not an UncertaintyInputs instance.
+        ValueError
+            If a fit has a nonzero gradient, the reviewed data changed,
+            a physical input is inconsistent or a source cannot be assigned.
+
+        Notes
+        -----
+        The first-order calculation conditions on the selected drops,
+        observed weights, station geometry and UTC epochs. It treats the
+        individual trajectory fits as independent given shared calibrations.
+        It propagates fitted gravity and velocity together through the
+        selected light-time model. For transferred solutions all fitted
+        trajectories enter the series geometry, including rejected drops.
+        Use an independent survey for the vertical profile. The method
+        does not estimate selection, weight or extrapolation uncertainty.
+        The original scatter-based error is reported separately.
+
+        Examples
+        --------
+        Inspect the known contribution and unresolved inputs for a project
+        processed with a PROLET body tide that includes ocean loading.
+
+        .. code-block:: python
+
+            from gmeterpy.meters.gabl import process_project
+
+            project = process_project("sessions", tide="tide.dat", prolet_ocean="embedded")
+            result = project.estimate()
+            print(result.gravity.nominal, result.statistical_error)
+            print(result.uncertainty_budget.table())
+            print(result.uncertainty_budget.missing)
+        """
+        return estimate(self, inputs)
 
     @property
     def group_means(self):
