@@ -4,10 +4,10 @@ import pandas as pd
 import pytest
 from astropy import units as u
 
-from gmeterpy.core import Readings
 from gmeterpy.meters.gabl import GABLProject
 from gmeterpy.meters.gphone import gphone
 from gmeterpy.meters.scintrex import ScintrexCG5, ScintrexCG6
+from gmeterpy.survey import Readings
 
 
 def test_readings_own_their_input_table_units_and_definitions():

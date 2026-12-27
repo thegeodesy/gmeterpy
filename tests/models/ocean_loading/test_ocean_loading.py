@@ -10,10 +10,10 @@ from astropy import units as u
 from astropy.time import Time
 from astropy.utils import iers
 
-from gmeterpy.core import Readings
 from gmeterpy.io import BLQTable, read_blq, write_blq
 from gmeterpy.models.ocean_loading import OceanLoadingHarmonics, ocean_loading
 from gmeterpy.models.ocean_loading._admittance import _expand, _interpolate
+from gmeterpy.survey import Readings
 
 STATION = OceanLoadingHarmonics(
     point="A",

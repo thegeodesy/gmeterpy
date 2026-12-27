@@ -7,8 +7,9 @@ from astropy import units as u
 from astropy.time import Time
 from astropy.utils.masked import Masked
 
-from gmeterpy.core import Readings, RelativeReadings
+from gmeterpy.core import RelativeReadings
 from gmeterpy.models.tides import solid_earth_tide
+from gmeterpy.survey import Readings
 
 
 @pytest.fixture

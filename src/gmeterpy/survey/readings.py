@@ -1,4 +1,4 @@
-#!/usr/bin/env python
+"""Observation tables with dependent gravity corrections."""
 
 import copy
 from contextlib import contextmanager
@@ -334,7 +334,7 @@ class Readings:
 
         >>> import pandas as pd
         >>> from astropy import units as u
-        >>> from gmeterpy.core.readings import Readings
+        >>> from gmeterpy.survey import Readings
         >>> index = pd.date_range("2020-01-01", periods=2, freq="min")
         >>> rows = Readings(pd.DataFrame({"g": [10., 20.]}, index=index))
         >>> rows.set_correction("c_bias", 2.0)
