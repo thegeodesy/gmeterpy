@@ -1,0 +1,256 @@
+"""Absolute gravity observations at a declared point and reporting height."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from datetime import datetime
+from re import fullmatch
+from typing import TYPE_CHECKING
+
+import numpy as np
+import pandas as pd
+
+import gmeterpy.units as u
+from gmeterpy.uncertainty import Quantity
+
+if TYPE_CHECKING:
+    from gmeterpy.meters.gabl import GABLRevision
+
+
+def _epoch(value):
+    if isinstance(value, str):
+        if not fullmatch(
+            r"\d{4}-\d\d-\d\d(?:[ T]\d\d:\d\d(?::\d\d(?:\.\d{1,9})?)?"
+            r"(?:Z|[+-](?:[01]\d|2[0-3]):[0-5]\d)?)?",
+            value,
+        ):
+            raise ValueError(
+                "Expected an ISO calendar epoch with at most nine fractional digits"
+            )
+    elif not isinstance(value, datetime):
+        raise TypeError("Supply an ISO timestamp or datetime for the occupation")
+    epoch = pd.Timestamp(value)
+    if pd.isna(epoch):
+        raise ValueError("Missing occupation epoch")
+    return epoch.tz_localize("UTC") if epoch.tz is None else epoch.tz_convert("UTC")
+
+
+def _label(value, name):
+    if not isinstance(value, str) or not value.strip():
+        raise ValueError(f"Expected a nonempty {name}")
+    return value.strip()
+
+
+def _scalar(value, unit, name):
+    if not isinstance(value, u.Quantity) or not value.isscalar:
+        raise TypeError(f"Supply scalar {name} with physical units")
+    if np.ma.is_masked(value) or not np.isrealobj(value.value):
+        raise ValueError(f"Expected a real, unmasked {name}")
+    result = value.to(unit)
+    if not np.isfinite(result.value):
+        raise ValueError(f"Expected finite {name}")
+    result.setflags(write=False)
+    return result
+
+
+def _tide_system(value):
+    label = _label(value, "tide_system")
+    name = label.lower().replace(" ", "-")
+    return name if name in {"zero-tide", "mean-tide", "tide-free"} else label
+
+
+@dataclass(frozen=True, slots=True, kw_only=True, eq=False)
+class AbsoluteOccupation:
+    """One observed value of downward gravity at a specified point and height.
+
+    Supply an independently reduced value directly or call `from_gabl`
+    for a completed GABL revision. All labels are explicit declarations
+    by the caller. Check them against the original survey records.
+
+    Parameters
+    ----------
+    station, point : str
+        Station and physical mark at that station.
+    instrument : str
+        Instrument identifier for this visit. Matching names do not
+        establish shared uncertainty.
+    start, end : datetime or str
+        First and last observation epochs, inclusive. Supply datetimes
+        or ISO calendar dates with optional hours and minutes, seconds
+        to nanosecond precision and UTC offset (Z or ±hh:mm). Naive
+        epochs are UTC. A single epoch is allowed.
+    height : astropy.units.Quantity
+        Scalar reporting height, positive upwards relative to `height_datum`.
+        Stored in metres. Include any height error in `gravity`.
+    height_datum : str
+        Local origin of the reporting height.
+    tide_system, correction_basis : str
+        Permanent tide convention and an identifier for the physical
+        corrections included in the reported gravity. No correction is
+        applied by constructing the observation.
+    gravity : gmeterpy.Quantity or astropy.units.Quantity
+        Scalar gravity with its signed uncertainty sources, stored in µGal.
+        An Astropy value here is an observation of unknown uncertainty.
+        Use `Quantity.exact` to explicitly condition on a known value.
+    acquisition_id : str
+        Stable identifier of the original recordings. Keep the same ID
+        for revised submissions from the same observations.
+    reference : str
+        Source report, submission or revision identifier.
+    statistical_error : astropy.units.Quantity, optional
+        Nonnegative scatter-based standard error, stored separately in
+        µGal. It is never automatically added to the uncertainty budget.
+    observation_ids : sequence of str, optional
+        Original observation identifiers, including rejected observations
+        where available. Omit for a summary with no drop-level provenance.
+
+    Raises
+    ------
+    TypeError, ValueError
+        For missing declarations, invalid dimensions or units, nonfinite
+        values, negative standard error or reversed observation interval.
+
+    Examples
+    --------
+    >>> from astropy import units as u
+    >>> from gmeterpy import Quantity
+    >>> from gmeterpy.analysis import AbsoluteOccupation
+    >>> reading = AbsoluteOccupation(
+    ...     station="A", point="bolt", instrument="meter 1",
+    ...     start="2025-01-01T10:00", end="2025-01-01T11:00",
+    ...     height=130*u.cm, height_datum="mark", tide_system="zero tide",
+    ...     correction_basis="survey 1", gravity=Quantity(981000000*u.uGal, uncertainty=2),
+    ...     acquisition_id="A-day1", reference="report 1")
+    >>> float(reading.height.value), float(reading.gravity.uncertainty.std.value)
+    (1.3, 2.0)
+    """
+
+    station: str
+    point: str
+    instrument: str
+    start: datetime | str
+    end: datetime | str
+    height: u.Quantity
+    height_datum: str
+    tide_system: str
+    correction_basis: str
+    gravity: Quantity | u.Quantity
+    acquisition_id: str
+    reference: str
+    statistical_error: u.Quantity | None = None
+    observation_ids: tuple[str, ...] = field(default=(), repr=False)
+    revision: GABLRevision | None = field(default=None, init=False, repr=False)
+
+    def __post_init__(self):
+        for name in (
+            "station",
+            "point",
+            "instrument",
+            "height_datum",
+            "tide_system",
+            "correction_basis",
+            "acquisition_id",
+            "reference",
+        ):
+            object.__setattr__(self, name, _label(getattr(self, name), name))
+        if isinstance(self.observation_ids, str):
+            raise TypeError("Supply observation_ids as a sequence of identifiers")
+        ids = tuple(_label(i, "observation ID") for i in self.observation_ids)
+        if len(set(ids)) != len(ids):
+            raise ValueError("Duplicate observation ID within one occupation")
+        object.__setattr__(self, "observation_ids", ids)
+        object.__setattr__(self, "tide_system", _tide_system(self.tide_system))
+
+        start, end = _epoch(self.start), _epoch(self.end)
+        if start > end:
+            raise ValueError("Occupation end precedes its start")
+        object.__setattr__(self, "start", start)
+        object.__setattr__(self, "end", end)
+        object.__setattr__(self, "height", _scalar(self.height, u.m, "height"))
+
+        gravity = self.gravity
+        if not isinstance(gravity, Quantity):
+            gravity = Quantity(
+                _scalar(gravity, u.uGal, "gravity"), name="reported gravity"
+            )
+        if not gravity.nominal.isscalar:
+            raise ValueError("Expected scalar occupation gravity")
+        object.__setattr__(self, "gravity", gravity.to(u.uGal))
+
+        if self.statistical_error is not None:
+            error = _scalar(self.statistical_error, u.uGal, "statistical_error")
+            if error.value < 0:
+                raise ValueError("Expected nonnegative statistical_error")
+            object.__setattr__(self, "statistical_error", error)
+
+    @classmethod
+    def from_gabl(
+        cls,
+        revision: GABLRevision,
+        *,
+        point: str,
+        instrument: str,
+        tide_system: str,
+        correction_basis: str,
+    ) -> AbsoluteOccupation:
+        """Use a fitted GABL revision at its transferred reporting height.
+
+        Parameters
+        ----------
+        revision : GABLRevision
+            Saved or in-memory reduction with observation provenance and a
+            conditional estimate. Use `project.snapshot(inputs)` for a
+            completed project. Transfer to a declared height first.
+        point, instrument, tide_system, correction_basis : str
+            Physical mark, meter identity, permanent tide convention and
+            correction basis verified against the field record.
+
+        Returns
+        -------
+        AbsoluteOccupation
+            Downward gravity in µGal with original source identities and
+            the full UTC interval including excluded drops. The `revision`
+            attribute gives access to the fits and review history.
+
+        Raises
+        ------
+        TypeError, ValueError, RuntimeError
+            If the supplied result lacks provenance, an estimate, a
+            reporting height, station, datum or a required declaration.
+        """
+        from gmeterpy.meters.gabl import GABLRevision
+
+        if not isinstance(revision, GABLRevision):
+            raise TypeError("Expected a GABLRevision")
+        acquisition = revision.acquisition
+        key = acquisition.id
+        if key is None:
+            raise ValueError("Incomplete GABL observation provenance")
+        recorded = revision.tide_system
+        if recorded is not None and _tide_system(recorded) != _tide_system(tide_system):
+            raise ValueError("Tide system conflicts with the recorded GABL correction")
+        estimate = revision.estimate()
+        if estimate.reference_height is None:
+            raise ValueError("Transfer the GABL occupation to a reporting height first")
+        epochs = revision.drop_review.time
+        if epochs.isna().any():
+            raise ValueError("Missing GABL observation epoch")
+
+        result = cls(
+            station=estimate.station,
+            point=point,
+            instrument=instrument,
+            start=epochs.min(),
+            end=epochs.max(),
+            height=estimate.reference_height,
+            height_datum=estimate.height_datum,
+            tide_system=tide_system,
+            correction_basis=correction_basis,
+            gravity=estimate.gravity,
+            statistical_error=estimate.statistical_error,
+            acquisition_id=key,
+            observation_ids=acquisition.observation_ids,
+            reference=str(revision.record.id),
+        )
+        object.__setattr__(result, "revision", revision)
+        return result

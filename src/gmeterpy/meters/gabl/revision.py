@@ -176,6 +176,18 @@ class GABLRevision:
         return load_revision(path, sources)
 
     @property
+    def tide_system(self) -> str | None:
+        """Permanent tide convention declared by the active Earth tide correction.
+
+        None indicates that no convention was recorded. This reads only
+        the stored metadata of ``c_tide`` and never runs the predictor.
+        """
+        if "c_tide" not in self._project.corrections:
+            return None
+        metadata = self._project._column_meta.get("c_tide") or {}
+        return metadata.get("tide_system")
+
+    @property
     def acquisition(self) -> GABLAcquisition:
         """Original observations of this revision, including rejected drops."""
         return self._project.acquisition
