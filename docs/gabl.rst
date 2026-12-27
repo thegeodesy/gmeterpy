@@ -679,15 +679,16 @@ for a real comparison.
 
 .. doctest::
 
-    >>> def observe(day):
+    >>> def observe(day, series_count=1):
     ...     noise = np.random.default_rng(100 + day)
     ...     readings = []
-    ...     for i in range(4):
-    ...         g = 9.81 + (day + i)*1e-7
+    ...     for index in range(4 * series_count):
+    ...         series, i = divmod(index, 4)
+    ...         g = 9.81 + (day + i + 2*series)*1e-7
     ...         z = 0.4*t + 0.5*g*t**2 + noise.normal(0, 1e-9, len(t))
     ...         info = dict(
-    ...             station="A", seance="morning", azimuth="n", series=1, nn=i+1,
-    ...             time=datetime(2025, 1, day, 8, i), accepted=True, meter_height=1.,
+    ...             station="A", seance="morning", azimuth="n", series=series+1, nn=i+1,
+    ...             time=datetime(2025, 1, day, 8, index), accepted=True, meter_height=1.,
     ...             lat=48, lon=15, height=250, xp=0., yp=0., pres=740.+i,
     ...             baro_factor=0.3, temp=20., vac=0.001, aero_coeff=5.)
     ...         readings.append(FreeFallDrop(t, z, meta=info))
@@ -826,3 +827,36 @@ times squared drop weights. The result is conditional on the observed
 selection and weights. Trends, outliers and correlations can also
 produce scatter. This calculation leaves the budget and the separately
 reported statistical error unchanged.
+
+Assess variation among series
+-----------------------------
+
+Now simulate three series per session. Estimate a common additional
+series variance across comparable visits, each with a separate setup.
+Subtract the predicted variance of the contrasts, including the extra
+drop noise projected into each series mean. A shared session offset
+cannot be identified from these contrasts.
+
+.. doctest::
+
+    >>> from gmeterpy.meters.gabl import series_repeatability
+    >>> repeated = Occupations({name: observe(i, 3) for i, name in enumerate("ABC", 1)})
+    >>> study = series_repeatability(repeated)
+    >>> study.table.dof.tolist()
+    [2, 2, 2]
+    >>> study.variance.unit == u.uGal**2
+    True
+    >>> study.table.omit_ugal2.notna().all().item()
+    True
+    >>> study.drops["A"].lags([0, 60, 120]*u.s).pairs.tolist()
+    [0, 9]
+    >>> study.lags([0, 6, 10]*u.min).pairs.tolist()
+    [6, 3]
+
+Inspect ``omit_ugal2`` to see how the signed pooled estimate changes
+with each session left out. Pool by contrast count before taking the
+positive part. The lag tables use elapsed time across exclusions and
+midnight. Bins include the lower boundary. The descriptive correlations
+use departures from each group mean. Short groups can induce negative
+correlations and pairs share measurements. Inspect the time pattern
+before relying on an independent error model.
