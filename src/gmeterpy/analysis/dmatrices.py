@@ -263,3 +263,34 @@ def dmvstack(dm1, wm1, l1, dm2, wm2, l2):
     l = np.vstack((l1, l2))
 
     return dm, wm, l
+
+
+def _table_matrices(table, **kwargs):
+    """Assemble the historical design, weight block and observation column."""
+    from gmeterpy.survey import GravityValues, RelativeReadings, Ties
+
+    # User-supplied measurement models can define their own equations.
+    if hasattr(table, "dmatrices"):
+        return table.dmatrices(**kwargs)
+
+    w_col = kwargs.pop("w_col", None)
+    if isinstance(table, RelativeReadings):
+        design = dmatrix_relative_gravity_readings(table.data.copy(), **kwargs)
+        gravity = table.data.g_result.copy()
+    elif isinstance(table, Ties):
+        design = dmatrix_ties(table, **kwargs)
+        gravity = table.data.delta_g
+    elif isinstance(table, GravityValues):
+        design = dmatrix_gravity_values(table.data, **kwargs)
+        gravity = table.data.g
+    else:
+        raise TypeError("Expected RelativeReadings, Ties or GravityValues")
+
+    if w_col is not None:
+        weights = np.diag(table.data[w_col])
+    elif isinstance(table, GravityValues):
+        weights = np.eye(*design.shape)
+    else:
+        weights = np.identity(len(design))
+
+    return design, weights, np.asmatrix(gravity).T

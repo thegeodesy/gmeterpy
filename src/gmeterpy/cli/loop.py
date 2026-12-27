@@ -8,12 +8,12 @@ import matplotlib.pylab as plt
 import numpy as np
 import pandas as pd
 
-from gmeterpy.analysis import interpolate
-from gmeterpy.core import RelativeReadings
+from gmeterpy.analysis import fit_reading_table, interpolate
 from gmeterpy.io import read_prolet
 from gmeterpy.models.atmosphere import atmospheric_pressure_correction
 from gmeterpy.models.tides.tamura import tide
 from gmeterpy.plotting.relative import plot_loop_processing
+from gmeterpy.survey import RelativeReadings
 
 
 def main():
@@ -197,9 +197,7 @@ def main():
     # loop = loop.filter('setup', 8, 17)
     # loop = loop.filter('stdev', -1, 0.1)
 
-    # adj = loop.adjust(mask=False, order=args.drift_order)
-
-    adj = loop.adjust(drift_args={"drift_order": args.drift_order})
+    adj = fit_reading_table(loop, drift_args={"drift_order": args.drift_order})
 
     adj.readings.to_file("readings" + suffix + ".redu")
 

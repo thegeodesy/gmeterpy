@@ -8,9 +8,8 @@ import statsmodels.api as sm
 
 from gmeterpy.analysis import rms, tau_outlier_test
 from gmeterpy.analysis.adjustment import AdjustmentResults
-from gmeterpy.analysis.dmatrices import dmatrix_dummy, dmvstack
-from gmeterpy.core.relative import RelativeReadings, Ties
-from gmeterpy.core.values import GravityValues
+from gmeterpy.analysis.dmatrices import _table_matrices, dmatrix_dummy, dmvstack
+from gmeterpy.survey import GravityValues, RelativeReadings, Ties
 
 
 class Network:
@@ -46,7 +45,7 @@ class Network:
         self._endog_position.update({key: value})
 
     def add_data(self, data, **kwargs):
-        dm, wm, l = data.dmatrices(**kwargs)
+        dm, wm, l = _table_matrices(data, **kwargs)
 
         if self.dm is not None:
             self.dm, self.wm, self.l = dmvstack(self.dm, self.wm, self.l, dm, wm, l)

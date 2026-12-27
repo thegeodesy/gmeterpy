@@ -3,10 +3,7 @@
 from gmeterpy import _resolve
 
 _EXPORTS = {
-    "GravityValues": "values",
     "Network": "network",
-    "RelativeReadings": "relative",
-    "Ties": "relative",
 }
 __all__ = sorted(_EXPORTS)
 

@@ -3,11 +3,14 @@
 from gmeterpy import _resolve
 
 _EXPORTS = {
+    "GravityValues": "values",
     "Readings": "readings",
     "RelativeObservations": "relative",
+    "RelativeReadings": "tables",
     "RelativeSurvey": "traverses",
     "RelativeTraverse": "traverses",
     "StationAssignment": "stations",
+    "Ties": "values",
 }
 __all__ = sorted(_EXPORTS)
 

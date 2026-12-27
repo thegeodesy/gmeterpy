@@ -6,7 +6,7 @@ from typing import ClassVar
 import numpy as np
 import pandas as pd
 
-from gmeterpy.core import RelativeReadings
+from gmeterpy.survey import RelativeReadings
 
 from .export import ScintrexExport
 

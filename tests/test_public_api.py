@@ -50,6 +50,8 @@ assert "gmeterpy.plotting.absolute" not in sys.modules
         "core.dmatrices",
         "core.gvalues",
         "core.readings",
+        "core.relative",
+        "core.values",
         "corrections",
         "data",
         "meters.tsoft",
@@ -87,8 +89,7 @@ def test_fit_and_evaluate_vertical_profile():
                 "meters.gabl",
                 "meters.gphone",
                 "core.network",
-                "analysis.reml",
-                "analysis.vertical",
+                "analysis",
             ],
         ),
         (
@@ -141,7 +142,9 @@ def test_instruments_share_one_readings_class():
     from gmeterpy.survey.readings import Readings
 
     assert gm.survey.Readings is Readings
-    assert "Readings" not in dir(gm.core)
+    assert not {"Readings", "RelativeReadings", "Ties", "GravityValues"}.intersection(
+        dir(gm.core)
+    )
     for instrument in (
         gm.meters.ScintrexCG5,
         gm.meters.ScintrexCG6,
