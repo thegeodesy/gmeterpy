@@ -996,15 +996,16 @@ class GABLProject(Readings):
         self._set = None
 
     def _reporting_data(self):
-        """Express the active pole coordinates in the report's arcseconds."""
+        """Express pole coordinates in arcseconds and pressure in mmHg."""
         # A reviewed drop table can also be supplied without a trajectory fit.
         self._check_drop_indices()
         _check_station(self.data)
         _check_tide_sources(self.corrections, self.index, complete=True)
         data = self._data.copy(deep=False)
-        for key in ("xp", "yp"):
-            if self.units.get(key, u.arcsec) != u.arcsec:
-                data[key] = self.quantity(key).to_value(u.arcsec)
+        for key in ("xp", "yp", "pres"):
+            unit = _units[key]
+            if self.units.get(key, unit) != unit:
+                data[key] = self.quantity(key).to_value(unit)
         return data
 
     def _drop_decisions(self):
@@ -1113,7 +1114,8 @@ class GABLProject(Readings):
         corrections. After editing model inputs directly, call
         `refresh_corrections` first. This method reads stored ``g_result``
         values at the UTC drop epochs without refitting trajectories,
-        evaluating models or writing files.
+        evaluating models or writing files. Summaries and reports express
+        pressure in mmHg, preserving the input unit in the drop table.
 
         Automatic rejections are reconsidered. Drops excluded before
         screening stay excluded. Setting ``accepted=False`` again on an
@@ -1177,9 +1179,9 @@ class GABLProject(Readings):
         -------
         pandas.DataFrame or None
             One row per group, including fully rejected groups. Gravity and
-            its standard error are in µGal. Returns None before averaging
-            or after a correction change or a new screening. Treat the
-            returned table as read-only.
+            its standard error are in µGal. Pressure is in mmHg. Returns
+            None before averaging or after a correction change or a new
+            screening. Treat the returned table as read-only.
         """
         return None if self._set is None else self._set._data
 
@@ -1314,6 +1316,7 @@ class GABLProject(Readings):
 
         Notes
         -----
+        The tables give pressure in mmHg and pole coordinates in arcseconds.
         Use separate directories when comparing solutions. Averaging by
         azimuth alone leaves any earlier ``seances.txt`` untouched.
 

@@ -980,6 +980,40 @@ def test_light_sampling_survives_input_edits(tmp_path, short_session, schema):
     }
 
 
+def test_reprocess_reports_pressure_in_native_units(
+    tmp_path, short_session, monkeypatch
+):
+    _, tide = short_session
+    original = process_project(
+        tmp_path,
+        tide=tide,
+        prolet_ocean="embedded",
+        polar_model="iers",
+        ellipsoidal_height=280,
+    )
+    revised = original.copy()
+    pressure = revised.quantity("pres") + 2 * u.cds.mmHg
+
+    revised.add_quantity_column("pres", pressure.to(u.hPa))
+    revised.reprocess()
+
+    # The default 0.3 µGal/mmHg gives +0.6 µGal. Allow for rounding
+    # the full gravity estimates near 981 million µGal before subtraction.
+    change = (
+        revised.occupation.final.g_result.item()
+        - original.occupation.final.g_result.item()
+    )
+    assert change == pytest.approx(0.6, rel=0, abs=1e-6)
+    assert revised.quantity("pres").unit == u.hPa
+    assert revised.group_means.pres.item() == pytest.approx(752, rel=0, abs=1e-12)
+
+    monkeypatch.chdir(tmp_path)
+    with pd.option_context("display.float_format", None):
+        revised.report()
+    final = pd.read_csv("final.txt", sep=r"\s+", index_col=0)
+    assert final.pres.item() == 752
+
+
 @pytest.mark.parametrize("model", ["OLS", "RLM"])
 def test_revised_pressure_matches_fresh_occupation(tmp_path, monkeypatch, model):
     data = tmp_path / "data"
