@@ -16,7 +16,7 @@ from gmeterpy.analysis import (
     RelativeTieBlock,
     fit_calibrated_traverse,
 )
-from gmeterpy.meters.scintrex import ScintrexCG6
+from gmeterpy.meters.scintrex import ScintrexCG5, ScintrexCG6
 from gmeterpy.uncertainty import Quantity
 
 MODEL = RelativeGravityModel(reference="A", drift="linear", weighting="covariance")
@@ -286,23 +286,34 @@ def test_version_one_recipe_keeps_the_original_unit_tokens():
     }
 
 
+@pytest.mark.parametrize(
+    ("meter", "legacy_digest", "current_digest"),
+    [
+        (
+            ScintrexCG5,
+            "0dd314358ce64028cddc03ebb74bf626993a6ad64c1aa46e4c367a3effd373a0",
+            "909dcec1a7e0b9e7837c908e331492c6d0dd5521a3b30888ec04b90468a12fb1",
+        ),
+        (
+            ScintrexCG6,
+            "3665d9295bdede5fa4df9ef364ea042f804506fa2dd5e7bb1862d7cda4d30e6e",
+            "04af40e9b98f38bc49d64038acccd3f0080b1c545524fb48929337685a650289",
+        ),
+    ],
+)
 def test_previous_recipe_with_scaled_unit_uses_its_original_digest(
-    prepared, monkeypatch
+    prepared, meter, legacy_digest, current_digest
 ):
-    from gmeterpy.io import _network
-
-    raw = prepared("AABBA", [0, 1, 13, 14, 3])
+    raw = prepared("AABBA", [0, 1, 13, 14, 3], meter=meter)
     scaled = replace(raw.levels, height=raw.levels.height.to(u.Unit(100 * u.cm)))
     inputs = [replace(raw, levels=scaled)]
     root = NetworkRevision.start(inputs, model=MODEL, epoch="day", reason="full")
     current = json.loads(root.recipe())
 
-    # Recreate the old display-dependent digest independently of the reader.
-    with monkeypatch.context() as patch:
-        patch.setattr(_network, "unit_record", str)
-        old = json.loads(root.recipe())
-    old["format"] = "gmeterpy.relative-network/1"
-    assert old["inputs"] != current["inputs"]
+    # Captured from the original v1 and v2 writers for these synthetic
+    # observations. A paired writer and reader change must not hide drift.
+    assert current["inputs"] == current_digest
+    old = {**current, "format": "gmeterpy.relative-network/1", "inputs": legacy_digest}
 
     replay = NetworkRevision.replay(inputs, json.dumps(old))
 

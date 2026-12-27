@@ -38,6 +38,7 @@ from gmeterpy.models import Measurement, VerticalGravityProfile
 from gmeterpy.models.ocean_loading import OceanLoadingDiagnostic, OceanLoadingHarmonics
 from gmeterpy.uncertainty import Quantity, QuantityState, SourceEffect, SourceRegistry
 
+from ._unit_text import legacy_record
 from ._units import read_unit, unit_record
 
 _VERSION = 4
@@ -96,9 +97,7 @@ def _digest(data):
 @lru_cache(maxsize=128)
 def _legacy_unit(name):
     """Interpret display strings only when opening archives from versions 1–3."""
-    extra = [unit for key, unit in vars(u).items() if key.endswith("Eotvos")]
-    with u.add_enabled_units([u.cds.mmHg, *extra]):
-        return u.Unit(name)
+    return read_unit(legacy_record(name))
 
 
 class _Writer:
