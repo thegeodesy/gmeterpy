@@ -635,3 +635,33 @@ The gap columns distinguish interruptions in recording from gaps after
 selection. A long pause alone cannot identify a reinstallation. Review
 the log. The scatter across installations includes errors in the fitted drift
 and other shared terms. It is descriptive and never updates the weights.
+
+Compare weights per setup and per reading
+-----------------------------------------
+
+When the installations are comparable but precision is uncertain,
+try an equal total per installation. This choice assumes comparable
+precision across the two meters. Each accepted reading receives the
+total divided by the retained count. The second setup below spans
+two files. Its two readings share one total and retain both UTC epochs.
+
+.. doctest::
+
+    >>> by_setup = replace(model, weighting="setup")
+    >>> design = by_setup.bind([left, right], epoch="winter")
+    >>> design.weighting().weight.tolist()
+    [1.0, 0.5, 0.5, 1.0, 1.0, 1.0, 1.0]
+    >>> key = (*left.traverse.key, 2)
+    >>> custom = replace(by_setup, setup_weights=[(key, .5)])
+    >>> custom.bind([left, right], epoch="winter").weighting().total.tolist()
+    [1.0, 0.5, 0.5, 1.0, 1.0, 1.0, 1.0]
+    >>> trial = baseline.revise(model=by_setup, reason="Comparable installations")
+    >>> trial.fit.chi_square is None
+    True
+
+Use ``weighting="equal"`` for a comparison with equal weights per reading.
+A confirmed reinstallation receives its own total. Rejection redistributes
+the total over the remaining readings. The working covariance in setup
+mode is dimensionless. Physical uncertainty still comes from the original
+sources. A provisional total supplies no missing variance or significance
+test. Use full covariance for correlated ties.
