@@ -57,3 +57,47 @@ log. Exported drift, the correction calculated from a header rate and
 drift fitted from repeated visits have distinct meanings. Applying
 drift twice biases a loop. Neither reported scatter nor standard error
 alone establishes the total measurement uncertainty.
+
+Track readings across files
+---------------------------
+
+Use the full native import to start a loop. Here the two files represent
+one physical meter. The second file starts with reading 3. The clock was
+two hours ahead of UTC. Assign independent errors of 1 µGal for this
+example. Omitting the uncertainty leaves it unknown.
+
+.. doctest::
+
+    >>> from gmeterpy.survey import RelativeObservations
+    >>> header = ("/ Instrument S/N: 007\n/ Drift: 0\n/ DriftTime Start: 00:00:00\n"
+    ...           "/ DriftDate Start: 2020-01-01\n/ Tide Correction: NO\n")
+    >>> def fragment(rows, first):
+    ...     text = header + "".join(
+    ...         f"1 {code} 20 {g} .002 0 0 25 0 60 0 {hour:02d}:00:00 0 0 2020-01-01\n"
+    ...         for code, g, hour in rows)
+    ...     meter = load(ScintrexCG5, text, use_drift=False, use_tide=False)
+    ...     return meter.native.observations(
+    ...         loop="west", utc_offset=2*u.h, first=first, uncertainty=1*u.uGal)
+    >>> early = fragment([("1", 10, 2), ("2", 10.012, 3)], 1)
+    >>> late = fragment([("2", 10.013, 4), ("1", 10.003, 5)], 3)
+    >>> loop = RelativeObservations.combine([late, early])
+    >>> loop.table.number.tolist()
+    [1, 2, 3, 4]
+    >>> loop.origin.isoformat()
+    '2020-01-01T00:00:00+00:00'
+    >>> first = loop.ids[0]
+    >>> trial = loop.reject(first, reason="Check settling")
+    >>> len(trial.accepted), len(loop.accepted)
+    (3, 4)
+    >>> reviewed = trial.accept(first, reason="Stable on arrival")
+    >>> reviewed.table.decisions.iloc[0]
+    ((False, 'Check settling'), (True, 'Stable on arrival'))
+    >>> bool((reviewed.gravity - loop.gravity).uncertainty.std.value.any())
+    False
+
+Use ``take(ids)`` for a reordered fragment, and ``reject`` to retain an
+excluded observation in its original context. Reuse the same collection
+when comparing selections. Verify numbering, clocks and corrections
+across files. A re-export with different tokens or numbering can hide
+duplicate evidence. The CG-6 procedure is identical. When the export
+lacks a serial, pass the verified ``serial`` to ``observations``.
