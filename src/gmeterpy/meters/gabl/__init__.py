@@ -8,7 +8,7 @@ from .diagnostics import GABLDiagnostics, GABLLevel
 from .identity import GABLAcquisition
 from .pressure import PressureSeries
 from .processing import OccupationResult, aggregate_drops, process_occupation
-from .repeatability import DropRepeatability
+from .repeatability import DropRepeatability, SeriesRepeatability, series_repeatability
 from .replay import GABLReplay
 from .revision import GABLRevision, RevisionRecord
 from .state import FittedDrop, GABLFittedState
@@ -33,9 +33,11 @@ __all__ = [
     "OccupationResult",
     "PressureSeries",
     "RevisionRecord",
+    "SeriesRepeatability",
     "UncertaintyInputs",
     "aggregate_drops",
     "corrections",
     "process_occupation",
     "process_project",
+    "series_repeatability",
 ]

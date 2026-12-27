@@ -109,3 +109,18 @@ def layered_revision():
         },
     )
     return reduced.snapshot(inputs)
+
+
+@pytest.fixture
+def layered_visits(layered_revision):
+    """A collection at a declared height, with a complete synthetic budget."""
+    from gmeterpy.analysis import AbsoluteOccupation, Occupations
+
+    visit = AbsoluteOccupation.from_gabl(
+        layered_revision,
+        point="bolt",
+        instrument="G1",
+        tide_system="zero-tide",
+        correction_basis="test",
+    )
+    return Occupations({"A": visit})

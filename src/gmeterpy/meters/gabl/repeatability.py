@@ -11,6 +11,8 @@ import pandas as pd
 import gmeterpy.units as u
 
 if TYPE_CHECKING:
+    from gmeterpy.analysis import Occupations
+
     from .diagnostics import GABLDiagnostics
 
 
@@ -81,6 +83,41 @@ class DropRepeatability:
             )
         )
 
+    def lags(self, edges: u.Quantity) -> pd.DataFrame:
+        """Inspect differences and correlation of drops within each series.
+
+        Parameters
+        ----------
+        edges : astropy.units.Quantity
+            Increasing finite nonnegative time boundaries. Each bin
+            includes its left endpoint and excludes its right endpoint.
+
+        Returns
+        -------
+        pandas.DataFrame
+            Pair count, mean separation in seconds, observed and modeled
+            half squared differences and their excess in µGal². Correlation
+            is twice the sum of paired products divided by the sum of both
+            squared endpoints, after centering on each series mean. Empty
+            bins and undefined correlations have NaN estimates.
+
+        Raises
+        ------
+        TypeError, ValueError
+            If the time boundaries are invalid.
+
+        Notes
+        -----
+        Uses UTC timestamp gaps including across exclusions. Timestamp
+        arithmetic omits leap seconds. Centering can
+        induce negative correlation in short series. Pairs reuse drops.
+        This is a descriptive check only and changes no weights.
+        """
+        d = self._diagnostics
+        positions = {key: i for i, key in enumerate(d.drops._rows.id)}
+        groups = ([positions[key] for key in ids] for ids in d.series._rows.drop_ids)
+        return _lags(edges, ((d.drops, ix, None) for ix in groups))
+
     @property
     def occupation_variance(self) -> u.Quantity:
         """Return the projected independent drop contribution in µGal²."""
@@ -116,3 +153,234 @@ def drop_repeatability(diagnostics):
             )
         )
     return DropRepeatability(diagnostics, pd.DataFrame(records))
+
+
+def _lags(edges, blocks):
+    """Bin unordered pairs without forming an occupation covariance matrix."""
+    if not isinstance(edges, u.Quantity):
+        raise TypeError("Supply lag boundaries with time units")
+    if np.any(getattr(edges, "mask", False)):
+        raise ValueError("Masked lag boundary")
+    limits = edges.to_value(u.s)
+    if (
+        limits.ndim != 1
+        or len(limits) < 2
+        or not np.isrealobj(limits)
+        or not np.isfinite(limits).all()
+        or limits[0] < 0
+        or (np.diff(limits) <= 0).any()
+    ):
+        raise ValueError("Expected increasing nonnegative finite lag boundaries")
+
+    n = len(limits) - 1
+    totals = np.zeros((6, n))
+    for level, ix, extra in blocks:
+        epochs = level._rows.epoch.iloc[ix]
+        gravity = level.gravity[ix]
+        y = gravity.nominal.value
+        residuals = y - y[0]
+        residuals -= residuals.mean()
+        # Limit the temporary difference vectors even for long series.
+        for start in range(0, len(ix) - 1, max(1, 16384 // len(ix))):
+            stop = min(len(ix) - 1, start + max(1, 16384 // len(ix)))
+            i, j = np.triu_indices(stop - start, 1, len(ix) - start)
+            i, j = i + start, j + start
+            time = epochs.array
+            seconds = np.asarray(abs(time[j] - time[i]).total_seconds())
+            bins = np.searchsorted(limits, seconds, side="right") - 1
+            keep = (bins >= 0) & (bins < n)
+            if not keep.any():
+                continue
+            i, j = i[keep], j[keep]
+            differences = gravity[i] - gravity[j]
+            modeled = differences.uncertainty.std.value**2
+            if extra is not None:
+                modeled += extra[i] + extra[j]
+            a, b = residuals[i], residuals[j]
+            for column, values in enumerate(
+                (
+                    None,
+                    seconds[keep],
+                    differences.nominal.value**2 / 2,
+                    modeled / 2,
+                    2 * a * b,
+                    a * a + b * b,
+                )
+            ):
+                totals[column] += np.bincount(bins[keep], weights=values, minlength=n)
+
+    count, elapsed, observed, modeled, products, squares = totals
+    denom = np.where(count > 0, count, np.nan)
+    return pd.DataFrame(
+        dict(
+            lower_s=limits[:-1],
+            upper_s=limits[1:],
+            pairs=count.astype(int),
+            mean_lag_s=elapsed / denom,
+            observed_ugal2=observed / denom,
+            modeled_ugal2=modeled / denom,
+            excess_ugal2=(observed - modeled) / denom,
+            correlation=products / np.where(squares > 0, squares, np.nan),
+        )
+    )
+
+
+def _sessions(drops):
+    """Group series strictly within a visit and session."""
+    for label, result in drops.items():
+        level = result._diagnostics.series
+        groups = {}
+        for i, (session, _) in enumerate(level._rows.id):
+            groups.setdefault(session, []).append(i)
+        for session, ix in groups.items():
+            if len(ix) > 1:
+                yield label, session, level, ix, result._table.mean_ugal2.to_numpy()[ix]
+
+
+@dataclass(frozen=True, eq=False)
+class SeriesRepeatability:
+    """Unexplained variation of series means within sessions.
+
+    Attributes
+    ----------
+    drops : dict
+        Within-series estimates by visit label.
+    table : pandas.DataFrame
+        One row per visit and session contributing at least one contrast.
+        Observed and modeled variances of series means, the part of the
+        model from independent excess drops, signed excess and the pooled
+        excess with that session omitted are all in µGal². A sole session
+        has no leave-one-out estimate.
+    excess : astropy.units.Quantity
+        Pooled signed excess in µGal², weighted by contrast counts.
+    variance : astropy.units.Quantity
+        Candidate nonnegative variance in µGal² of an independent offset
+        shared within each series. This is a diagnostic proposal.
+    """
+
+    _drops: dict[str, DropRepeatability] = field(repr=False)
+    _table: pd.DataFrame = field(repr=False)
+
+    @property
+    def drops(self) -> dict[str, DropRepeatability]:
+        """Return a copy of the drop estimates mapping."""
+        return self._drops.copy()
+
+    @property
+    def table(self) -> pd.DataFrame:
+        """Return a detached copy of the session diagnostics."""
+        return self._table.copy()
+
+    @property
+    def excess(self) -> u.Quantity:
+        """Return the signed pooled excess, retaining negative estimates."""
+        return np.average(self._table.excess_ugal2, weights=self._table.dof) * u.uGal**2
+
+    @property
+    def variance(self) -> u.Quantity:
+        """Return the positive part after pooling across sessions."""
+        return max(0.0, self.excess.value) * u.uGal**2
+
+    def lags(self, edges: u.Quantity) -> pd.DataFrame:
+        """Inspect time separation and correlation of series within sessions.
+
+        Parameters
+        ----------
+        edges : astropy.units.Quantity
+            Finite increasing nonnegative lag boundaries, with time units.
+
+        Returns
+        -------
+        pandas.DataFrame
+            Same bins and columns as `DropRepeatability.lags`. Epochs
+            use the original drop weights. Modeled semivariances in
+            µGal² include projected independent excess drop errors.
+            Centering within a session can induce negative correlation.
+
+        Raises
+        ------
+        TypeError, ValueError
+            If the supplied boundaries are invalid.
+        """
+        return _lags(
+            edges,
+            ((level, ix, noise) for _, _, level, ix, noise in _sessions(self._drops)),
+        )
+
+
+def series_repeatability(visits: Occupations) -> SeriesRepeatability:
+    """Estimate pooled series noise from contrasts within GABL sessions.
+
+    Parameters
+    ----------
+    visits : gmeterpy.analysis.Occupations
+        One or more compatible fitted visits at a common reporting height.
+        Pool only visits for which the same additional series variance
+        is physically plausible.
+
+    Returns
+    -------
+    SeriesRepeatability
+        Session diagnostics and a proposed variance in µGal². Nominal
+        gravity, uncertainty assignments and weights are unchanged.
+
+    Raises
+    ------
+    TypeError, ValueError
+        If a fitted collection is missing, any contributing series has
+        fewer than two accepted drops, no session has two contributing
+        series or relevant contrasts have unresolved uncertainty.
+
+    Notes
+    -----
+    The sample variance of n series means includes the covariance of
+    their original sources and the mean of their n excess drop variances
+    projected to series means. Subtract both once. Pool the signed
+    residuals with weights n − 1 before applying a zero lower bound.
+    This assumes stable gravity within a session and independent excess
+    errors. Screening and original weights are held fixed. A common
+    session offset cancels in this calculation.
+
+    Examples
+    --------
+    .. code-block:: python
+
+        from gmeterpy.analysis import Occupations
+        from gmeterpy.meters.gabl import series_repeatability
+
+        visits = Occupations.from_files({"A": "a.gabl", "B": "b.gabl"})
+        print(series_repeatability(visits).table)
+    """
+    from gmeterpy.analysis import Occupations
+
+    if not isinstance(visits, Occupations):
+        raise TypeError("Expected an Occupations collection")
+    drops = {}
+    for label, visit in visits.items():
+        if visit.revision is None:
+            raise ValueError(f"Need a fitted GABL revision for {label!r}")
+        drops[label] = visit.revision.diagnostics().drop_repeatability()
+
+    records = []
+    for label, session, level, ix, noise in _sessions(drops):
+        observed, physical = _moments(level.gravity[ix])
+        modeled = physical + noise.mean()
+        records.append(
+            dict(
+                visit=label,
+                session=session,
+                dof=len(ix) - 1,
+                observed_ugal2=observed,
+                modeled_ugal2=modeled,
+                drop_ugal2=noise.mean(),
+                excess_ugal2=observed - modeled,
+            )
+        )
+    if not records:
+        raise ValueError("Need a session with at least two contributing series")
+    table = pd.DataFrame(records)
+    table["omit_ugal2"] = [
+        np.average(rest.excess_ugal2, weights=rest.dof) if len(rest) else np.nan
+        for rest in (table.drop(i) for i in table.index)
+    ]
+    return SeriesRepeatability(drops, table)
