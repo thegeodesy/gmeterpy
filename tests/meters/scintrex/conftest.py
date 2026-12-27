@@ -11,9 +11,9 @@ from gmeterpy.meters.scintrex import ScintrexCG5, ScintrexCG6
 @pytest.fixture(params=[ScintrexCG5, ScintrexCG6], ids=["cg5", "cg6"])
 def export_file(request, tmp_path):
     """Write synthetic exported observations and read with the selected model."""
-    meter = request.param
+    default_meter = request.param
 
-    def read(rows, *, rate=0.0, offset=0, serial="007", **options):
+    def read(rows, *, rate=0.0, offset=0, serial="007", meter=default_meter, **options):
         if meter is ScintrexCG5:
             header = (
                 f"/ Instrument S/N: {serial}\n/ Drift: {rate}\n"

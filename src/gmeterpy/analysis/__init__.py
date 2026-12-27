@@ -2,6 +2,7 @@
 
 from .adjustment import AdjustmentResults
 from .averaging import arithmetic_mean, weighted_mean
+from .calibration_line import CalibrationLineFit, LineControl, fit_calibration_line
 from .consistency import OccupationConsistency
 from .descriptive import rms
 from .differences import OccupationDifferences
@@ -22,7 +23,9 @@ from .vgrad import fit_floating_gravity, fit_gravity
 __all__ = [
     "AbsoluteOccupation",
     "AdjustmentResults",
+    "CalibrationLineFit",
     "LevelledTraverse",
+    "LineControl",
     "LoopAdjustment",
     "LoopClosures",
     "LoopComparison",
@@ -34,6 +37,7 @@ __all__ = [
     "Occupations",
     "VerticalSurveyFit",
     "arithmetic_mean",
+    "fit_calibration_line",
     "fit_floating_gravity",
     "fit_gravity",
     "fit_relative_loop",
