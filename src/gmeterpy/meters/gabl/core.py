@@ -24,6 +24,7 @@ from gmeterpy.meters.gabl._height import HeightTransfer
 from gmeterpy.meters.gabl._pressure import ATMOSPHERE, revise_pressure
 from gmeterpy.meters.gabl._provenance import write_ocean_report
 from gmeterpy.meters.gabl.parser import load_from_path
+from gmeterpy.meters.gabl.revision import GABLRevision
 from gmeterpy.meters.gabl.uncertainty import GABLEstimate, UncertaintyInputs, estimate
 from gmeterpy.models.ocean_loading import ocean_loading
 from gmeterpy.models.polar_motion import polar_motion_correction
@@ -1555,6 +1556,51 @@ class GABLProject(Readings):
             return None
         self._check_occupation_rows()
         return self.occupation.final.g_result.item() * u.uGal
+
+    def snapshot(
+        self,
+        inputs: UncertaintyInputs | None = None,
+        *,
+        reason: str = "Initial reduction",
+    ) -> GABLRevision:
+        """Capture an independent in-memory reduction for further review.
+
+        Parameters
+        ----------
+        inputs : UncertaintyInputs or None, optional
+            Error sources for `estimate`. By default capture the conditional
+            budget with unassessed sources for zero-gradient fits. For a
+            table without fits or a nonzero-gradient fit, omit this argument
+            to capture a nominal reduction only.
+        reason : str, optional
+            Nonblank explanation recorded on the root, by default
+            "Initial reduction".
+
+        Returns
+        -------
+        GABLRevision
+            Snapshot with a unique ID, drop decisions, weights, downwards
+            gravity in µGal and, where supported, the propagated budget.
+            Its child revisions share the original fit identities.
+
+        Raises
+        ------
+        RuntimeError
+            If the occupation is incomplete or the requested budget needs fits.
+        ValueError
+            If the reason, drop identities or uncertainty inputs are invalid.
+
+        Examples
+        --------
+        With a completed project, compare two reductions of the same fits.
+
+        .. code-block:: python
+
+            base = project.snapshot()
+            trial = base.reprocess(sigma=4, reason="Check sensitivity to clipping")
+            print(trial.history, trial.estimate().compare(base.estimate()).gravity.nominal)
+        """
+        return GABLRevision._capture(self.copy(), inputs, "initial", reason)
 
     def estimate(self, inputs: UncertaintyInputs | None = None) -> GABLEstimate:
         """Propagate shared inputs through a fitted GABL occupation.
