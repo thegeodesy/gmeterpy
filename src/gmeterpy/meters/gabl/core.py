@@ -23,6 +23,7 @@ from gmeterpy.meters.gabl import _review, corrections, processing
 from gmeterpy.meters.gabl._height import HeightTransfer
 from gmeterpy.meters.gabl._pressure import ATMOSPHERE, drop_order, revise_pressure
 from gmeterpy.meters.gabl._provenance import write_ocean_report
+from gmeterpy.meters.gabl.identity import GABLAcquisition, _observation_id
 from gmeterpy.meters.gabl.parser import load_from_path
 from gmeterpy.meters.gabl.revision import GABLRevision
 from gmeterpy.meters.gabl.state import GABLFittedState
@@ -323,6 +324,21 @@ class GABLProject(Readings):
         drops = load_from_path(path, **kwargs)
         offset = float(kwargs.get("timezone", 0))
         return cls(drops, meta={"instrument_minus_utc_hours": offset})
+
+    @property
+    def acquisition(self) -> GABLAcquisition:
+        """Observation fingerprints in inventory order, including exclusions.
+
+        Use ``project.acquisition.id`` to recognize a repeated recording
+        and ``project.acquisition.overlap(other.acquisition)`` to check
+        partial reuse. The fitted source ID separately identifies one fit.
+        Table-only projects and older archives lack this evidence.
+        """
+        drops = [getattr(item, "model", item) for item in self._drops]
+        return GABLAcquisition(
+            tuple(_drop_identity(drop)[0] for drop in drops),
+            tuple(_observation_id(drop) for drop in drops),
+        )
 
     @property
     def inventory(self):
@@ -674,6 +690,7 @@ class GABLProject(Readings):
         data = []
         for raw in tqdm(self._drops, disable=not progress):
             drop = copy(raw).truncate(before, after)
+            drop._gabl_observation_id = _observation_id(raw)
             drop._gabl_time_offset = float(raw.time[before] - raw.time[0])
             try:
                 fit = drop.fit(**kwargs)

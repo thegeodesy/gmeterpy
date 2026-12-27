@@ -12,6 +12,7 @@ import numpy as np
 import pandas as pd
 
 from gmeterpy.meters.freefall import FreeFallDrop
+from gmeterpy.meters.gabl.identity import _fingerprint
 
 
 def read_binary_drop(fname, dist_ivals=False, full=False, timezone=0):
@@ -267,6 +268,8 @@ def load_from_path(path, add_to_meta=None, timezone=0):
         # proc_drops copies the trajectory and turns every metadata key into
         # a measurement column. Keep the file association on the drop itself.
         drop._gabl_source = source
+        clock = fields["time"] + timedelta(hours=timezone)
+        drop._gabl_observation_id = _fingerprint(time, distance, clock)
         drops.append(drop)
 
     return sorted(drops, key=lambda x: x._meta["time"])

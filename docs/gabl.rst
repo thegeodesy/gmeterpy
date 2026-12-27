@@ -504,3 +504,33 @@ change recovers the result just before the exclusion. The second adds
     0.06
     >>> child.parent is back and back.parent is new
     True
+
+Identify the original observations
+----------------------------------
+
+A second reduction of the same recordings is another way to process
+one visit. Check for reused observations before interpreting two results
+as separate visits. The acquisition includes every recorded drop,
+including rejected drops. Match its fingerprints to the local keys in
+inventory order.
+
+.. doctest::
+
+    >>> recording = initial.acquisition
+    >>> recording.id == new.acquisition.id
+    True
+    >>> len(recording.overlap(new.acquisition))
+    4
+    >>> len(recording.duplicates)
+    0
+    >>> recording.drop_ids == tuple(initial.project.inventory.id)
+    True
+
+Native fingerprints use the instrument clock label and all decoded time
+and distance samples before trimming. They survive changes of directory,
+UTC offset, fitting window and screening. A split retains its own subset
+of the original fingerprints. A different fingerprint alone cannot
+establish independence. Check the field records for edited observations
+or changes in decoding. Earlier version 1 archives remain readable and
+replayable. Their missing acquisition identity stays unknown, including
+after a new save.

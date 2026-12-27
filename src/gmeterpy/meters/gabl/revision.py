@@ -11,6 +11,7 @@ import pandas as pd
 
 import gmeterpy.units as u
 from gmeterpy.meters.gabl.calibration import CalibrationSchedule
+from gmeterpy.meters.gabl.identity import GABLAcquisition
 from gmeterpy.meters.gabl.replay import GABLReplay, replay
 from gmeterpy.meters.gabl.uncertainty import GABLEstimate, UncertaintyInputs
 
@@ -173,6 +174,11 @@ class GABLRevision:
         from ._resume import load_revision
 
         return load_revision(path, sources)
+
+    @property
+    def acquisition(self) -> GABLAcquisition:
+        """Original observations of this revision, including rejected drops."""
+        return self._project.acquisition
 
     @property
     def history(self) -> tuple[RevisionRecord, ...]:

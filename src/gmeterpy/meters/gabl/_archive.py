@@ -37,7 +37,7 @@ from gmeterpy.models import VerticalGravityProfile
 from gmeterpy.models.ocean_loading import OceanLoadingDiagnostic, OceanLoadingHarmonics
 from gmeterpy.uncertainty import Quantity, QuantityState, SourceEffect, SourceRegistry
 
-_VERSION = 1
+_VERSION = 2
 _RECORDS = {
     cls.__name__: cls
     for cls in (
@@ -243,7 +243,8 @@ class _Writer:
 
 
 class _Reader:
-    def __init__(self, archive, sources):
+    def __init__(self, archive, sources, version):
+        self.version = version
         self.archive = archive
         self.blocks = set()
         self.sources = sources
@@ -382,6 +383,9 @@ class _Reader:
             case "record":
                 cls = _RECORDS[args[0]]
                 values = self.unpack(args[1])
+                if self.version == 1 and cls is FittedDrop:
+                    # Earlier files lack the crossings outside the fit window.
+                    values["observation_id"] = None
                 if set(values) != {f.name for f in fields(cls)}:
                     raise ValueError(f"Incomplete {cls.__name__} record")
                 if cls is VerticalGravityProfile:
@@ -457,9 +461,12 @@ def load(path, kind, *, sources=None):
             manifest = json.loads(raw)
             if manifest["format"] != "gmeterpy.gabl" or manifest["kind"] != kind:
                 raise ValueError(f"Expected a GABL {kind} archive")
-            if manifest["version"] != _VERSION:
+            version = manifest["version"]
+            if type(version) is not int or version not in (1, _VERSION):
                 raise ValueError("Unsupported GABL archive version")
-            reader = _Reader(archive, SourceRegistry() if sources is None else sources)
+            reader = _Reader(
+                archive, SourceRegistry() if sources is None else sources, version
+            )
             state = reader.unpack(manifest["state"])
             if names != reader.blocks | {"manifest.json", "manifest.sha256"}:
                 raise ValueError("Unexpected GABL archive members")

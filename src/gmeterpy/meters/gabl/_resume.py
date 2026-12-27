@@ -41,6 +41,7 @@ class _StoredFit(FreeFallDropResults):
     def __init__(self, fit, basis, binary, header):
         drop = FreeFallDrop(fit.time, fit.distance, meta=fit.metadata.copy())
         drop._gabl_time_offset = fit.time_offset
+        drop._gabl_observation_id = fit.observation_id
         if pd.notna(binary):
             drop._gabl_source = _DropSource(*fit.id, Path(binary), Path(header))
         self._model = drop
