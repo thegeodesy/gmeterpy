@@ -492,3 +492,44 @@ instrument's B minus A. Adding the reverse tie would repeat the same
 test. Check the individual ties even when the total agrees. Only
 interpret the nominal tail probability under a justified covariance
 model and a common gravity hypothesis.
+
+Adjust a relative network
+-------------------------
+
+Fit the two synthetic traverses at one epoch. Each instrument has
+its own zero. The linear rate refers to elapsed hours from each
+original traverse origin. Fixing A to zero defines a local datum.
+
+.. doctest::
+
+    >>> from gmeterpy.analysis import RelativeGravityModel
+    >>> model = RelativeGravityModel(reference="A", drift="linear", weighting="covariance")
+    >>> design = model.bind([left, right], epoch="winter")
+    >>> design.rank, design.matrix.shape
+    (5, (7, 5))
+    >>> solution = design.adjust()
+    >>> solution.problem.points, solution.dof
+    (('A', 'B'), 2)
+    >>> round(float(solution.parameter("gravity", "A").nominal.value), 4)
+    0.0
+    >>> bool(9 < solution.ties().table.delta_ugal.iloc[0] < 11)
+    True
+    >>> round(float(solution.table.leverage.sum()), 6)
+    5.0
+
+Inspect ``solution.table`` for individual residuals, ``solution.covariance()``
+for all estimated terms and ``solution.ties().covariance()`` for joint
+differences. A single reference supplies no absolute information.
+The default ``reading`` weights use the independent reading errors.
+``covariance`` also uses shared errors in the fit and requires positive
+definite covariance. ``equal`` allows unknown input uncertainties.
+Every choice propagates the signed input effects separately from weights.
+
+Only share a zero across traverses when the zero at each original
+time origin is known to be common. For a documented shift within a
+continuous state, pass ``shifts=[InstrumentShift(meter, at)]`` with an
+offset-aware timestamp. Inspect ``design.labels`` and use
+``design.estimable(...)`` to diagnose missing information. For example,
+if a meter observes B only after a shift and no other meter visits B,
+the station effect and shift can be inseparable. A failed rank check
+leaves the design available on the exception.

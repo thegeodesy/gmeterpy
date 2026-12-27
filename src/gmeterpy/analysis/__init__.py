@@ -15,6 +15,14 @@ from .meter_comparison import (
     compare_meters,
     fit_calibrated_traverse,
 )
+from .network import (
+    InstrumentShift,
+    NetworkRankError,
+    NetworkTies,
+    RelativeDesign,
+    RelativeGravityModel,
+    RelativeNetworkFit,
+)
 from .occupations import AbsoluteOccupation, Occupations
 from .rejection import sigma_clip_mask, tau_outlier_test
 from .relative import LoopAdjustment, LoopRankError, fit_relative_loop
@@ -30,6 +38,7 @@ __all__ = [
     "AbsoluteOccupation",
     "AdjustmentResults",
     "CalibrationLineFit",
+    "InstrumentShift",
     "LevelledTraverse",
     "LineControl",
     "LoopAdjustment",
@@ -40,9 +49,14 @@ __all__ = [
     "LoopTies",
     "MeterComparison",
     "MeterConsistency",
+    "NetworkRankError",
+    "NetworkTies",
     "OccupationConsistency",
     "OccupationDifferences",
     "Occupations",
+    "RelativeDesign",
+    "RelativeGravityModel",
+    "RelativeNetworkFit",
     "VerticalSurveyFit",
     "arithmetic_mean",
     "compare_meters",
