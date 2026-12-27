@@ -763,6 +763,37 @@ def short_session(tmp_path):
     return series, tide
 
 
+def test_acquisition_survives_renaming_refitting_and_clock_correction(tmp_path):
+    root = tmp_path / "North"
+    series = write_session(root)
+    for j in range(4):
+        write_drop(
+            series / f"SingleDrop{j + 1:03}", elapsed=10 * j, gravity=GRAVITY + j * 1e-7
+        )
+    first = GABLProject.load(tmp_path)
+    original = first.acquisition
+    root.rename(tmp_path / "Renamed")
+    second = GABLProject.load(tmp_path, timezone=2.5)
+
+    assert first.inventory.time.iloc[0] != second.inventory.time.iloc[0]
+    assert original.drop_ids != second.acquisition.drop_ids
+    assert original.id == second.acquisition.id
+    first.proc_drops(progress=False)
+    second.proc_drops(before=4, after=3, progress=False)
+    left = first.reprocess().snapshot()
+    right = second.reprocess().snapshot()
+
+    assert left.acquisition == original
+    assert right.acquisition.id == original.id
+    assert len(right.acquisition.overlap(original)) == 4
+    with pytest.raises(ValueError, match="same fitted"):
+        left.estimate().compare(right.estimate())
+    right.save(tmp_path / "refit")
+    restored = GABLRevision.load(tmp_path / "refit")
+    assert restored.acquisition == right.acquisition
+    assert restored.replay().matches
+
+
 def test_failed_robust_fit_preserves_drops_and_light_sampling(
     tmp_path, short_session, monkeypatch
 ):

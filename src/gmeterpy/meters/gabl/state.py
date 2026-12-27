@@ -12,6 +12,7 @@ from gmeterpy.meters.freefall import finite_speed_of_light_correction
 from gmeterpy.meters.gabl import corrections
 from gmeterpy.meters.gabl._height import HeightTransfer
 from gmeterpy.meters.gabl._pressure import ATMOSPHERE
+from gmeterpy.meters.gabl.identity import GABLAcquisition, _check_id
 from gmeterpy.meters.gabl.processing import OccupationResult
 from gmeterpy.meters.gabl.uncertainty import _fit_factors
 from gmeterpy.models.polar_motion import polar_motion_correction
@@ -48,6 +49,8 @@ class FittedDrop:
         Zero-based indices in the retained window omitted by OLS.
     weights, history : ndarray or None, dict or None
         Final robust weights and convergence diagnostics for RLM.
+    observation_id : str or None
+        Fingerprint of the original untrimmed observation, if recorded.
     """
 
     id: tuple
@@ -64,6 +67,7 @@ class FittedDrop:
     omitted: tuple
     weights: np.ndarray | None
     history: dict | None
+    observation_id: str | None = None
 
     @classmethod
     def _capture(cls, fit, key, position):
@@ -85,9 +89,11 @@ class FittedDrop:
             tuple(getattr(stats.model.data, "missing_row_idx", ())),
             None if weights is None else np.array(weights, copy=True),
             deepcopy(getattr(stats, "fit_history", None)),
+            getattr(drop, "_gabl_observation_id", None),
         )
 
     def _validate(self):
+        _check_id(self.observation_id)
         count = len(self.time)
         if (
             count < 4
@@ -200,6 +206,14 @@ class GABLFittedState:
     contributions: pd.DataFrame
     group_means: pd.DataFrame
     occupation: OccupationResult
+
+    @property
+    def acquisition(self) -> GABLAcquisition:
+        """Original observations in fit order, before any crossing exclusions."""
+        return GABLAcquisition(
+            tuple(fit.id for fit in self.fits),
+            tuple(fit.observation_id for fit in self.fits),
+        )
 
     @classmethod
     def _capture(cls, project, *, shared=None, recorded=None):
