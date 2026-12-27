@@ -57,6 +57,8 @@ def test_repeated_meter_state_and_clock(traverse):
         )
     with pytest.raises(ValueError, match="Overlapping"):
         RelativeSurvey([a, another("overlap", 2, "run")], "day")
+    with pytest.raises(ValueError, match="complete traverse"):
+        visit(a.readings.take(a.readings.ids[:-1]))
     with pytest.raises(ValueError, match="Reversed"):
         visit(traverse("ABA", hours=[1, 0, 2]))
 

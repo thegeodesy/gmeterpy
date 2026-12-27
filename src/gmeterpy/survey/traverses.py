@@ -29,7 +29,7 @@ class RelativeTraverse:
     Raises
     ------
     ValueError
-        For an unassigned loop, blank labels or reversed UTC times in
+        For an incomplete or unassigned loop, blank labels or reversed times in
         acquisition order.
     """
 
@@ -44,7 +44,10 @@ class RelativeTraverse:
             raise ValueError("Confirm station assignments for each traverse")
         for key in ("continuity", "tide_system", "evidence"):
             object.__setattr__(self, key, _label(getattr(self, key), key))
-        if not rows.table.sort_values("number").utc.is_monotonic_increasing:
+        table = rows.table.sort_values("number")
+        if tuple(table.id) != tuple(row[0] for row in rows.assignments[-1].layout):
+            raise ValueError("Supply the complete traverse and reject by ID")
+        if not table.utc.is_monotonic_increasing:
             raise ValueError("Reversed UTC times within a traverse")
 
     @property
