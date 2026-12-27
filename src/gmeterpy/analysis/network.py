@@ -17,6 +17,7 @@ from ._linear import projection, transform
 from .differences import _directed_differences, _GravitySeries
 from .loop_differences import _standard_errors
 from .meter_comparison import _check_levels, _reading_noise
+from .reduced import _append_ties, _validate_blocks
 
 
 @dataclass(frozen=True, slots=True)
@@ -111,17 +112,21 @@ class RelativeGravityModel:
             raise ValueError("Supply distinct instrument shifts")
         object.__setattr__(self, "shifts", steps)
 
-    def bind(self, traverses, *, epoch):
+    def bind(self, traverses=(), *, epoch, ties=()):
         """Build and inspect the equations without estimating parameters.
 
         Parameters
         ----------
-        traverses : iterable of CalibratedTraverse
+        traverses : iterable of CalibratedTraverse, optional
             Reviewed, calibrated pre-drift readings at a common reporting
             level. A physical state must retain the same scale, correction
             basis and configuration across traverses.
         epoch : str
             Label for the interval of assumed station stability.
+        ties : iterable of RelativeTieBlock, optional
+            Additional or standalone reduced observations. Use full
+            covariance weighting. No rate or zero is fitted for a block.
+            Do not reuse its readings or an eliminated meter state.
 
         Returns
         -------
@@ -136,22 +141,35 @@ class RelativeGravityModel:
             scale, event or weighting choice.
         """
         items = tuple(traverses)
-        _check_levels(items)
-        survey = RelativeSurvey((t.traverse for t in items), epoch)
-        by_key = {item.traverse.key: item for item in items}
-        ordered = tuple(by_key[t.key] for t in survey.traverses)
-        return _assemble(self, ordered, survey)
+        epoch = _label(epoch, "epoch")
+        blocks = tuple(ties)
+        survey = None
+        if items:
+            _check_levels(items)
+            survey = RelativeSurvey((t.traverse for t in items), epoch)
+            by_key = {item.traverse.key: item for item in items}
+            items = tuple(by_key[t.key] for t in survey.traverses)
+        if blocks:
+            if self.weighting != "covariance":
+                raise ValueError("Use covariance weighting for reduced ties")
+            blocks = _validate_blocks(items, blocks, epoch)
+        elif not items:
+            raise ValueError("Supply traverses or reduced ties")
+        return _assemble(self, items, survey, blocks, epoch)
 
-    def adjust(self, traverses, *, epoch):
+    def adjust(self, traverses=(), *, epoch, ties=()):
         """Estimate gravity, instrument zeros, optional drift and shifts.
 
         Parameters
         ----------
-        traverses : iterable of CalibratedTraverse
+        traverses : iterable of CalibratedTraverse, optional
             Compatible inputs as for ``bind``. Exclusions leave time
             origins fixed. Input selections remain unchanged.
         epoch : str
             Survey identifier for one epoch of stable gravity.
+        ties : iterable of RelativeTieBlock, optional
+            Directed observations as for ``bind``. Supply only for
+            covariance weighting. Drift options apply to raw readings.
 
         Returns
         -------
@@ -166,7 +184,7 @@ class RelativeGravityModel:
         ValueError
             For incompatible inputs or invalid observation covariance.
         """
-        return self.bind(traverses, epoch=epoch).adjust()
+        return self.bind(traverses, epoch=epoch, ties=ties).adjust()
 
 
 def _state_check(first, item):
@@ -188,7 +206,7 @@ def _state_check(first, item):
         )
 
 
-def _assemble(model, items, survey):
+def _assemble(model, items, survey, blocks, epoch):
     frames = []
     values = []
     variances = []
@@ -215,10 +233,8 @@ def _assemble(model, items, survey):
                 )
             variances.extend(errors.std.value**2)
 
-    table = pd.concat(frames, ignore_index=True)
-    points = tuple(table.point.unique())
-    if model.reference not in points:
-        raise ValueError("The reference must be observed")
+    table = pd.concat(frames, ignore_index=True) if frames else pd.DataFrame()
+    points = tuple(table.point.unique()) if frames else ()
     terms = {
         ("gravity", p): table.point.eq(p).to_numpy()
         for p in points
@@ -226,7 +242,7 @@ def _assemble(model, items, survey):
     }
     for state in states:
         terms["zero", state] = table.state.isin([state]).to_numpy()
-    if model.drift == "linear":
+    if model.drift == "linear" and items:
         for t in survey.traverses:
             terms["drift", t.key] = (
                 table.traverse.isin([t.key]).to_numpy() * table.elapsed_h.to_numpy()
@@ -246,6 +262,13 @@ def _assemble(model, items, survey):
         terms["shift", shift] = (
             table.state.isin(eligible) & (table.utc >= shift.at)
         ).to_numpy()
+    if blocks:
+        points, terms = _append_ties(
+            blocks, points, terms, frames, values, model.reference
+        )
+        table = pd.concat(frames, ignore_index=True)
+    if model.reference not in points:
+        raise ValueError("The reference must be observed")
     return _problem(
         model,
         items,
@@ -255,10 +278,14 @@ def _assemble(model, items, survey):
         table,
         Quantity.stack(values),
         np.asarray(variances),
+        blocks,
+        epoch,
     )
 
 
-def _problem(model, items, survey, points, terms, table, values, variances):
+def _problem(
+    model, items, survey, points, terms, table, values, variances, blocks, epoch
+):
     design = np.column_stack(list(terms.values())).astype(float)
     norms = np.linalg.norm(design, axis=0)
     norms[norms == 0] = 1
@@ -277,6 +304,8 @@ def _problem(model, items, survey, points, terms, table, values, variances):
         right[rank:],
         norms,
         variances,
+        blocks,
+        epoch,
     )
 
 
@@ -291,7 +320,7 @@ class RelativeDesign:
 
     model: RelativeGravityModel
     traverses: tuple
-    survey: RelativeSurvey
+    survey: RelativeSurvey | None
     points: tuple
     labels: tuple
     values: Quantity
@@ -301,6 +330,8 @@ class RelativeDesign:
     _null: np.ndarray = field(repr=False)
     _norms: np.ndarray = field(repr=False)
     _variances: np.ndarray = field(repr=False)
+    tie_blocks: tuple
+    epoch: str
 
     @property
     def matrix(self):
