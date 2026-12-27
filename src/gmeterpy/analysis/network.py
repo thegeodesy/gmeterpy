@@ -458,6 +458,9 @@ class RelativeDesign:
         rows = self.table
         mode = self.model.weighting
         out = rows[["id"]].assign(scheme=mode, provisional=mode in ("setup", "equal"))
+        if "noise_record" in rows:
+            out["noise_record"] = rows.noise_record
+            out["noise_reference"] = rows.noise_reference
         if mode != "covariance":
             out["installation"] = [
                 (*t, k) for t, k in zip(rows.traverse, rows.setup, strict=True)
