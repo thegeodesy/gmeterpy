@@ -21,7 +21,6 @@ def test_package_owners():
         "meters",
         "models",
         "survey",
-        "uncertainty",
     }
     assert packages <= set(gm.__all__)
     assert {"core", "data", "corrections", "stats", "plotting"}.isdisjoint(dir(gm))
@@ -34,6 +33,9 @@ def test_package_alias_in_fresh_interpreter(tmp_path):
 import sys
 import gmeterpy as gm
 
+import thegeodesy
+assert gm.u is thegeodesy.u
+assert "Quantity" not in dir(gm)
 assert gm.__version__
 assert {"analysis", "survey", "io", "meters", "models"} <= set(dir(gm))
 assert "gmeterpy.meters" not in sys.modules
@@ -63,6 +65,9 @@ assert "matplotlib.pyplot" not in sys.modules
 @pytest.mark.parametrize(
     "path",
     [
+        "constants",
+        "units",
+        "uncertainty",
         "core",
         "corrections",
         "data",

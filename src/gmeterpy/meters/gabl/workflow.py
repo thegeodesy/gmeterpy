@@ -3,7 +3,7 @@
 import math
 from pathlib import Path
 
-from astropy import units as u
+from thegeodesy import u
 
 from gmeterpy.io import read_blq, read_prolet
 from gmeterpy.io.prolet import PROLET_OCEAN_MODES
@@ -358,10 +358,10 @@ def process_project(
 
     .. code-block:: python
 
-        from astropy.units import cds
+        from thegeodesy import u
 
         revised = project.copy()
-        pressure = revised.quantity("pres") + 2 * cds.mmHg
+        pressure = revised.quantity("pres") + 2 * u.mmHg
         revised.add_quantity_column("pres", pressure)
         revised.reprocess()
         print(revised.occupation.final.g_result.item() - final.g_result)

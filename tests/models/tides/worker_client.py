@@ -5,8 +5,8 @@ import sys
 import tempfile
 from pathlib import Path
 
-from astropy import units as u
 from astropy.time import Time
+from thegeodesy import u
 
 from gmeterpy.models.tides import _pygtide, solid_earth_tide
 
@@ -39,5 +39,5 @@ def run():
         assert directory != parent.directory
         assert not directory.exists()
         assert parent.directory.exists()
-        assert predict().quantity.value == before.quantity.value
+        assert predict().quantity.magnitude == before.quantity.magnitude
         assert _pygtide._worker is parent

@@ -8,8 +8,8 @@ from typing import TYPE_CHECKING
 from uuid import UUID, uuid4
 
 import pandas as pd
+from thegeodesy import u
 
-import gmeterpy.units as u
 from gmeterpy.meters.gabl import _repeatability
 from gmeterpy.meters.gabl.calibration import CalibrationSchedule
 from gmeterpy.meters.gabl.diagnostics import GABLDiagnostics, diagnostics
@@ -19,8 +19,9 @@ from gmeterpy.meters.gabl.replay import GABLReplay, replay
 from gmeterpy.meters.gabl.uncertainty import GABLEstimate, UncertaintyInputs
 
 if TYPE_CHECKING:
+    from thegeodesy.metrology import SourceRegistry
+
     from gmeterpy.meters.gabl.core import GABLProject
-    from gmeterpy.uncertainty import SourceRegistry
 
 
 @dataclass(frozen=True, slots=True)
@@ -101,8 +102,8 @@ class GABLRevision:
             None if parent is None else parent.record.id,
             operation,
             reason.strip(),
-            float(project.gravity.to_value(u.uGal)),
-            None if height is None else float(height.to_value(u.m)),
+            float(project.gravity.m_as(u.uGal)),
+            None if height is None else float(height.m_as(u.m)),
             len(selected),
             added,
             removed,
@@ -495,15 +496,15 @@ class GABLRevision:
 
         Parameters
         ----------
-        pressure, baro_factor : astropy.units.Quantity, Measurement or gmeterpy.Quantity, optional
+        pressure, baro_factor : pint.Quantity, Measurement or thegeodesy.metrology.Quantity, optional
             Absolute positive pressure and signed acceleration per pressure.
             Supply at least one. Replacements carry their own uncertainty
-            and supersede the corresponding input error. Astropy quantities
+            and supersede the corresponding input error. Pint quantities
             and ``gmeterpy.models.Measurement`` values are treated as exact.
             Omitted inputs preserve their existing sources.
         drop_ids : sequence of tuple, optional
             Vector input order, defaulting to this revision's drop order.
-        max_gap : astropy.units.Quantity, optional
+        max_gap : pint.Quantity, optional
             Pass ``pressure`` as an external PressureSeries and give a
             positive maximum gap for interpolation at the drop epochs.
             In that case omit ``drop_ids``.
@@ -540,7 +541,7 @@ class GABLRevision:
 
         Parameters
         ----------
-        height : astropy.units.Quantity
+        height : pint.Quantity
             Target height above the local datum, positive upwards.
         reason : str
             Nonblank reason for transferring gravity.

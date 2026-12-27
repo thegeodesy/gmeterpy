@@ -6,12 +6,11 @@ from contextlib import ExitStack
 from unittest.mock import patch
 
 from astropy.utils import data, iers
+from thegeodesy import u
+from thegeodesy.metrology import Quantity, SourceRegistry
 
-import gmeterpy.units as u
-from gmeterpy import Quantity
 from gmeterpy.meters.freefall import FreeFallDrop
 from gmeterpy.meters.gabl import GABLProject, GABLRevision, PressureSeries, parser
-from gmeterpy.uncertainty import SourceRegistry
 
 
 def offline(event, args):
@@ -62,10 +61,12 @@ def run(paths):
         back = new.revise_screening(reinstate=new.record.removed, reason="End test")
         assert back.gravity == old.gravity
         assert (
-            back.estimate().compare(new.parent.estimate()).uncertainty_budget.std.value
+            back.estimate()
+            .compare(new.parent.estimate())
+            .uncertainty_budget.std.magnitude
             == 0
         )
-        pressure = back.estimate().pressure + Quantity(0 * u.cds.mmHg, uncertainty=0.2)
+        pressure = back.estimate().pressure + Quantity(0 * u.mmHg, uncertainty=0.2)
         child = back.revise_pressure(pressure, reason="Additional common error")
         assert child.gravity == back.gravity
         assert child.parent is back and back.parent is new
@@ -74,15 +75,16 @@ def run(paths):
     return {
         "history": [str(record.id) for record in new.history],
         "gravity": [
-            float(r.gravity.nominal.value) for r in (delta.before, delta.after, delta)
+            float(r.gravity.nominal.magnitude)
+            for r in (delta.before, delta.after, delta)
         ],
         "budgets": [
             r.uncertainty_budget.table().to_json(double_precision=15)
             for r in (delta.before, delta.after, delta)
         ],
-        "cross": float(delta.after.gravity.covariance(delta.before.gravity).value),
-        "std": float(delta.uncertainty_budget.std.value),
-        "pressure_std": float(change.uncertainty_budget.std.value),
+        "cross": float(delta.after.gravity.covariance(delta.before.gravity).magnitude),
+        "std": float(delta.uncertainty_budget.std.magnitude),
+        "pressure_std": float(change.uncertainty_budget.std.magnitude),
     }
 
 

@@ -8,8 +8,8 @@ from typing import TYPE_CHECKING
 
 import numpy as np
 import pandas as pd
-
-import gmeterpy.units as u
+from thegeodesy import u
+from thegeodesy.metrology import magnitude_in
 
 if TYPE_CHECKING:
     from gmeterpy.analysis import Occupations
@@ -25,7 +25,7 @@ def _moments(gravity):
     if missing := delta.uncertainty.missing:
         raise ValueError(f"Unresolved contrast uncertainty: {', '.join(missing)}")
 
-    values = delta.nominal.to_value(u.uGal)
+    values = delta.nominal.m_as(u.uGal)
     n = len(values)
     observed = np.var(values, ddof=1)
     modeled = 0.0
@@ -53,7 +53,7 @@ class DropRepeatability:
         Counts and dimensionless occupation weights refer to accepted drops.
     pooled : pandas.Series
         Signed moments across the occupation, weighted by degrees of freedom.
-    occupation_variance : astropy.units.Quantity
+    occupation_variance : pint.Quantity
         Additional variance of the occupation mean in µGal² under the
         independent drop scenario, conditional on the original weights.
 
@@ -89,7 +89,7 @@ class DropRepeatability:
 
         Parameters
         ----------
-        edges : astropy.units.Quantity
+        edges : pint.Quantity
             Increasing finite nonnegative time boundaries. Each bin
             includes its left endpoint and excludes its right endpoint.
 
@@ -160,9 +160,9 @@ def _lags(edges, blocks):
     """Bin unordered pairs without forming an occupation covariance matrix."""
     if not isinstance(edges, u.Quantity):
         raise TypeError("Supply lag boundaries with time units")
-    if np.any(getattr(edges, "mask", False)):
+    if np.ma.is_masked(edges.magnitude):
         raise ValueError("Masked lag boundary")
-    limits = edges.to_value(u.s)
+    limits = magnitude_in(edges, u.s)
     if (
         limits.ndim != 1
         or len(limits) < 2
@@ -178,7 +178,7 @@ def _lags(edges, blocks):
     for level, ix, extra in blocks:
         epochs = level._rows.epoch.iloc[ix]
         gravity = level.gravity[ix]
-        y = gravity.nominal.value
+        y = gravity.nominal.magnitude
         residuals = y - y[0]
         residuals -= residuals.mean()
         # Limit the temporary difference vectors even for long series.
@@ -194,7 +194,7 @@ def _lags(edges, blocks):
                 continue
             i, j = i[keep], j[keep]
             differences = gravity[i] - gravity[j]
-            modeled = differences.uncertainty.std.value**2
+            modeled = differences.uncertainty.std.magnitude**2
             if extra is not None:
                 modeled += extra[i] + extra[j]
             a, b = residuals[i], residuals[j]
@@ -202,7 +202,7 @@ def _lags(edges, blocks):
                 (
                     None,
                     seconds[keep],
-                    differences.nominal.value**2 / 2,
+                    differences.nominal.magnitude**2 / 2,
                     modeled / 2,
                     2 * a * b,
                     a * a + b * b,
@@ -257,9 +257,9 @@ class SeriesRepeatability:
         model from independent excess drops, signed excess and the pooled
         excess with that session omitted are all in µGal². A sole session
         has no leave-one-out estimate.
-    excess : astropy.units.Quantity
+    excess : pint.Quantity
         Pooled signed excess in µGal², weighted by contrast counts.
-    variance : astropy.units.Quantity
+    variance : pint.Quantity
         Candidate nonnegative variance in µGal² of an independent offset
         shared within each series. This is a diagnostic proposal.
     """
@@ -285,14 +285,14 @@ class SeriesRepeatability:
     @property
     def variance(self) -> u.Quantity:
         """Return the positive part after pooling across sessions."""
-        return max(0.0, self.excess.value) * u.uGal**2
+        return max(0.0, self.excess.magnitude) * u.uGal**2
 
     def lags(self, edges: u.Quantity) -> pd.DataFrame:
         """Inspect time separation and correlation of series within sessions.
 
         Parameters
         ----------
-        edges : astropy.units.Quantity
+        edges : pint.Quantity
             Finite increasing nonnegative lag boundaries, with time units.
 
         Returns

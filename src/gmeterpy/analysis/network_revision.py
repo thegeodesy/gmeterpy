@@ -6,9 +6,9 @@ from dataclasses import dataclass, field, replace
 from itertools import combinations
 
 import pandas as pd
+from thegeodesy.metrology import Quantity
 
 from gmeterpy.survey.relative import _label
-from gmeterpy.uncertainty import Quantity
 
 from .differences import _GravitySeries
 from .loop_differences import _standard_errors
@@ -30,9 +30,9 @@ class NetworkComparison(_GravitySeries):
     def table(self):
         """Old and new estimates, new minus old and standard uncertainty in µGal."""
         return pd.DataFrame(self.pairs, columns=["start", "end"]).assign(
-            before_ugal=self.before.fit.ties(self.pairs).gravity.nominal.value,
-            after_ugal=self.after.fit.ties(self.pairs).gravity.nominal.value,
-            change_ugal=self.gravity.nominal.value,
+            before_ugal=self.before.fit.ties(self.pairs).gravity.nominal.magnitude,
+            after_ugal=self.after.fit.ties(self.pairs).gravity.nominal.magnitude,
+            change_ugal=self.gravity.nominal.magnitude,
             std_ugal=_standard_errors(self.gravity),
         )
 

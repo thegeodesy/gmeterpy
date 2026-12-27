@@ -9,10 +9,9 @@ from pathlib import Path
 
 import numpy as np
 import pytest
-from astropy import units as u
-from astropy.utils.masked import Masked
+from thegeodesy import u
+from thegeodesy.metrology import Quantity
 
-from gmeterpy import Quantity
 from gmeterpy.meters.gabl import GABLRevision, series_repeatability
 
 
@@ -21,8 +20,8 @@ def test_drop_excess_by_direct_pair_contrasts(layered_revision):
     trial = d.drop_repeatability()
     rows = trial.table
     drops = d.drops.table
-    g = d.drops.gravity.nominal.value
-    covariance = d.drops.covariance().value
+    g = d.drops.gravity.nominal.magnitude
+    covariance = d.drops.covariance().magnitude
     added = np.zeros(len(g))
     for row in rows.itertuples():
         ix = np.flatnonzero((drops.session == row.id[0]) & (drops.series == row.id[1]))
@@ -44,7 +43,7 @@ def test_drop_excess_by_direct_pair_contrasts(layered_revision):
         np.average(rows.excess_ugal2, weights=rows.dof)
     )
     expected = (drops.weight.to_numpy() ** 2) @ added
-    assert trial.occupation_variance.to_value(u.uGal**2) == pytest.approx(
+    assert trial.occupation_variance.m_as(u.uGal**2) == pytest.approx(
         expected, rel=2e-15
     )
     rows.loc[0, "excess_ugal2"] = -999
@@ -120,8 +119,8 @@ def test_series_pool_includes_projected_drop_errors(layered_visits):
     assert table.dof.tolist() == [2] * 4
 
     d = layered_visits["A"].revision.diagnostics()
-    means = d.series.gravity.nominal.value
-    covariance = d.series.covariance().value + np.diag(
+    means = d.series.gravity.nominal.magnitude
+    covariance = d.series.covariance().magnitude + np.diag(
         result.drops["A"].table.mean_ugal2
     )
     for i, row in enumerate(table.itertuples()):
@@ -132,13 +131,13 @@ def test_series_pool_includes_projected_drop_errors(layered_visits):
         assert row.modeled_ugal2 == pytest.approx(model, rel=1e-14)
         assert row.observed_ugal2 == pytest.approx(np.var(means[ix], ddof=1), rel=1e-14)
         assert row.omit_ugal2 == pytest.approx(table.drop(i).excess_ugal2.mean())
-    assert result.excess.value == pytest.approx(table.excess_ugal2.mean())
-    assert result.variance.unit == u.uGal**2
+    assert result.excess.magnitude == pytest.approx(table.excess_ugal2.mean())
+    assert result.variance.units == u.uGal**2
 
     # Every unordered pair enters exactly once and stays within its session.
     lags = result.lags([0, 10] * u.min)
     assert lags.pairs.item() == 12
-    assert lags.excess_ugal2.item() == pytest.approx(result.excess.value, rel=1e-13)
+    assert lags.excess_ugal2.item() == pytest.approx(result.excess.magnitude, rel=1e-13)
 
 
 def test_lag_bins_respect_actual_exclusions_and_group_boundaries(layered_visits):
@@ -165,7 +164,7 @@ def test_lag_bins_respect_actual_exclusions_and_group_boundaries(layered_visits)
     with pytest.raises(TypeError):
         result.lags([0, 10])
     with pytest.raises(ValueError, match="Masked"):
-        noise.lags(Masked([0, 10, 20] * u.s, mask=[False, True, False]))
+        noise.lags(u.Quantity(np.ma.array([0, 10, 20], mask=[False, True, False]), u.s))
 
 
 def test_pooled_negative_estimate_and_no_series_replication(layered_visits):
@@ -181,7 +180,7 @@ def test_pooled_negative_estimate_and_no_series_replication(layered_visits):
     )
     updated = rev.with_uncertainties(settings, reason="Large recorded uncertainty")
     study = series_repeatability(visits.with_revision("A", updated))
-    assert study.excess.value < 0 and study.variance.value == 0
+    assert study.excess.magnitude < 0 and study.variance.magnitude == 0
 
     remove = tuple(key for key in rev.estimate().drop_ids if key[1] > 0)
     trial = rev.revise_screening(reject=remove, reason="Single series per session")
@@ -192,7 +191,7 @@ def test_pooled_negative_estimate_and_no_series_replication(layered_visits):
 def test_fixed_scenarios_keep_nominal_results_and_share_drops(layered_visits, tmp_path):
     rev = layered_visits["A"].revision
     study = series_repeatability(layered_visits)
-    assert study.variance.value > 0
+    assert study.variance.magnitude > 0
     drops = rev.with_repeatability(study.drops["A"], reason="Drop noise")
     both = rev.with_repeatability(study, reason="Additional series offsets")
     drops.save(tmp_path / "first")
@@ -213,20 +212,20 @@ def test_fixed_scenarios_keep_nominal_results_and_share_drops(layered_visits, tm
     ids = first.estimate().drop_ids
     block = np.array([[a[:2] == b[:2] for b in ids] for a in ids])
     np.testing.assert_allclose(
-        increment.covariance(increment).value,
-        block * study.variance.value,
+        increment.covariance(increment).magnitude,
+        block * study.variance.magnitude,
         rtol=2e-15,
         atol=0,
     )
     weights = study.drops["A"].table.weight.to_numpy()
     delta = full.estimate().gravity - first.estimate().gravity
-    assert delta.nominal.value == 0
-    assert delta.uncertainty.std.value**2 == pytest.approx(
-        study.variance.value * (weights @ weights), rel=2e-15
+    assert delta.nominal.magnitude == 0
+    assert delta.uncertainty.std.magnitude**2 == pytest.approx(
+        study.variance.magnitude * (weights @ weights), rel=2e-15
     )
     extra = first.estimate().gravity - rev.estimate().gravity
-    assert extra.uncertainty.std.value**2 == pytest.approx(
-        study.drops["A"].occupation_variance.value, rel=2e-15
+    assert extra.uncertainty.std.magnitude**2 == pytest.approx(
+        study.drops["A"].occupation_variance.magnitude, rel=2e-15
     )
 
 
@@ -241,10 +240,10 @@ def test_screening_keeps_sources_and_reestimation_is_explicit(layered_visits):
     assert trial.inputs.repeatability == full.inputs.repeatability
     assert (
         back.estimate().gravity - full.estimate().gravity
-    ).uncertainty.std.value == 0
+    ).uncertainty.std.magnitude == 0
     assert (
         trial.estimate().gravity - full.estimate().gravity
-    ).uncertainty.std.value > 0
+    ).uncertainty.std.magnitude > 0
     with pytest.raises(ValueError, match="already assigned"):
         full.with_repeatability(study, reason="Duplicate")
     with pytest.raises(ValueError, match="already assigned"):
@@ -293,7 +292,7 @@ def test_assignment_provenance_and_explicit_removal(layered_revision):
     assert removed.inputs.repeatability is None
     assert (
         removed.estimate().gravity - rev.estimate().gravity
-    ).uncertainty.std.value == 0
+    ).uncertainty.std.magnitude == 0
 
 
 def test_consistency_of_archived_scenarios_offline(repeated_campaign, tmp_path):
@@ -310,19 +309,19 @@ def test_consistency_of_archived_scenarios_offline(repeated_campaign, tmp_path):
 
     # Direct covariance increments from independent drop and series errors.
     noise = np.array(
-        [result.occupation_variance.value for result in study.drops.values()]
+        [result.occupation_variance.magnitude for result in study.drops.values()]
     )
     common = np.array(
         [
-            study.variance.value * (result.table.weight**2).sum()
+            study.variance.magnitude * (result.table.weight**2).sum()
             for result in study.drops.values()
         ]
     )
     expected = []
-    values = visits.gravity.nominal.value
+    values = visits.gravity.nominal.magnitude
     centered = values - values[0]
     for component in (np.zeros(3), noise, noise + common):
-        c = visits.covariance().value + np.diag(component)
+        c = visits.covariance().magnitude + np.diag(component)
         root = np.linalg.cholesky(c)
         design = np.linalg.solve(root, np.ones((3, 1)))
         rhs = np.linalg.solve(root, centered)

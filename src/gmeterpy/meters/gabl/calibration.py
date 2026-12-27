@@ -6,14 +6,14 @@ from datetime import datetime
 import numpy as np
 import pandas as pd
 from scipy import sparse
+from thegeodesy import u
+from thegeodesy.metrology import Quantity, propagate
 
-import gmeterpy.units as u
 from gmeterpy.meters.gabl._pressure import FACTOR, PRESSURE
-from gmeterpy.uncertainty import Quantity, propagate
 
 _PARAMETERS = {
-    "laser_scale": (1, u.one),
-    "clock_scale": (1, u.one),
+    "laser_scale": (1, u.dimensionless),
+    "clock_scale": (1, u.dimensionless),
     "barometer": (0, PRESSURE),
     "baro_factor": (0, FACTOR),
     "vacuum_pressure": (0, PRESSURE),
@@ -52,7 +52,7 @@ class CalibrationCertificate:
         First applicable epoch and exclusive end as datetimes or ISO
         timestamps at nanosecond resolution. Naive timestamps are UTC.
         Offsets are converted to UTC.
-    value : gmeterpy.Quantity
+    value : thegeodesy.metrology.Quantity
         Scalar uncertainty input for the existing reduction. Use a unit
         ratio for `laser_scale` and `clock_scale`, zero pressure for
         `barometer` and `vacuum_pressure`, or zero acceleration per
@@ -102,10 +102,12 @@ class CalibrationCertificate:
         object.__setattr__(self, "valid_until", end)
 
         if not isinstance(self.value, Quantity):
-            raise TypeError("Supply a gmeterpy.Quantity for the certificate value")
+            raise TypeError(
+                "Supply a thegeodesy.metrology.Quantity for the certificate value"
+            )
         nominal, unit = _PARAMETERS[self.parameter]
         value = self.value.to(unit)
-        if not value.nominal.isscalar or value.nominal.value != nominal:
+        if value.nominal.ndim != 0 or value.nominal.magnitude != nominal:
             raise ValueError(
                 f"{self.parameter} requires a scalar with nominal value {nominal} in {unit}"
             )
@@ -138,7 +140,7 @@ class CalibrationSchedule:
 
     Examples
     --------
-    >>> from gmeterpy import Quantity
+    >>> from thegeodesy.metrology import Quantity
     >>> from gmeterpy.meters.gabl import CalibrationCertificate, CalibrationSchedule
     >>> record = CalibrationCertificate(
     ...     instrument="F12", configuration="counter A", parameter="clock_scale",

@@ -3,7 +3,7 @@
 from dataclasses import replace
 
 import pytest
-from astropy import units as u
+from thegeodesy import u
 
 from gmeterpy.survey import RelativeSurvey, RelativeTraverse
 

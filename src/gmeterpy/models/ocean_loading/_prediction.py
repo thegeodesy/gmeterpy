@@ -4,8 +4,8 @@ from importlib.metadata import version
 
 import erfa
 import numpy as np
-from astropy import units as u
 from astropy.time import Time
+from thegeodesy import u
 
 from gmeterpy.models.measurement import Measurement
 
@@ -165,7 +165,7 @@ def ocean_loading(time, harmonics, *, earth_orientation="final", admittance="off
     ...     constituents=("M2", "K1"), coefficients_uGal=(1.25 - 0.75j, -0.4 + 0.2j),
     ... )
     >>> epochs = Time(["2020-06-01T12:00:00", "2020-06-02T00:00:00"], scale="utc")
-    >>> ocean_loading(epochs, station).quantity.value.round(4).tolist()
+    >>> ocean_loading(epochs, station).quantity.magnitude.round(4).tolist()
     [-0.0339, -0.8534]
 
     Compare predictions using the same ten supplied coefficients.

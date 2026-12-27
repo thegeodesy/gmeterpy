@@ -2,9 +2,9 @@
 
 import numpy as np
 import pytest
-from astropy import units as u
+from thegeodesy import u
+from thegeodesy.metrology import Quantity
 
-from gmeterpy import Quantity
 from gmeterpy.analysis import AbsoluteOccupation, OccupationDifferences, Occupations
 
 
@@ -50,10 +50,8 @@ def test_signed_differences_and_joint_covariance():
     c = np.diag([1, 4, 9]) + np.outer(common, common)
     design = np.array([[-1, 1, 0], [-1, 0, 1], [0, -1, 1]])
     expected = design @ c @ design.T
-    np.testing.assert_array_equal(collection.covariance().to_value(u.uGal**2), c)
-    np.testing.assert_array_equal(
-        differences.covariance().to_value(u.uGal**2), expected
-    )
+    np.testing.assert_array_equal(collection.covariance().m_as(u.uGal**2), c)
+    np.testing.assert_array_equal(differences.covariance().m_as(u.uGal**2), expected)
     assert np.linalg.matrix_rank(expected) == 2
     np.testing.assert_array_equal(
         differences.table.std_ugal, np.sqrt(np.diag(expected))
@@ -65,9 +63,24 @@ def test_signed_differences_and_joint_covariance():
 
     selected = collection.differences([("C", "B"), ("A", "B")])
     reduced = np.array([[0, 1, -1], [-1, 1, 0]])
-    np.testing.assert_array_equal(selected.covariance().value, reduced @ c @ reduced.T)
+    np.testing.assert_array_equal(
+        selected.covariance().magnitude, reduced @ c @ reduced.T
+    )
     assert selected.table.start.tolist() == ["C", "A"]
     assert collection.differences([("B", "C")]).gravity.nominal.shape == (1,)
+
+
+def test_scalar_magnitudes_stay_numeric_in_occupation_tables():
+    collection = sample()
+
+    visits = collection.table
+    pairs = collection.differences().table
+
+    for table, columns in [
+        (visits, ["height_m", "gravity_ugal", "statistical_error_ugal"]),
+        (pairs, ["delta_ugal", "known_std_ugal", "std_ugal"]),
+    ]:
+        assert np.issubdtype(table[columns].to_numpy().dtype, np.floating)
 
 
 def test_source_table_distinguishes_shared_columns_and_opposite_signs():
@@ -89,7 +102,7 @@ def test_source_table_distinguishes_shared_columns_and_opposite_signs():
     sources = unrelated.source_table("A", "B")
     assert sources.source_id.is_unique and sources.source.tolist() == ["same", "same"]
     assert not sources.shared.any()
-    assert unrelated.covariance().value[0, 1] == 0
+    assert unrelated.covariance().magnitude[0, 1] == 0
 
 
 def test_unknowns_can_cancel_and_partial_covariance_is_explicit():
@@ -104,9 +117,11 @@ def test_unknowns_can_cancel_and_partial_covariance_is_explicit():
     with pytest.raises(TypeError):
         collection.covariance(known_only="no")
     np.testing.assert_array_equal(
-        collection.covariance(known_only=True).value, np.diag([1, 4])
+        collection.covariance(known_only=True).magnitude, np.diag([1, 4])
     )
-    np.testing.assert_array_equal(collection.differences().covariance().value, [[5]])
+    np.testing.assert_array_equal(
+        collection.differences().covariance().magnitude, [[5]]
+    )
     row = collection.source_table("A", "B").set_index("source").loc["unknown"]
     assert row.cancels and not row.missing and row.std_ugal == 0
     assert np.isnan(row.covariance_ugal2)
@@ -114,7 +129,7 @@ def test_unknowns_can_cancel_and_partial_covariance_is_explicit():
     partial = visits(a + zero, b).differences()
     assert partial.table.missing.iloc[0] == ("unknown",)
     assert np.isnan(partial.table.std_ugal.iloc[0])
-    assert partial.covariance(known_only=True).value.item() == 5
+    assert partial.covariance(known_only=True).magnitude.item() == 5
     with pytest.raises(ValueError):
         partial.covariance()
 
@@ -158,12 +173,14 @@ def test_common_gravity_against_independent_gls(reference):
     assert fit.chi_square == pytest.approx(cost, rel=1e-14)
     assert sum(x * x for x in fit.whitened) == pytest.approx(cost, rel=1e-14)
     assert fit.p_value == pytest.approx(np.exp(-cost / 2), rel=1e-14)
-    assert fit.gravity.nominal.value == pytest.approx(estimate, rel=1e-14)
-    assert fit.gravity.uncertainty.std.value**2 == pytest.approx(variance, rel=1e-14)
+    assert fit.gravity.nominal.magnitude == pytest.approx(estimate, rel=1e-14)
+    assert fit.gravity.uncertainty.std.magnitude**2 == pytest.approx(
+        variance, rel=1e-14
+    )
     np.testing.assert_allclose(fit.table.weight, weights, atol=2e-15, rtol=0)
     np.testing.assert_allclose(fit.table.residual_ugal, residuals, atol=5e-15, rtol=0)
     np.testing.assert_allclose(
-        fit.residuals.covariance(fit.residuals).value,
+        fit.residuals.covariance(fit.residuals).magnitude,
         covariance - variance,
         atol=1e-14,
         rtol=0,
@@ -195,7 +212,7 @@ def test_exact_observation_no_artificial_standardized_residual():
         fit = group.consistency(reference=label)
         assert (
             fit.gravity.nominal == 1.5 * u.uGal
-            and fit.gravity.uncertainty.std.value == 0
+            and fit.gravity.uncertainty.std.magnitude == 0
         )
         assert fit.table.weight.tolist() == [0, 1, 0]
         assert fit.table.loc["B", "residual_ugal"] == 0
@@ -222,8 +239,11 @@ def test_large_common_error_retained_and_residual_precision():
     a = Quantity(981000000 * u.uGal, uncertainty=1)
     b = Quantity((981000000 + 2**-22) * u.uGal, uncertainty=2)
     fit = visits(a + zero, b + zero).consistency()
-    assert fit.gravity.uncertainty.std.value == 1e12
+    assert fit.gravity.uncertainty.std.magnitude == 1e12
     np.testing.assert_allclose(
-        fit.residuals.nominal.value, np.array([-0.2, 0.8]) * 2**-22, atol=1e-22, rtol=0
+        fit.residuals.nominal.magnitude,
+        np.array([-0.2, 0.8]) * 2**-22,
+        atol=1e-22,
+        rtol=0,
     )
     assert fit.chi_square == pytest.approx(2**-44 / 5, rel=1e-14, abs=0)

@@ -2,8 +2,8 @@
 
 import numpy as np
 import pytest
-from astropy import units as u
 from numpy.testing import assert_allclose
+from thegeodesy import u
 
 from gmeterpy.analysis import RelativeGravityModel, estimate_reading_noise
 from gmeterpy.meters.scintrex import ScintrexCG6
@@ -28,11 +28,11 @@ def test_benchmark_and_dependence(prepared):
     assert_allclose(data.runs.omit_ugal[:2], [2, np.sqrt(7)])
     assert data.dates.omit_ugal.isna().all()
     diff = data.differences
-    assert_allclose(diff.nominal.value, [1, 4, 2, 2, 3, 3], atol=1e-8)
-    cov = diff.covariance(diff).value
+    assert_allclose(diff.nominal.magnitude, [1, 4, 2, 2, 3, 3], atol=1e-8)
+    cov = diff.covariance(diff).magnitude
     assert_allclose(cov, np.kron(np.eye(3), [[2, -1], [-1, 2]]))
     # Generalized sum of squares of first differences recovers the pooled value.
-    d = diff.nominal.value[:4]
+    d = diff.nominal.magnitude[:4]
     assert_allclose(
         d @ np.linalg.solve(cov[:4, :4], d) / 4, data.groups.scatter_ugal[0] ** 2
     )
@@ -84,7 +84,7 @@ def test_known_shift_breaks_one_run(prepared):
 def test_changed_scale_and_coincident_times(prepared):
     from dataclasses import replace
 
-    from gmeterpy.uncertainty import Quantity
+    from thegeodesy.metrology import Quantity
 
     left = prepared("AAA", [1, 2, 4])
     right = prepared(

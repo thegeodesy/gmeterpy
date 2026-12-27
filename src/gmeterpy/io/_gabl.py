@@ -21,8 +21,9 @@ from uuid import UUID
 import numpy as np
 import pandas as pd
 from astropy.time import Time
+from thegeodesy import u
+from thegeodesy.metrology import Quantity, QuantityState, SourceEffect, SourceRegistry
 
-import gmeterpy.units as u
 from gmeterpy import __version__
 from gmeterpy.meters.gabl._height import HeightTransfer
 from gmeterpy.meters.gabl._pressure import _Reading
@@ -36,13 +37,12 @@ from gmeterpy.meters.gabl.state import FittedDrop, GABLFittedState
 from gmeterpy.meters.gabl.uncertainty import GABLEstimate, UncertaintyInputs
 from gmeterpy.models import Measurement, VerticalGravityProfile
 from gmeterpy.models.ocean_loading import OceanLoadingDiagnostic, OceanLoadingHarmonics
-from gmeterpy.uncertainty import Quantity, QuantityState, SourceEffect, SourceRegistry
 
 from ._unit_text import legacy_record
 from ._units import read_unit, unit_record
 
-_VERSION = 4
-# Fixed wire identifiers also cover the original versions 1–3.
+_VERSION = 5
+# Fixed wire identifiers also cover the original versions 1–4.
 # An internal class rename must not change the archive vocabulary.
 _RECORDS = {
     "FittedDrop": FittedDrop,
@@ -160,8 +160,8 @@ class _Writer:
         if isinstance(value, Measurement):
             return ["measurement", self.pack(value.quantity), self.pack(value.metadata)]
         if isinstance(value, u.Quantity):
-            return ["physical", unit_record(value.unit), self._array(value)]
-        if isinstance(value, u.UnitBase):
+            return ["physical", unit_record(value.units), self._array(value.magnitude)]
+        if isinstance(value, u.Unit):
             return ["unit", unit_record(value)]
         if isinstance(value, np.ndarray):
             return self._array(value)
@@ -316,9 +316,9 @@ class _Reader:
             case "physical":
                 if self.version >= 4:
                     unit, data = args
-                    return u.Quantity(self.unpack(data), read_unit(unit), dtype=None)
+                    return u.Quantity(self.unpack(data), read_unit(unit))
                 unit, data, meta = args
-                quantity = u.Quantity(self.unpack(data), _legacy_unit(unit), dtype=None)
+                quantity = u.Quantity(self.unpack(data), _legacy_unit(unit))
                 return (
                     quantity
                     if meta is None
@@ -387,6 +387,11 @@ class _Reader:
             case "record":
                 cls = _RECORDS[args[0]]
                 values = self.unpack(args[1])
+                if self.version < 5 and cls is QuantityState:
+                    # Earlier quantities record responses in the saved unit only.
+                    if "origin" in values:
+                        raise ValueError("Unexpected conversion origin in legacy state")
+                    values["origin"] = None
                 if self.version < 3 and cls is UncertaintyInputs:
                     if "repeatability" in values:
                         raise ValueError("Unexpected repeatability in legacy inputs")
@@ -470,7 +475,7 @@ def load(path, kind, *, sources=None):
             if manifest["format"] != "gmeterpy.gabl" or manifest["kind"] != kind:
                 raise ValueError(f"Expected a GABL {kind} archive")
             version = manifest["version"]
-            if type(version) is not int or version not in (1, 2, 3, _VERSION):
+            if type(version) is not int or version not in (1, 2, 3, 4, _VERSION):
                 raise ValueError("Unsupported GABL archive version")
             reader = _Reader(
                 archive, SourceRegistry() if sources is None else sources, version

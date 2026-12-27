@@ -7,8 +7,8 @@ from graphlib import TopologicalSorter
 import numpy as np
 import pandas as pd
 from astropy.time import Time
-
-import gmeterpy.units as u
+from thegeodesy import u
+from thegeodesy.metrology import magnitude_in
 
 __all__ = ["Readings"]
 
@@ -28,7 +28,7 @@ class Readings:
     meta : dict, optional
         Metadata describing this collection of observations.
     units : dict, optional
-        Mapping of column names to Astropy units. Specify the unit of
+        Mapping of column names to shared Pint units. Specify the unit of
         ``g`` when supplying corrections in another unit.
     corrections : dict, optional
         Map each correction name to a pair of a source and its keyword
@@ -137,7 +137,7 @@ class Readings:
 
         Returns
         -------
-        astropy.units.Quantity
+        pint.Quantity
             Independent values in the current row order. Use ``metadata``
             for the source record, or ``measurement`` for both together.
 
@@ -146,7 +146,7 @@ class Readings:
         KeyError
             If the column is missing or has no assigned unit.
         """
-        return u.Quantity(self._data[column].to_numpy(), self.units[column])
+        return u.Quantity(self._data[column].to_numpy(copy=True), self.units[column])
 
     def metadata(self, column):
         """Read the provenance of one column without evaluating its model.
@@ -202,7 +202,7 @@ class Readings:
         column : str
             Name of the input column to add or replace. Use
             `set_correction` to replace an active correction.
-        quantity : astropy.units.Quantity or gmeterpy.models.Measurement
+        quantity : pint.Quantity or gmeterpy.models.Measurement
             Scalar to broadcast or one value per row in the current order.
             Use a Measurement to include column metadata. When replacing
             ``g``, its existing unit is retained so numeric corrections keep
@@ -218,9 +218,10 @@ class Readings:
         ------
         ValueError
             If the column is an active correction or the result, the values
-            are masked or do not fit the table, or a model rejects the input.
-        astropy.units.UnitConversionError
-            If new observations cannot be converted to the gravity unit.
+            are masked or do not fit the table, a model rejects the input
+            or the observations have incompatible gravity units.
+        TypeError
+            If the supplied value lacks a shared physical unit.
         """
         if column == "g_result" or column in self._corrections:
             raise ValueError(f"Cannot overwrite {column} as a model input")
@@ -238,11 +239,13 @@ class Readings:
         if isinstance(quantity, Measurement):
             metadata = quantity.metadata
             quantity = quantity.quantity
-        if np.any(getattr(quantity, "mask", False)):
+        if not isinstance(quantity, u.Quantity):
+            raise TypeError("Supply a physical quantity from the shared unit registry")
+        if np.ma.is_masked(quantity.magnitude):
             raise ValueError(f"Masked values in {column}")
         if unit is None:
-            unit = quantity.unit
-        self._data[column] = quantity.to_value(unit)
+            unit = quantity.units
+        self._data[column] = magnitude_in(quantity, unit)
         self.units[column] = unit
         self._column_meta[column] = copy.deepcopy(metadata)
 
@@ -360,16 +363,15 @@ class Readings:
         ValueError
             If the output name is reserved, a quantity is masked, the
             shape is incompatible with the observations, a time series
-            has ambiguous samples or the model dependencies form a cycle.
-        astropy.units.UnitConversionError
-            If a quantity cannot be converted to the gravity unit.
+            has ambiguous samples, the model dependencies form a cycle
+            or the quantity has incompatible gravity units.
 
         Examples
         --------
         Replace a correction while keeping the original observations.
 
         >>> import pandas as pd
-        >>> from astropy import units as u
+        >>> from thegeodesy import u
         >>> from gmeterpy.survey import Readings
         >>> index = pd.date_range("2020-01-01", periods=2, freq="min")
         >>> rows = Readings(pd.DataFrame({"g": [10., 20.]}, index=index))
@@ -381,7 +383,7 @@ class Readings:
         Bind a time-dependent model to the UTC observation index.
 
         >>> def drift(time):
-        ...     return (time - time[0]).to_value(u.min) * u.uGal
+        ...     return (time - time[0]).to_value("min") * u.uGal
         >>> rows.set_correction("c_drift", drift, time="time")
         >>> rows.data.g_result.round(6).tolist()
         [9.0, 24.0]
@@ -532,9 +534,10 @@ class Readings:
             value = value.to_numpy()
 
         numeric = value.quantity if isinstance(value, Measurement) else value
-        if np.ndim(numeric) > 0 and np.shape(numeric) != (len(self._data),):
+        values = numeric.magnitude if isinstance(numeric, u.Quantity) else numeric
+        if np.ndim(values) > 0 and np.shape(values) != (len(self._data),):
             raise ValueError(f"Expected one {name} value per observation")
-        if np.ma.is_masked(numeric):
+        if np.ma.is_masked(values):
             raise ValueError(f"Masked values in {name}")
 
         if isinstance(numeric, u.Quantity):
@@ -553,7 +556,7 @@ class Readings:
             not callable(source)
             and not isinstance(source, str)
             and not sampled
-            and np.ndim(numeric)
+            and np.ndim(values)
         ):
             self._corrections[name] = (name, {})
 

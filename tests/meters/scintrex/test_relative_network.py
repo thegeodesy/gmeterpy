@@ -4,12 +4,12 @@ from dataclasses import replace
 
 import numpy as np
 import pytest
-from astropy import units as u
 from numpy.testing import assert_allclose
+from thegeodesy import u
+from thegeodesy.metrology import Quantity
 
 from gmeterpy.analysis import InstrumentShift, NetworkRankError, RelativeGravityModel
 from gmeterpy.meters.scintrex import ScintrexCG6
-from gmeterpy.uncertainty import Quantity
 
 
 def test_known_step_and_lost_visit(prepared):
@@ -31,20 +31,22 @@ def test_known_step_and_lost_visit(prepared):
     fit = model.adjust([b, a], epoch="week")
     assert fit.problem.rank == 6 and fit.dof == 1
     assert_allclose(
-        fit.parameters.nominal.value, [10, 100, 200, 2, -1, 7], rtol=0, atol=1e-9
+        fit.parameters.nominal.magnitude, [10, 100, 200, 2, -1, 7], rtol=0, atol=1e-9
     )
     assert_allclose(
-        fit.parameter("drift", b.traverse.key).nominal.to_value(u.uGal / u.h), -1
+        fit.parameter("drift", b.traverse.key).nominal.m_as(u.uGal / u.h), -1
     )
     assert_allclose(
-        fit.covariance().value[np.ix_([0, 5], [0, 5])], [[6, -6], [-6, 9.5]], atol=1e-12
+        fit.covariance().magnitude[np.ix_([0, 5], [0, 5])],
+        [[6, -6], [-6, 9.5]],
+        atol=1e-12,
     )
     assert abs(fit.chi_square) < 1e-16
     assert_allclose(fit.table.leverage.sum(), 6)
     assert_allclose(fit.table.residual_ugal, 0, atol=1e-9)
     assert fit.table.id.tolist()[:4] == list(reversed(a.traverse.readings.accepted))
     assert fit.problem.table.elapsed_h.iloc[3] == 4
-    assert fit.parameter("gravity", "A").uncertainty.std.value == 0
+    assert fit.parameter("gravity", "A").uncertainty.std.magnitude == 0
     with pytest.raises(KeyError):
         fit.parameter("gravity", "C")
 
@@ -71,16 +73,21 @@ def test_meter_zero_continuity(prepared):
     common = model.adjust([second("one"), a], epoch="day")
     split = model.adjust([second("two"), a], epoch="day")
     # With a common zero average all readings at each point.
-    assert_allclose(common.gravity.nominal.value, [0, 32 / 3, 20], rtol=0, atol=1e-9)
-    assert_allclose(common.gravity.uncertainty.std.value**2, [0, 5 / 6, 1.5])
-    assert_allclose(split.gravity.nominal.value, [0, 12, 22], atol=1e-9, rtol=0)
-    assert_allclose(split.gravity.uncertainty.std.value**2, [0, 1.5, 3])
+    assert_allclose(
+        common.gravity.nominal.magnitude, [0, 32 / 3, 20], rtol=0, atol=1e-9
+    )
+    assert_allclose(common.gravity.uncertainty.std.magnitude**2, [0, 5 / 6, 1.5])
+    assert_allclose(split.gravity.nominal.magnitude, [0, 12, 22], atol=1e-9, rtol=0)
+    assert_allclose(split.gravity.uncertainty.std.magnitude**2, [0, 1.5, 3])
     pairs = [("A", "C"), ("B", "C")]
     other = replace(model, reference="C").adjust([a, second("one")], epoch="day")
     assert_allclose(
         common.ties(pairs).table.delta_ugal, other.ties(pairs).table.delta_ugal
     )
-    assert_allclose(common.ties(pairs).covariance(), other.ties(pairs).covariance())
+    assert_allclose(
+        common.ties(pairs).covariance().m_as(u.uGal**2),
+        other.ties(pairs).covariance().m_as(u.uGal**2),
+    )
     assert_allclose(common.table.residual_ugal, other.table.residual_ugal, atol=1e-10)
 
 
@@ -94,15 +101,15 @@ def test_known_covariance_and_shared_scale(prepared):
     result = model.adjust([a, b], epoch="day")
     x = result.problem.matrix
     # The independent measurements have diagonal covariance plus one common scale mode.
-    y = result.problem.values.nominal.value
+    y = result.problem.values.nominal.magnitude
     cov = np.diag([1.0] * 3 + [4.0] * 3) + np.outer(y, y) * 0.0005**2
     white = np.linalg.inv(np.linalg.cholesky(cov))
     pinv = np.linalg.pinv(white @ x) @ white
-    assert_allclose(result.parameters.nominal.value, pinv @ y, rtol=0, atol=1e-7)
+    assert_allclose(result.parameters.nominal.magnitude, pinv @ y, rtol=0, atol=1e-7)
     assert_allclose(
-        result.covariance().value, pinv @ cov @ pinv.T, rtol=1e-9, atol=1e-8
+        result.covariance().magnitude, pinv @ cov @ pinv.T, rtol=1e-9, atol=1e-8
     )
-    residual = y - x @ result.parameters.nominal.value
+    residual = y - x @ result.parameters.nominal.magnitude
     assert_allclose(result.chi_square, residual @ np.linalg.solve(cov, residual))
     q = np.eye(len(y)) - x @ pinv
     assert_allclose(
@@ -157,17 +164,15 @@ def test_opposite_ties_with_equal_calibration_labels(prepared, shared):
     # Allow roundoff in the native mGal conversion and dense projection.
     cross = -1 if shared else 0
     assert fit.dof == 2
+    assert_allclose(gravity.nominal.m_as(u.uGal), [0, 1000, -1000], rtol=0, atol=1e-9)
     assert_allclose(
-        gravity.nominal.to_value(u.uGal), [0, 1000, -1000], rtol=0, atol=1e-9
-    )
-    assert_allclose(
-        gravity.covariance(gravity).to_value(u.uGal**2),
+        gravity.covariance(gravity).m_as(u.uGal**2),
         [[0, 0, 0], [0, 2.5, cross], [0, cross, 2.5]],
         rtol=0,
         atol=1e-12,
     )
     assert_allclose(
-        gravity.covariance(scale).to_value(u.uGal),
+        gravity.covariance(scale).m_as(u.uGal),
         [0, 0.001, cross * 0.001],
         rtol=0,
         atol=1e-15,

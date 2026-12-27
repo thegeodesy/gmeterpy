@@ -4,7 +4,7 @@ import json
 import sys
 from pathlib import Path
 
-from astropy import units as u
+from thegeodesy import u
 
 from gmeterpy.analysis import LoopRevision
 from gmeterpy.meters.scintrex import ScintrexCG5, ScintrexCG6
@@ -19,8 +19,8 @@ change = after.compare(before)
 print(
     json.dumps(
         dict(
-            delta=change.gravity.nominal.value.tolist(),
-            cov=change.covariance().value.tolist(),
+            delta=change.gravity.nominal.magnitude.tolist(),
+            cov=change.covariance().magnitude.tolist(),
             records=[r.reason for r in after.history],
             layout=[a.reason for a in after.fit.observations.assignments],
             decisions=after.fit.observations.table.decisions.iloc[0],

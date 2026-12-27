@@ -52,11 +52,11 @@ def run(paths):
 
         delta = revised.changes_from(visits, pairs)
         shift = revised["B"].gravity - visits["B"].gravity
-        dx = shift.nominal.value
-        std = shift.uncertainty.std.value
+        dx = shift.nominal.magnitude
+        std = shift.uncertainty.std.magnitude
         assert dx != 0 and std > 0
-        np.testing.assert_array_equal(delta.nominal.value, [dx, 0, -dx])
-        np.testing.assert_array_equal(delta.uncertainty.std.value, [std, 0, std])
+        np.testing.assert_array_equal(delta.nominal.magnitude, [dx, 0, -dx])
+        np.testing.assert_array_equal(delta.uncertainty.std.magnitude, [std, 0, std])
 
         path = paths[0].with_suffix(".trial")
         revised["B"].save(path)
@@ -64,15 +64,15 @@ def run(paths):
         assert loaded.history == trial.history
         back = loaded.revise_screening(reinstate=key, reason="End test")
         restored = revised.with_revision("B", back).changes_from(visits)
-        np.testing.assert_array_equal(restored.nominal.value, 0)
-        np.testing.assert_array_equal(restored.uncertainty.std.value, 0)
+        np.testing.assert_array_equal(restored.nominal.magnitude, 0)
+        np.testing.assert_array_equal(restored.uncertainty.std.magnitude, 0)
 
     return {
         "order": list(visits),
-        "gravity": result.gravity.nominal.value.tolist(),
-        "covariance": result.covariance().value.tolist(),
-        "changes": delta.nominal.value.tolist(),
-        "change_covariance": delta.covariance(delta).value.tolist(),
+        "gravity": result.gravity.nominal.magnitude.tolist(),
+        "covariance": result.covariance().magnitude.tolist(),
+        "changes": delta.nominal.magnitude.tolist(),
+        "change_covariance": delta.covariance(delta).magnitude.tolist(),
     }
 
 

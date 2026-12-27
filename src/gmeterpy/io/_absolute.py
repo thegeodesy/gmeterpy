@@ -2,9 +2,10 @@
 
 from dataclasses import fields
 
+from thegeodesy.metrology import Quantity
+
 from gmeterpy.analysis import AbsoluteOccupation
 from gmeterpy.meters.gabl._resume import restore_revision, revision_state
-from gmeterpy.uncertainty import Quantity
 
 from . import _gabl
 

@@ -18,8 +18,8 @@ supplies an observation time in UTC. For field data, start with a completed
 
     >>> from datetime import datetime
     >>> import numpy as np
-    >>> from astropy import units as u
-    >>> from gmeterpy import Quantity
+    >>> from thegeodesy import u
+    >>> from thegeodesy.metrology import Quantity
     >>> from gmeterpy.meters.freefall import FreeFallDrop
     >>> from gmeterpy.meters.gabl import GABLProject, UncertaintyInputs
     >>> from gmeterpy.models import VerticalGravityProfile
@@ -61,7 +61,7 @@ time, solid Earth tide, ocean loading and each modelled pole coordinate.
     >>> light = project.measurement("c_dop")
     >>> light.metadata["schema"]
     'est'
-    >>> bool(np.array_equal(light.quantity.to_value(u.uGal), project.data.c_dop))
+    >>> bool(np.array_equal(light.quantity.m_as(u.uGal), project.data.c_dop))
     True
     >>> project.metadata("c_dop")["effect"]
     'finite_speed_of_light'
@@ -109,20 +109,20 @@ excluded drops. An observation time alone may correspond to several drops.
 
 .. doctest::
 
-    >>> offset = Quantity(0*u.cds.mmHg, uncertainty=0.2, name="barometer offset")
+    >>> offset = Quantity(0*u.mmHg, uncertainty=0.2, name="barometer offset")
     >>> revised = target.revise_pressure(
     ...     before.pressure + offset, drop_ids=before.input_ids)
     >>> after = revised.estimate()
     >>> change = after.compare(before)
-    >>> float(change.gravity.nominal.to_value(u.uGal))
+    >>> float(change.gravity.nominal.m_as(u.uGal))
     0.0
-    >>> round(float(change.uncertainty_budget.std.to_value(u.uGal)), 3)
+    >>> round(float(change.uncertainty_budget.std.m_as(u.uGal)), 3)
     0.06
 
 Here the selection and weights are unchanged. The shared errors cancel
 and the extra source contributes 0.30 µGal/mmHg × 0.2 mmHg = 0.06 µGal.
 Averaging four drops leaves that common contribution intact. A new
-``Quantity`` with the same label creates an independent source. An Astropy
+``Quantity`` with the same label creates an independent source. A Pint
 replacement is exact. For an unassessed new reading use ``Quantity(value)``.
 
 Supply a new signed pressure coefficient through ``baro_factor``. Its nominal
@@ -132,12 +132,12 @@ means. The table uses µGal for all three effect columns.
 
 .. doctest::
 
-    >>> factor = Quantity(0.4*u.uGal/u.cds.mmHg, uncertainty=0.01, name="coefficient")
+    >>> factor = Quantity(0.4*u.uGal/u.mmHg, uncertainty=0.01, name="coefficient")
     >>> trial = revised.revise_pressure(baro_factor=factor)
     >>> difference = trial.estimate().compare(before)
     >>> rows = difference.drop_changes
     >>> np.testing.assert_allclose(
-    ...     rows.change.sum(), difference.gravity.nominal.value, rtol=0, atol=5e-7)
+    ...     rows.change.sum(), difference.gravity.nominal.magnitude, rtol=0, atol=5e-7)
 
 Interpret a partial budget
 --------------------------
@@ -156,9 +156,9 @@ Omit the constant coefficient because it cancels.
     >>> baseline = target.estimate(inputs)
     >>> higher = target.transfer(height=1.3*u.m).estimate(inputs)
     >>> shift = higher.compare(baseline)
-    >>> round(float(shift.gravity.nominal.value), 4)
+    >>> round(float(shift.gravity.nominal.magnitude), 4)
     -30.0
-    >>> round(float(shift.uncertainty_budget.std.value), 3)
+    >>> round(float(shift.uncertainty_budget.std.magnitude), 3)
     0.2
 
 The same gradient error acts over the 0.1 m difference. Inspect
@@ -218,7 +218,7 @@ original reduction stays available while you work on either branch.
     >>> recovered.decision_history.reason.tolist()
     ['Test first drop influence', 'End test']
     >>> delta = recovered.estimate().compare(base.estimate())
-    >>> float(delta.uncertainty_budget.std.value)
+    >>> float(delta.uncertainty_budget.std.magnitude)
     0.0
 
 Each record gives the reason, the gravity in µGal, the parent ID and
@@ -238,7 +238,7 @@ of a new target explicitly.
     >>> check = base.revise_pressure(
     ...     base.estimate().pressure + offset, reason="Assess barometer offset")
     >>> delta = check.estimate().compare(base.estimate())
-    >>> round(float(delta.uncertainty_budget.std.value), 3)
+    >>> round(float(delta.uncertainty_budget.std.magnitude), 3)
     0.06
 
 Align an external barometer
@@ -252,7 +252,7 @@ brackets all four drops. The same offset affects both readings.
 
     >>> from gmeterpy.meters.gabl import PressureSeries
     >>> times = project.time[[0, -1]]
-    >>> readings = Quantity([740., 743.]*u.cds.mmHg, uncertainty=0.1, name="sensor")
+    >>> readings = Quantity([740., 743.]*u.mmHg, uncertainty=0.1, name="sensor")
     >>> barometer = PressureSeries(
     ...     times, readings + offset, sample_ids=["start", "end"], reference="station A")
     >>> external = base.revise_pressure(
@@ -262,7 +262,7 @@ brackets all four drops. The same offset affects both readings.
     ['start', 'start', 'start', 'end']
     >>> np.testing.assert_allclose(trace.right_weight, [0., 1/3, 2/3, 0.])
     >>> np.testing.assert_allclose(
-    ...     external.estimate().pressure.nominal.value, [740., 741., 742., 743.])
+    ...     external.estimate().pressure.nominal.magnitude, [740., 741., 742., 743.])
 
 Each interpolated pressure is a weighted sum of its bracketing samples.
 Two drops using a common sample share its error. The original sensor,
@@ -309,9 +309,9 @@ retains the reference and adds an independent contribution of 3 × 10⁻¹⁰.
     >>> second.calibration_assignments.version.tolist()
     ['2', '2', '2', '2']
     >>> change = second.estimate().compare(first.estimate())
-    >>> float(change.gravity.nominal.to_value(u.uGal))
+    >>> float(change.gravity.nominal.m_as(u.uGal))
     0.0
-    >>> round(float(change.uncertainty_budget.std.to_value(u.uGal)), 3)
+    >>> round(float(change.uncertainty_budget.std.m_as(u.uGal)), 3)
     0.589
 
 The reference cancels in this difference because both issues use the
@@ -343,7 +343,7 @@ observation time alone may identify several drops.
     True
     >>> state.settings["light_sampling"]
     'est'
-    >>> bool(state.occupation.final.g_result.item() == target.gravity.value)
+    >>> bool(state.occupation.final.g_result.item() == target.gravity.magnitude)
     True
 
 The fitted coefficients are velocity, acceleration and position in SI
@@ -364,13 +364,13 @@ to catch inconsistent definitions as soon as they are encountered.
 
 .. doctest::
 
-    >>> from gmeterpy.uncertainty import QuantityState, SourceRegistry
+    >>> from thegeodesy.metrology import QuantityState, SourceRegistry
     >>> baseline_state = QuantityState.capture(first.estimate().gravity)
     >>> updated_state = QuantityState.capture(second.estimate().gravity)
     >>> sources = SourceRegistry()
     >>> updated = updated_state.restore(sources)
     >>> baseline = baseline_state.restore(sources)
-    >>> round(float((updated - baseline).uncertainty.std.to_value(u.uGal)), 3)
+    >>> round(float((updated - baseline).uncertainty.std.m_as(u.uGal)), 3)
     0.589
 
 The absolute assessments still have unresolved terms. Shared unknown
@@ -408,15 +408,19 @@ trusted sources and check permission to share their contents. Opening
 a fitted state reads stored observations and results only. The state
 excludes the revision history and the full uncertainty assessment.
 
-Version 4 stores a named unit as a fixed token and compound units as a
+Version 5 retains the original measurement and signed uncertainty responses
+when a change of units would otherwise lose them to rounding. This allows
+related estimates saved separately to cancel a shared source after loading.
+As in version 4, the archive stores a named unit as a fixed token and compound units as a
 scale with a list of base units and powers. For example, a pressure
 coefficient uses µGal to the first power and mmHg to the power −1.
 Numerical values and signed responses stay in the same units. A supplied
 measurement records its provenance separately from the physical values.
 Auxiliary sensor columns can include count, digital signal and pixel units.
 The writer rejects custom units with no representation in the supported
-physical or detector units. Readers accept versions 1–3. To keep a file
-usable with earlier software, save a new file and retain the original.
+physical or detector units. Readers accept versions 1–4 and use their
+stored values directly. To keep a file usable with earlier software, save a
+new file and retain the original.
 
 Continue from a saved revision
 ------------------------------
@@ -444,7 +448,7 @@ registry checks definitions across files, in either loading order.
     True
     >>> excluded = trial.revise_screening(reject=key, reason="Inspect motion")
     >>> restored = excluded.revise_screening(reinstate=key, reason="Motion ruled out")
-    >>> restored.estimate().compare(trial.estimate()).uncertainty_budget.std.value.item()
+    >>> restored.estimate().compare(trial.estimate()).uncertainty_budget.std.magnitude.item()
     0.0
 
 Opening a revision reads the stored assessment. Review decisions, shared
@@ -473,7 +477,7 @@ error is 0.01 µGal/mmHg. The two counter issues share their reference.
     >>> settings = replace(
     ...     inputs, clock_scale=counter, laser_scale=Quantity(1., uncertainty=1e-10),
     ...     barometer=offset,
-    ...     baro_factor=Quantity(0*u.uGal/u.cds.mmHg, uncertainty=0.01),
+    ...     baro_factor=Quantity(0*u.uGal/u.mmHg, uncertainty=0.01),
     ...     corrections={"c_polar": Quantity(0*u.uGal, uncertainty=0.02),
     ...                  "c_vac": Quantity(0*u.uGal, uncertainty=0.01)})
     >>> level = target.transfer(height=1.3*u.m)
@@ -531,13 +535,13 @@ change recovers the result just before the exclusion. The second adds
 .. doctest::
 
     >>> back = new.revise_screening(reinstate=new.record.removed, reason="End test")
-    >>> float(back.estimate().compare(new.parent.estimate()).uncertainty_budget.std.value)
+    >>> float(back.estimate().compare(new.parent.estimate()).uncertainty_budget.std.magnitude)
     0.0
-    >>> extra_offset = Quantity(0*u.cds.mmHg, uncertainty=0.2)
+    >>> extra_offset = Quantity(0*u.mmHg, uncertainty=0.2)
     >>> child = back.revise_pressure(
     ...     back.estimate().pressure + extra_offset, reason="New offset uncertainty")
     >>> change = child.estimate().compare(back.estimate())
-    >>> round(float(change.uncertainty_budget.std.to_value(u.uGal)), 3)
+    >>> round(float(change.uncertainty_budget.std.m_as(u.uGal)), 3)
     0.06
     >>> child.parent is back and back.parent is new
     True
@@ -606,12 +610,12 @@ second synthetic visit has a standard uncertainty of 2 µGal.
     ...     gravity=Quantity(981000000*u.uGal, uncertainty=2, name="second visit"),
     ...     statistical_error=1.3*u.uGal, acquisition_id="A-day2",
     ...     reference="synthetic report B", **conditions)
-    >>> float(visit_b.gravity.uncertainty.std.to_value(u.uGal))
+    >>> float(visit_b.gravity.uncertainty.std.m_as(u.uGal))
     2.0
     >>> visit_b.revision is None
     True
 
-An Astropy gravity value alone leaves its uncertainty unknown. Supply a
+A Pint gravity value alone leaves its uncertainty unknown. Supply a
 gMeterPy quantity to preserve a budget or shared calibration. The reported
 statistical error remains separate. A summary cannot supply missing fit
 diagnostics or establish whether another report used the same raw data.
@@ -661,7 +665,7 @@ singular. For example, B minus A plus C minus B equals C minus A.
     >>> change_ab = visits.difference("A", "B")
     >>> bool(change_ab.nominal == visit_b.gravity.nominal - visit_a.gravity.nominal)
     True
-    >>> visits.covariance().unit == u.uGal**2
+    >>> visits.covariance().units == u.uGal**2
     True
     >>> visits.correlation().shape
     (2, 2)
@@ -684,7 +688,7 @@ have covariance 4 µGal². The zero cancels in every difference.
     (('A', 'B'), ('A', 'C'), ('B', 'C'))
     >>> changes.table.delta_ugal.tolist()
     [2.0, -1.0, -3.0]
-    >>> changes.covariance().value.tolist()
+    >>> changes.covariance().magnitude.tolist()
     [[2.0, 1.0, -1.0], [1.0, 2.0, 1.0], [-1.0, 1.0, 2.0]]
     >>> sources = example.source_table("A", "B").set_index("source")
     >>> bool(sources.loc["common zero", "cancels"])
@@ -762,9 +766,10 @@ the covariance contributions in a different order.
     >>> list(opened)
     ['C', 'B', 'A']
     >>> offline = opened.differences(pairs)
-    >>> np.testing.assert_array_equal(offline.gravity.nominal, expected.gravity.nominal)
+    >>> np.testing.assert_array_equal(
+    ...     offline.gravity.nominal.m_as(u.uGal), expected.gravity.nominal.m_as(u.uGal))
     >>> np.testing.assert_allclose(
-    ...     offline.covariance().value, expected.covariance().value, rtol=0, atol=1e-13)
+    ...     offline.covariance().magnitude, expected.covariance().magnitude, rtol=0, atol=1e-13)
     >>> audit = opened.source_table("A", "B").set_index("source")
     >>> bool(audit.loc["barometer offset", "cancels"])
     True
@@ -790,17 +795,17 @@ the original source identities so that unchanged errors cancel.
     >>> check = b.revise_screening(reject=first_drop, reason="Sensitivity test")
     >>> revised = opened.with_revision("B", check)
     >>> effects = revised.changes_from(opened, pairs)
-    >>> shift_b = (revised["B"].gravity - opened["B"].gravity).nominal.value
+    >>> shift_b = (revised["B"].gravity - opened["B"].gravity).nominal.magnitude
     >>> bool(shift_b != 0)
     True
-    >>> np.testing.assert_array_equal(effects.nominal.value, [shift_b, 0, -shift_b])
-    >>> (effects.uncertainty.std.value > 0).tolist()
+    >>> np.testing.assert_array_equal(effects.nominal.magnitude, [shift_b, 0, -shift_b])
+    >>> (effects.uncertainty.std.magnitude > 0).tolist()
     [True, False, True]
     >>> restored = check.revise_screening(reinstate=first_drop, reason="End test")
     >>> residual = revised.with_revision("B", restored).changes_from(opened, pairs)
-    >>> residual.nominal.value.tolist()
+    >>> residual.nominal.magnitude.tolist()
     [0.0, 0.0, 0.0]
-    >>> residual.uncertainty.std.value.tolist()
+    >>> residual.uncertainty.std.magnitude.tolist()
     [0.0, 0.0, 0.0]
 
 Use ``revised["B"].save(path)`` to retain this trial separately and
@@ -830,7 +835,7 @@ if the reduction used a different grouping for screening or averaging.
     [[4, 3]]
     >>> diagnostics.bearings.table.id.tolist()
     ['n']
-    >>> diagnostics.series.covariance().unit == u.uGal**2
+    >>> diagnostics.series.covariance().units == u.uGal**2
     True
     >>> a = diagnostics.sessions.gravity
     >>> a.covariance(diagnostics.drops.gravity).shape
@@ -858,7 +863,7 @@ that changes a contrast prevents a complete assessment.
     3
     >>> bool(noise.table.excess_ugal2.iloc[0] > 0)
     True
-    >>> noise.occupation_variance.unit == u.uGal**2
+    >>> noise.occupation_variance.units == u.uGal**2
     True
 
 The signed excess is observed minus modeled variance in µGal². Keep
@@ -885,7 +890,7 @@ cannot be identified from these contrasts.
     >>> study = series_repeatability(repeated)
     >>> study.table.dof.tolist()
     [2, 2, 2]
-    >>> study.variance.unit == u.uGal**2
+    >>> study.variance.units == u.uGal**2
     True
     >>> study.table.omit_ugal2.notna().all().item()
     True
@@ -923,13 +928,13 @@ other assigned term already represents this scatter.
     >>> bool(full_trial.gravity == drop_trial.gravity == baseline_a.gravity)
     True
     >>> only_series = full_trial.estimate().gravity - drop_trial.estimate().gravity
-    >>> bool(only_series.uncertainty.std.value > 0)
+    >>> bool(only_series.uncertainty.std.magnitude > 0)
     True
     >>> augmented = repeated
     >>> for name, visit in repeated.items():
     ...     trial = visit.revision.with_repeatability(study, reason="Test both components")
     ...     augmented = augmented.with_revision(name, trial)
-    >>> augmented.changes_from(repeated).nominal.value.tolist()
+    >>> augmented.changes_from(repeated).nominal.magnitude.tolist()
     [0.0, 0.0, 0.0]
 
 The propagated uncertainty changes while the original statistical
@@ -960,7 +965,7 @@ from a change with time.
     ['repeat', 'repeat', 'opposite']
     >>> four.trend_status, four.dof
     ('estimated', 1)
-    >>> four.slope.nominal.unit == u.uGal/u.h
+    >>> four.slope.nominal.units == u.uGal/u.h
     True
     >>> four.adjusted.covariance(four.adjusted).shape
     (3, 3)
@@ -990,9 +995,9 @@ from the test and remains in the estimated gravity.
     (('A', 'B'), ('A', 'C'))
     >>> fit.dof, round(fit.chi_square, 6)
     (2, 4.666667)
-    >>> round(float(fit.gravity.nominal.value), 6)
+    >>> round(float(fit.gravity.nominal.magnitude), 6)
     10.333333
-    >>> round(float(fit.gravity.uncertainty.std.value**2), 6)
+    >>> round(float(fit.gravity.uncertainty.std.magnitude**2), 6)
     4.333333
     >>> fit.table.residual_ugal.round(3).tolist()
     [-0.333, 1.667, -1.333]

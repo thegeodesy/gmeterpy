@@ -1,8 +1,9 @@
 """Tidal gravity predictions."""
 
 import numpy as np
-from astropy import units as u
 from astropy.time import Time
+from thegeodesy import u
+from thegeodesy.metrology import magnitude_in
 
 from gmeterpy.models.measurement import Measurement
 
@@ -10,17 +11,17 @@ __all__ = ["solid_earth_tide"]
 
 
 def _coordinate(name, value, unit, low, high):
-    if not value.isscalar or not np.isrealobj(value) or getattr(value, "mask", False):
+    magnitude = magnitude_in(value, unit)
+    if np.ndim(magnitude) or not np.isrealobj(magnitude) or np.ma.is_masked(magnitude):
         raise ValueError(f"{name} must be a real, unmasked scalar")
 
-    number = float(value.to_value(unit))
+    number = float(magnitude)
     if not low <= number <= high:
         raise ValueError(f"{name} must be between {low} and {high} {unit}")
 
     return number
 
 
-@u.quantity_input(latitude=u.deg, longitude=u.deg, height=u.m)
 def solid_earth_tide(
     time, latitude, longitude, height, *, model="pygtide", earth_orientation="final"
 ):
@@ -38,13 +39,13 @@ def solid_earth_tide(
         UTC. Epochs may be irregular, repeated or out of order. Masked
         values and instants during a leap second are unsupported. See
         Notes for the time limits of the installed data.
-    latitude : astropy.units.Quantity
+    latitude : pint.Quantity
         WGS84 geodetic latitude of the station, positive north. Supply one
         angle between -90 and 90 degrees, inclusive.
-    longitude : astropy.units.Quantity
+    longitude : pint.Quantity
         WGS84 longitude of the station, positive east. Supply one angle
         between -180 and 180 degrees, inclusive.
-    height : astropy.units.Quantity
+    height : pint.Quantity
         Height of the observation point above the WGS84 ellipsoid. Supply
         one length between -500 and 5000 metres, inclusive. Convert an
         orthometric height to ellipsoidal height before calling.
@@ -77,8 +78,6 @@ def solid_earth_tide(
     ------
     TypeError
         If a station coordinate is supplied without a unit.
-    astropy.units.UnitsError
-        If a coordinate has incompatible physical units.
     ValueError
         If the station, epochs, model or policy are invalid, a time table
         does not cover the calculation, the UTC offsets disagree, or a
@@ -141,14 +140,14 @@ def solid_earth_tide(
     --------
     Calculate two corrections at a station 100 m above the ellipsoid.
 
-    >>> from astropy import units as u
+    >>> from thegeodesy import u
     >>> from astropy.time import Time
     >>> from gmeterpy.models.tides import solid_earth_tide
     >>> epochs = Time(["2020-06-01T00:00:00", "2020-06-01T06:00:00"], scale="utc")
     >>> correction = solid_earth_tide(
     ...     epochs, latitude=45 * u.deg, longitude=12 * u.deg, height=100 * u.m
     ... )
-    >>> correction.quantity.to_value(u.uGal).round(3).tolist()
+    >>> correction.quantity.m_as(u.uGal).round(3).tolist()
     [-76.647, 11.821]
 
     For two equal observed values, the first correction decreases gravity
@@ -156,7 +155,7 @@ def solid_earth_tide(
 
     >>> observed = [981000000, 981000000] * u.uGal
     >>> corrected = observed + correction.quantity
-    >>> corrected.to_value(u.uGal).round(3).tolist()
+    >>> corrected.m_as(u.uGal).round(3).tolist()
     [980999923.353, 981000011.821]
     >>> correction.metadata["blocks"][0]["step_s"]
     3600

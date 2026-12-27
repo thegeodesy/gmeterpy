@@ -94,15 +94,15 @@ def test_diagnostics_separate_direct_elastic_and_height_terms(atlas, degree):
     area = np.sin(np.pi / 8) / 8
     load = area * (3 - 4j) * np.arange(1, 11)
     response = gravity_response(degree or 0)
-    scale = response.direct[0].value
+    scale = response.direct[0].magnitude
     increment = scale * (2 / (2 + 250 / 6_371_000) ** 2 - 0.5)
     if degree is None:
         surface = scale / 2
         elastic = gravity_weights(2.0, 1, 0) - surface
     else:
         factors = (-1.0) ** response.degree * (2 * response.degree + 1)
-        surface = factors @ response.direct.value
-        elastic = factors @ response.elastic.value
+        surface = factors @ response.direct.magnitude
+        elastic = factors @ response.elastic.magnitude
 
     regular = eot20_harmonics(atlas, **STATION, spherical_harmonic_degree=degree)
     detailed = eot20_harmonics(
@@ -152,7 +152,7 @@ def test_complex_wet_mean_spans_strips_and_uses_spherical_areas(atlas, monkeypat
     # 180° and 90°, the differences in P1 and P2 are -1 and 3/2.
     response = gravity_response(2)
     factors = area * (1 - 2j) * np.array([0, -3, 7.5])
-    spectral = factors @ response.total.value
+    spectral = factors @ response.total.magnitude
     station = dict(STATION, height_above_sea_m=0)
 
     spatial = eot20_harmonics(atlas, **station, mass_policy="wet")
@@ -180,10 +180,10 @@ def test_complex_wet_mean_spans_strips_and_uses_spherical_areas(atlas, monkeypat
         assert abs(row.mass_residual_cm) < 1e-15
         assert row.height_increment_uGal == 0
         assert row.surface_attraction_uGal == pytest.approx(
-            factors @ response.direct.value, abs=1e-14
+            factors @ response.direct.magnitude, abs=1e-14
         )
         assert row.elastic_uGal == pytest.approx(
-            factors @ response.elastic.value, abs=1e-14
+            factors @ response.elastic.magnitude, abs=1e-14
         )
         assert row.gravity_uGal == pytest.approx(spectral, abs=1e-14)
 
@@ -350,8 +350,8 @@ def test_finite_degree_blq_uses_both_greenwich_half_cells(atlas, tmp_path, degre
     # the station at distance 2R + h. Only its direct attraction changes.
     response = gravity_response(degree)
     n = response.degree
-    multiplier = np.sum((-1.0) ** n * (2 * n + 1) * response.total.value)
-    multiplier += response.direct[0].value * (2 / (2 + 250 / 6_371_000) ** 2 - 0.5)
+    multiplier = np.sum((-1.0) ** n * (2 * n + 1) * response.total.magnitude)
+    multiplier += response.direct[0].magnitude * (2 / (2 + 250 / 6_371_000) ** 2 - 0.5)
     area = np.sin(np.pi / 8) / 8
     expected = area * multiplier * (3 - 4j) * np.arange(1, 11)
     output = tmp_path / "finite.blq"

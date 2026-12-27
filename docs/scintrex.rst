@@ -13,7 +13,7 @@ the correction calculated from the header. Values are in mGal.
 
     >>> from pathlib import Path
     >>> from tempfile import TemporaryDirectory
-    >>> from astropy import units as u
+    >>> from thegeodesy import u
     >>> from gmeterpy.meters.scintrex import ScintrexCG5, ScintrexCG6
     >>> def load(meter, text, **options):
     ...     with TemporaryDirectory() as directory:
@@ -45,7 +45,7 @@ terms exposes that reconstruction. The original value remains available.
     ...     "/ DriftDate Start: 2020-01-01\n/ Tide Correction: YES\n"
     ...     "1 01 20 100 .001 0 0 25 2 60 0 00:00:00 0 0 2020-01-02\n",
     ...     use_drift=False, use_tide=False)
-    >>> cg5.native.quantity("g_vendor").to_value(u.mGal).tolist()
+    >>> cg5.native.quantity("g_vendor").m_as(u.mGal).tolist()
     [100.0]
     >>> cg5.native.table.g_result.tolist()
     [98.5]
@@ -92,7 +92,7 @@ example. Omitting the uncertainty leaves it unknown.
     >>> reviewed = trial.accept(first, reason="Stable on arrival")
     >>> reviewed.table.decisions.iloc[0]
     ((False, 'Check settling'), (True, 'Stable on arrival'))
-    >>> bool((reviewed.gravity - loop.gravity).uncertainty.std.value.any())
+    >>> bool((reviewed.gravity - loop.gravity).uncertainty.std.magnitude.any())
     False
 
 Use ``take(ids)`` for a reordered fragment, and ``reject`` to retain an
@@ -150,9 +150,9 @@ scale is fixed.
     >>> fit = fit_relative_loop(confirmed, drift="linear", reference="A")
     >>> fit.points
     ('A', 'B')
-    >>> fit.gravity.nominal.to_value(u.uGal).round(6).tolist()
+    >>> fit.gravity.nominal.m_as(u.uGal).round(6).tolist()
     [0.0, 11.0]
-    >>> round(float(fit.drift_rate.nominal.to_value(u.uGal/u.h)), 6)
+    >>> round(float(fit.drift_rate.nominal.m_as(u.uGal/u.h)), 6)
     1.0
     >>> fit.rank, fit.dof, fit.covariance().shape
     (3, 1, (3, 3))
@@ -188,7 +188,7 @@ orientations equal standard uncertainties and opposite signed effects.
     >>> both = fit.ties([("A", "B"), ("B", "A")])
     >>> both.table.delta_ugal.round(6).tolist()
     [11.0, -11.0]
-    >>> both.covariance().value.round(6).tolist()
+    >>> both.covariance().magnitude.round(6).tolist()
     [[1.0, -1.0], [-1.0, 1.0]]
     >>> fit.closures().gravity is None
     True
@@ -215,9 +215,9 @@ the first from the second removes any common linear drift.
     [-0.8, 1.6]
     >>> checks.contrasts.tolist()
     [[-0.5, 1.0]]
-    >>> checks.gravity.nominal.value.round(6).tolist()
+    >>> checks.gravity.nominal.magnitude.round(6).tolist()
     [2.0]
-    >>> checks.covariance().value.round(6).tolist()
+    >>> checks.covariance().magnitude.round(6).tolist()
     [[2.5]]
 
 The closure is +2 µGal with variance 2.5 µGal². The rate and returns
@@ -296,7 +296,7 @@ window with choices justified by the survey.
 
 .. code-block:: python
 
-   from astropy import units as u
+   from thegeodesy import u
    from gmeterpy.analysis import LoopRevision
    from gmeterpy.meters.scintrex import ScintrexCG6
 
@@ -408,7 +408,7 @@ at a mark so the errors remain correlated.
 
     >>> import pandas as pd
     >>> from gmeterpy.analysis import fit_vertical_survey, transfer_traverse
-    >>> from gmeterpy.uncertainty import Quantity
+    >>> from thegeodesy.metrology import Quantity
     >>> ties = pd.DataFrame(dict(runn=[1, 2], level_1=[0, 0],
     ...                          level_2=[1000, 1000], delta_g=[-301., -299.]))
     >>> def profile(p):
@@ -419,7 +419,7 @@ at a mark so the errors remain correlated.
     ...                              profiles=curves, height=70*u.cm, height_datum="mark")
     >>> at_level.table.transfer_ugal.round(4).tolist()
     [-150.0, -147.0, -147.0, -150.0]
-    >>> round(float(at_level.correction[0].uncertainty.std.value), 6)
+    >>> round(float(at_level.correction[0].uncertainty.std.magnitude), 6)
     0.583095
 
 The two marks have independent synthetic surveys with identical values.
@@ -446,7 +446,7 @@ height transfer unscaled.
     >>> scaled = calibrate_traverse(at_level, [certificate], configuration="field")
     >>> scaled.table.scale_ugal.round(4).tolist()
     [10.0, 10.012, 10.013, 10.003]
-    >>> float(scaled.values.nominal.value[0].round(3))
+    >>> float(scaled.values.nominal.magnitude[0].round(3))
     9860.0
 
 Check the recorded serial and configuration. The end of validity is
@@ -474,7 +474,7 @@ Use a well resolved, independently established span for field calibration.
     >>> line = RelativeSurvey([first], epoch="calibration")
     >>> result = fit_calibration_line(line, standard,
     ...     configurations={first.meter:"field"}, drift="linear")
-    >>> result.factors.nominal.value.round(6).tolist()
+    >>> result.factors.nominal.magnitude.round(6).tolist()
     [1.001]
     >>> result.dof
     0
@@ -540,7 +540,7 @@ original traverse origin. Fixing A to zero defines a local datum.
     >>> solution = design.adjust()
     >>> solution.problem.points, solution.dof
     (('A', 'B'), 2)
-    >>> round(float(solution.parameter("gravity", "A").nominal.value), 4)
+    >>> round(float(solution.parameter("gravity", "A").nominal.magnitude), 4)
     0.0
     >>> bool(9 < solution.ties().table.delta_ugal.iloc[0] < 11)
     True
@@ -626,7 +626,7 @@ inspect the signed effect of using reduced ties instead of readings.
     >>> restored = NetworkRevision.replay([right, left], saved)
     >>> restored.parent.reason, restored.reason
     ('Field selections', 'Test a shorter occupation')
-    >>> bool((restored.compare(trial).covariance().value == 0).all())
+    >>> bool((restored.compare(trial).covariance().magnitude == 0).all())
     True
 
 The JSON recipe needs the original prepared inputs, including selection
@@ -741,7 +741,7 @@ has one return to A. A free slope consumes that check.
     True
     >>> constant = replace(by_setup, drift="none").bind([left, right], epoch="winter")
     >>> check = installation_repeatability(constant)[first.meter, "field"]
-    >>> check.closures.nominal.value.round(5).tolist()
+    >>> check.closures.nominal.magnitude.round(5).tolist()
     [3.0]
     >>> round(check.variance_ugal2, 5)
     3.5
@@ -869,12 +869,12 @@ station level can absorb the entire shift.
     >>> checks = review.table
     >>> affected = checks.loc[checks.point == "B", "id"]
     >>> common = review.bias(affected, 9*u.uGal)
-    >>> common.observable, round(float(common.tie_change.value), 5)
+    >>> common.observable, round(float(common.tie_change.magnitude), 5)
     (False, 9.0)
-    >>> bool(np.max(np.abs(common.residual_change.value)) < 1e-10)
+    >>> bool(np.max(np.abs(common.residual_change.magnitude)) < 1e-10)
     True
     >>> one = review.bias(affected.iloc[0], 9*u.uGal)
-    >>> one.observable, bool(np.isfinite(one.detectable.value))
+    >>> one.observable, bool(np.isfinite(one.detectable.magnitude))
     (True, True)
 
 Inspect ``influence`` for signed sensitivity, ``redundancy`` for the

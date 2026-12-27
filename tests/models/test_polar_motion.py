@@ -8,9 +8,9 @@ import pytest
 from astropy.time import Time
 from astropy.utils import iers
 from erfa import ErfaWarning
+from thegeodesy import u
 
 import gmeterpy.models.polar_motion as pm
-import gmeterpy.units as u
 
 
 def test_get_polar_motion_auto(monkeypatch):
@@ -22,14 +22,15 @@ def test_get_polar_motion_auto(monkeypatch):
     pm_xy = pm.get_polar_motion_auto(time, return_status=True)
     assert len(pm_xy) == 3
     assert pm_xy[-1][0] == "IERS_B"
-    assert np.isfinite(pm_xy[0].value)
-    assert np.isfinite(pm_xy[1].value)
+    assert np.isfinite(pm_xy[0].magnitude)
+    assert np.isfinite(pm_xy[1].magnitude)
 
     # Bulletin B with no status
     pm_xy_without_status = pm.get_polar_motion_auto(time, return_status=False)
     assert len(pm_xy_without_status) == 2
-    np.testing.assert_array_equal(pm_xy_without_status[0], pm_xy[0])
-    np.testing.assert_array_equal(pm_xy_without_status[1], pm_xy[1])
+    for unlabelled, labelled in zip(pm_xy_without_status, pm_xy[:2], strict=True):
+        assert unlabelled.units == labelled.units == u.arcsec
+        np.testing.assert_array_equal(unlabelled.magnitude, labelled.magnitude)
 
     # Out of range
     with pytest.warns(ErfaWarning, match="dubious year"):
@@ -46,4 +47,11 @@ def test_polar_motion_correction():
 
     grav_corr = pm.polar_motion_correction(xp, yp, lat, lon)
 
-    assert grav_corr.round(2) == 2.33 * u.uGal
+    assert round(float(grav_corr.m_as(u.uGal)), 2) == 2.33
+
+
+def test_polar_motion_requires_explicit_angle_units():
+    with pytest.raises(ValueError, match="explicit plane angle"):
+        pm.polar_motion_correction(
+            0.1 * u.dimensionless, 0 * u.arcsec, 45 * u.deg, 0 * u.deg
+        )

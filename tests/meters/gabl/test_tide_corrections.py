@@ -3,8 +3,8 @@
 import numpy as np
 import pandas as pd
 import pytest
+from thegeodesy import u
 
-import gmeterpy.units as u
 from gmeterpy.io import read_prolet
 from gmeterpy.meters.gabl import GABLProject
 

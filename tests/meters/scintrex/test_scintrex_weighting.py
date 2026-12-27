@@ -37,7 +37,7 @@ def test_unequal_duration(prepared, n, m, equal):
     assert base.fit.chi_square is None
     assert base.fit.parameter("gravity", "B").uncertainty.missing
     assert_allclose(
-        base.fit.parameter("gravity", "B").nominal.value, 11.5, atol=1e-8, rtol=0
+        base.fit.parameter("gravity", "B").nominal.magnitude, 11.5, atol=1e-8, rtol=0
     )
     assert_allclose(
         trial.compare(base).table.change_ugal, equal - 11.5, atol=1e-8, rtol=0
@@ -63,7 +63,7 @@ def test_selection_and_override(prepared):
         [item], empty.revise(accept=w.id[:2], reason="restore").recipe()
     )
     assert restored.fit.problem.weighting().equals(w)
-    assert_allclose(restored.compare(base).covariance().value, 0, atol=1e-20)
+    assert_allclose(restored.compare(base).covariance().magnitude, 0, atol=1e-20)
 
     for bad in (0, -1, np.nan, np.inf, True):
         with pytest.raises(ValueError, match="positive"):

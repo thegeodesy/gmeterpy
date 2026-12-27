@@ -2,8 +2,8 @@
 
 import numpy as np
 import pytest
-from astropy import units as u
 from numpy.testing import assert_allclose
+from thegeodesy import u
 
 from gmeterpy.analysis import (
     NetworkDiagnostics,
@@ -55,10 +55,10 @@ def test_installations(prepared):
     ]
     means = review.setup_residuals
     assert_allclose(
-        means.covariance(means).value, average @ residual @ average.T, atol=1e-13
+        means.covariance(means).magnitude, average @ residual @ average.T, atol=1e-13
     )
     assert_allclose(
-        means.nominal.value, review.setups.mean_residual_ugal.dropna(), atol=1e-12
+        means.nominal.magnitude, review.setups.mean_residual_ugal.dropna(), atol=1e-12
     )
     review.readings.loc[0, "point"] = "different"
     assert fit.table.equals(before)

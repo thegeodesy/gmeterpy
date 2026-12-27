@@ -3,8 +3,8 @@
 from functools import lru_cache
 
 import numpy as np
-from astropy import units as u
 from scipy.interpolate import CubicSpline
+from thegeodesy import u
 
 from ._response import gravity_response
 from ._spectral import direct_kernel, surface_kernel
@@ -32,7 +32,7 @@ def _elastic_spline(factors):
 def _response():
     """Reuse the same surface response and its input digests across stations."""
     response = gravity_response(_DEGREE)
-    scale = response.direct[0].to_value(u.uGal / u.cm)
+    scale = response.direct[0].m_as(u.uGal / u.cm)
     factors = response.elastic_factor
     return scale, factors[-1], _elastic_spline(factors), response.source_sha256
 
@@ -126,7 +126,7 @@ def station_components(
     phi, lam = np.deg2rad(latitude), np.deg2rad(longitude)
     east = np.sin((lam - lon) / 2) ** 2
     direct = None if spectrum is None else direct_kernel(phi, lam, lat, lon, spectrum)
-    scale = None if spectrum is None else spectrum.direct[0].to_value(u.uGal / u.cm)
+    scale = None if spectrum is None else spectrum.direct[0].m_as(u.uGal / u.cm)
 
     def components(rows, weights, source_area):
         chord = _chords(phi[rows], lat, east)
@@ -193,7 +193,7 @@ def station_weights(
         else:
             kernel = surface_kernel(phi[rows], lam, lat, lon, spectrum)
             if height_m:
-                scale = spectrum.direct[0].to_value(u.uGal / u.cm)
+                scale = spectrum.direct[0].m_as(u.uGal / u.cm)
                 kernel += scale * _height_increment(chord, height_m)
             weights[rows] = area * kernel
 

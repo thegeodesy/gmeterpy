@@ -5,9 +5,10 @@ from numbers import Integral
 
 import numpy as np
 import pandas as pd
-from astropy import units as u
 from scipy.linalg import solve_triangular
 from scipy.optimize import nnls
+from thegeodesy import u
+from thegeodesy.metrology import magnitude_in
 
 from .variance import VarianceDesign, _readonly
 
@@ -235,7 +236,11 @@ class REMLFit:
         out = []
         for x in grid:
             q = self.estimates.copy()
-            q[idx] = u.Quantity(x, unit=self.design.units[idx]).value
+            q[idx] = (
+                magnitude_in(x, self.design.units[idx])
+                if isinstance(x, u.Quantity)
+                else x
+            )
             if not np.isfinite(q[idx]) or q[idx] < 0:
                 raise ValueError("Invalid profile grid")
             try:
@@ -291,7 +296,7 @@ def fit_reml(design, *, start=None, max_iterations=100):
 
     Examples
     --------
-    >>> from astropy import units as u
+    >>> from thegeodesy import u
     >>> import numpy as np
     >>> from gmeterpy.analysis import variance_design
     >>> d = variance_design([1, 3, 5]*u.uGal, np.ones((3,1)), {"reading": np.eye(3)})

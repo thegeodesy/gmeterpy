@@ -3,8 +3,8 @@
 import numpy as np
 import pandas as pd
 import pytest
-from astropy import units as u
 from numpy.testing import assert_allclose, assert_array_equal
+from thegeodesy import u
 
 from gmeterpy.analysis import LoopRankError, fit_relative_loop
 from gmeterpy.models import VerticalGravityProfile
@@ -20,12 +20,12 @@ def test_symmetric_repeats_and_datum(traverse):
     assert fit.points == ("A", "B", "C")
     assert (fit.rank, fit.dof) == (4, 2)
     assert fit.reference == "A"
-    assert_allclose(fit.gravity.nominal.value, [0, 17, -23], atol=ATOL, rtol=0)
-    assert_allclose(fit.zero.nominal.to_value(u.mGal), 102, atol=ATOL / 1000, rtol=0)
-    assert_allclose(fit.drift_rate.nominal.to_value(u.uGal / u.h), 2, atol=ATOL, rtol=0)
+    assert_allclose(fit.gravity.nominal.magnitude, [0, 17, -23], atol=ATOL, rtol=0)
+    assert_allclose(fit.zero.nominal.m_as(u.mGal), 102, atol=ATOL / 1000, rtol=0)
+    assert_allclose(fit.drift_rate.nominal.m_as(u.uGal / u.h), 2, atol=ATOL, rtol=0)
     assert_allclose(fit.table.residual_ugal, 0, atol=ATOL)
     assert_allclose(
-        fit.gravity.covariance(fit.gravity).value,
+        fit.gravity.covariance(fit.gravity).magnitude,
         [[0, 0, 0], [0, 4, 2], [0, 2, 4]],
         atol=1e-13,
         rtol=0,
@@ -37,10 +37,10 @@ def test_symmetric_repeats_and_datum(traverse):
     other = fit_relative_loop(
         obs.take(reversed(obs.ids)), drift="linear", reference="B"
     )
-    assert_allclose(other.gravity.nominal.value, [-17, 0, -40], atol=ATOL, rtol=0)
+    assert_allclose(other.gravity.nominal.magnitude, [-17, 0, -40], atol=ATOL, rtol=0)
     assert_array_equal(other.covariance(), fit.covariance())
     pd.testing.assert_frame_equal(fit.table, other.table)
-    assert (fit.zero - other.indications[0]).uncertainty.std.value == 0
+    assert (fit.zero - other.indications[0]).uncertainty.std.magnitude == 0
 
 
 @pytest.mark.parametrize("weighting", ["uncertainty", "equal"])
@@ -59,12 +59,12 @@ def test_asymmetric_errors_against_normal_equations(traverse, weighting):
     truth = np.array([102000, 102017, 101977, 2]) + gain @ extra
     projection = np.eye(6) - x @ gain
     residuals = projection @ extra
-    assert_allclose(fit.indications.nominal.value, truth[:3], rtol=0, atol=ATOL)
-    assert_allclose(fit.drift_rate.nominal.value, truth[3], rtol=0, atol=ATOL)
+    assert_allclose(fit.indications.nominal.magnitude, truth[:3], rtol=0, atol=ATOL)
+    assert_allclose(fit.drift_rate.nominal.magnitude, truth[3], rtol=0, atol=ATOL)
     assert_allclose(fit.covariance(), (gain * s) @ (gain * s).T, rtol=0, atol=2e-12)
-    assert_allclose(fit.residuals.nominal.value, residuals, rtol=0, atol=ATOL)
+    assert_allclose(fit.residuals.nominal.magnitude, residuals, rtol=0, atol=ATOL)
     assert_allclose(
-        fit.residuals.covariance(fit.residuals).value,
+        fit.residuals.covariance(fit.residuals).magnitude,
         (projection * s) @ (projection * s).T,
         atol=2e-12,
         rtol=0,
@@ -81,18 +81,18 @@ def test_reviewed_origin_and_no_drift(traverse):
     fit = fit_relative_loop(trial, drift="linear", reference="A")
     assert fit.table.id.tolist() == list(trial.accepted)
     assert fit.table.elapsed_h.tolist() == [1, 2, 3, 4, 5]
-    assert_allclose(fit.zero.nominal.value, 102000.0, atol=ATOL, rtol=0)
+    assert_allclose(fit.zero.nominal.magnitude, 102000.0, atol=ATOL, rtol=0)
 
     fixed = fit_relative_loop(obs, drift="none")
     assert fixed.drift_rate is None
     assert_array_equal(
-        fixed.covariance(), fixed.indications.covariance(fixed.indications).value
+        fixed.covariance(), fixed.indications.covariance(fixed.indications).magnitude
     )
     assert_allclose(
-        fixed.indications.nominal.value, [102005, 102022, 101982], rtol=0, atol=ATOL
+        fixed.indications.nominal.magnitude, [102005, 102022, 101982], rtol=0, atol=ATOL
     )
     assert_allclose(
-        fixed.residuals.nominal.value, [-5, -3, -1, 1, 3, 5], rtol=0, atol=ATOL
+        fixed.residuals.nominal.magnitude, [-5, -3, -1, 1, 3, 5], rtol=0, atol=ATOL
     )
 
 
@@ -135,8 +135,8 @@ def test_geometry_and_signed_transfer(traverse):
     }
     fit = fit_relative_loop(obs, profiles=profiles, height=30 * u.cm, **params)
     assert_allclose(fit.table.transfer_ugal, [-30.0, 0.0, 30.0], rtol=0, atol=1e-12)
-    assert_allclose(fit.drift_rate.nominal.value, 32.0, rtol=0, atol=ATOL)
-    assert_allclose(fit.gravity.nominal.value, [0, 17], rtol=0, atol=ATOL)
+    assert_allclose(fit.drift_rate.nominal.magnitude, 32.0, rtol=0, atol=ATOL)
+    assert_allclose(fit.gravity.nominal.magnitude, [0, 17], rtol=0, atol=ATOL)
     assert "transfer_ugal" not in obs.table
     for change in (
         dict(heights=None),

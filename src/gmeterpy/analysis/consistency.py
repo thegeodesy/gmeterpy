@@ -8,8 +8,7 @@ import numpy as np
 import pandas as pd
 from scipy import sparse
 from scipy.stats import chi2
-
-from gmeterpy.uncertainty import Quantity, propagate
+from thegeodesy.metrology import Quantity, propagate
 
 from .differences import OccupationDifferences
 
@@ -76,7 +75,7 @@ def consistency(visits, reference):
     # Prefer a precise reference to avoid inducing a large common component
     # in every contrast. Stable labels make offline load order immaterial.
     if reference is None:
-        std = visits.gravity.uncertainty.known_std.value
+        std = visits.gravity.uncertainty.known_std.magnitude
         reference = min(zip(std, visits, strict=True))[1]
     if not isinstance(reference, str) or reference not in visits:
         raise KeyError(f"Unknown reference visit {reference!r}")
@@ -86,7 +85,7 @@ def consistency(visits, reference):
     if missing := delta.uncertainty.missing:
         raise ValueError(f"Unresolved contrast uncertainty: {', '.join(missing)}")
 
-    covariance = contrasts.covariance().value
+    covariance = contrasts.covariance().magnitude
     if not np.isfinite(covariance).all():
         raise ValueError("Nonfinite contrast covariance")
     scale = np.sqrt(np.diag(covariance))
@@ -101,14 +100,14 @@ def consistency(visits, reference):
     except np.linalg.LinAlgError as exc:
         raise ValueError(message) from exc
     with np.errstate(over="ignore", invalid="ignore"):
-        z = np.linalg.solve(root, delta.nominal.value / scale)
+        z = np.linalg.solve(root, delta.nominal.magnitude / scale)
         cost = float(z @ z)
     if not np.isfinite(cost):
         raise ValueError("Nonfinite common-gravity statistic")
 
     # For d = g_other − g_ref, minimize var(g_ref + wᵀd) by solving
     # C_d w = −cov(d, g_ref). Keep differences small throughout.
-    cross = delta.covariance(visits.gravity).value
+    cross = delta.covariance(visits.gravity).magnitude
     labels = list(visits)
     fixed = np.flatnonzero(~np.any(cross, axis=0))
     if len(fixed):
@@ -122,18 +121,21 @@ def consistency(visits, reference):
         origin = visits[reference].gravity
         rhs = np.linalg.solve(root, -cross[:, labels.index(reference)] / scale)
         weights = np.linalg.solve(root.T, rhs) / scale
-        change = propagate(weights @ delta.nominal, (delta, sparse.csr_matrix(weights)))
+        change = propagate(
+            (weights @ delta.nominal.magnitude) * delta.nominal.units,
+            (delta, sparse.csr_matrix(weights)),
+        )
         fitted = origin + change
         residuals = (visits.gravity - origin) - change
         by_name = dict(zip(names, weights, strict=True))
         by_name[reference] = 1 - weights.sum()
 
-    values = residuals.nominal.value
-    std = residuals.uncertainty.std.value
+    values = residuals.nominal.magnitude
+    std = residuals.uncertainty.std.magnitude
     table = pd.DataFrame(
         dict(
             weight=[by_name[name] for name in visits],
-            gravity_ugal=visits.gravity.nominal.value,
+            gravity_ugal=visits.gravity.nominal.magnitude,
             residual_ugal=values,
             residual_std_ugal=std,
             standardized=np.divide(

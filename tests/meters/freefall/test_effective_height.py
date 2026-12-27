@@ -4,8 +4,8 @@ Test finite speed of light corrections module.
 """
 
 import numpy as np
+from thegeodesy import u
 
-import gmeterpy.units as u
 from gmeterpy.meters.freefall.effective_height import (
     free_fall_effective_measurement_height,
     tod_to_t0_distance,
@@ -26,7 +26,7 @@ def test_free_fall_effective_measurement_height():
     # test units
     assert isinstance(h_eff, u.Quantity)
 
-    np.testing.assert_array_almost_equal(h_eff.value, h_eff_ref.value)
+    np.testing.assert_array_almost_equal(h_eff.magnitude, h_eff_ref.magnitude)
 
 
 def test_tod_to_t0_distance():
@@ -42,4 +42,4 @@ def test_tod_to_t0_distance():
     # test units
     assert isinstance(h0, u.Quantity)
 
-    np.testing.assert_array_almost_equal(h0.value, h0_ref.value)
+    np.testing.assert_array_almost_equal(h0.magnitude, h0_ref.magnitude)

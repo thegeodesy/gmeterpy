@@ -5,9 +5,9 @@ from dataclasses import FrozenInstanceError, replace
 import numpy as np
 import pandas as pd
 import pytest
-from astropy import units as u
+from thegeodesy import u
+from thegeodesy.metrology import Quantity
 
-from gmeterpy import Quantity
 from gmeterpy.meters.gabl import (
     GABLProject,
     GABLRevision,
@@ -18,7 +18,7 @@ from gmeterpy.models import VerticalGravityProfile
 
 KEY = ("first", 1, 2)
 BAD = ("first", 1, 12)
-MMHG = u.cds.mmHg
+MMHG = u.mmHg
 
 
 def test_snapshot_detaches_caller_data_and_result_views(fitted_project):
@@ -52,7 +52,7 @@ def test_snapshot_detaches_caller_data_and_result_views(fitted_project):
     assert base.project.meta["notes"] == ["field"]
     pd.testing.assert_frame_equal(before, base.drop_review)
     assert set(base.inputs.corrections) == {"c_polar"}
-    assert base.estimate().statistical_error.value > 0
+    assert base.estimate().statistical_error.magnitude > 0
     assert base.estimate().uncertainty_budget.known_std == std
     with pytest.raises(FrozenInstanceError):
         base.record.reason = "changed"
@@ -83,7 +83,9 @@ def test_siblings_reversals_and_recorded_operator_reasons(fitted_project):
     back.decision_history["reason"] = "edited"
     assert first.decision_history.reason.item() == "Impact"
     assert back.gravity == base.gravity
-    assert back.estimate().compare(base.estimate()).uncertainty_budget.std.value == 0
+    assert (
+        back.estimate().compare(base.estimate()).uncertainty_budget.std.magnitude == 0
+    )
 
     existing = first.project.snapshot()
     assert existing.decision_history.reason.item() == "Impact"
@@ -120,7 +122,7 @@ def test_pressure_inherits_only_unreplaced_sources(fitted_project):
     assert revised.gravity == base.gravity
     assert revised.estimate().compare(
         base.estimate()
-    ).uncertainty_budget.std.value == pytest.approx(0.03, abs=1e-15)
+    ).uncertainty_budget.std.magnitude == pytest.approx(0.03, abs=1e-15)
 
     other = base.revise_pressure(
         baro_factor=0.4 * u.uGal / MMHG, reason="Alternative coefficient"
@@ -159,7 +161,7 @@ def test_profile_replacement_does_not_reuse_calibration_by_degree(fitted_project
     )
     # A common slope acts over the 0.1 m difference, plus 1 mm on the old target.
     delta = higher.estimate().compare(assessed.estimate())
-    assert delta.uncertainty_budget.std.value == pytest.approx(
+    assert delta.uncertainty_budget.std.magnitude == pytest.approx(
         np.hypot(0.2, 0.3), abs=1e-14
     )
     replacement = replace(profile, coefficients=(0, -310))

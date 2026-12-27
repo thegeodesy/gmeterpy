@@ -3,13 +3,13 @@
 import numpy as np
 import pandas as pd
 import pytest
-from astropy import units as u
 from astropy.time import Time
+from thegeodesy import u
+from thegeodesy.metrology import Quantity
 
-from gmeterpy import Quantity
 from gmeterpy.meters.gabl import PressureSeries, UncertaintyInputs
 
-MMHG = u.cds.mmHg
+MMHG = u.mmHg
 START = pd.Timestamp("2025-01-01")
 KNOTS = pd.date_range(START, periods=2, freq="1min")
 
@@ -24,18 +24,18 @@ def test_repeated_targets_and_covariance_from_three_shared_sources():
     w = np.array([[0.25, 0.75], [0.75, 0.25], [0.75, 0.25], [1, 0], [0, 1]])
     cov = np.diag([4.0, 16.0]) + 0.3**2
 
-    np.testing.assert_array_equal(aligned.nominal.value, [755, 745, 745, 740, 760])
+    np.testing.assert_array_equal(aligned.nominal.magnitude, [755, 745, 745, 740, 760])
     # Two matrix products and the sum of a shared calibration path.
     np.testing.assert_allclose(
-        aligned.covariance(aligned).value, w @ cov @ w.T, rtol=2e-15
+        aligned.covariance(aligned).magnitude, w @ cov @ w.T, rtol=2e-15
     )
     np.testing.assert_allclose(
-        aligned.covariance(samples).value, w @ np.diag([4.0, 16.0]), atol=1e-15
+        aligned.covariance(samples).magnitude, w @ np.diag([4.0, 16.0]), atol=1e-15
     )
-    assert (aligned[1] - aligned[2]).uncertainty.std.value == 0
+    assert (aligned[1] - aligned[2]).uncertainty.std.magnitude == 0
 
     again = series.align(epochs[::-1], max_gap=60 * u.s)
-    np.testing.assert_array_equal((again[::-1] - aligned).uncertainty.std.value, 0)
+    np.testing.assert_array_equal((again[::-1] - aligned).uncertainty.std.magnitude, 0)
 
 
 def test_utc_leap_second_and_exact_knots_beside_a_gap():
@@ -45,17 +45,17 @@ def test_utc_leap_second_and_exact_knots_beside_a_gap():
     )
     series = PressureSeries(times[[0, 2]], [990.0, 992.0] * u.hPa)
     values = series.align(times.tai, max_gap=2 * u.s)
-    np.testing.assert_array_equal(values.nominal.value, [990, 991, 992])
+    np.testing.assert_array_equal(values.nominal.magnitude, [990, 991, 992])
 
     with pytest.raises(ValueError, match="max_gap"):
         series.align(times, max_gap=1 * u.s)
     endpoints = series.align(times[[2, 0]], max_gap=1 * u.ns)
-    np.testing.assert_array_equal(endpoints.nominal.value, [992, 990])
+    np.testing.assert_array_equal(endpoints.nominal.magnitude, [992, 990])
 
     single = PressureSeries(times[:1], Quantity([740.0] * MMHG))
     exact = single.align(times[[0, 0]], max_gap=1 * u.s)
     assert exact.uncertainty.missing
-    assert (exact[0] - exact[1]).uncertainty.std.value == 0
+    assert (exact[0] - exact[1]).uncertainty.std.magnitude == 0
 
 
 def test_nanosecond_spacing_relative_to_distant_origin_and_timezone_conversion():
@@ -63,7 +63,7 @@ def test_nanosecond_spacing_relative_to_distant_origin_and_timezone_conversion()
     knots = local[::2].insert(0, pd.Timestamp("2000-01-01", tz=local.tz))
     series = PressureSeries(knots, [750.0, 751.0, 752.0] * MMHG)
     result = series.align(pd.date_range(START, periods=3, freq="ns"), max_gap=2 * u.ns)
-    np.testing.assert_array_equal(result.nominal.value, [751.0, 751.5, 752.0])
+    np.testing.assert_array_equal(result.nominal.magnitude, [751.0, 751.5, 752.0])
     with pytest.raises(ValueError, match="bracket"):
         series.align(local[-1:] + pd.Timedelta(nanoseconds=1), max_gap=5 * u.s)
 

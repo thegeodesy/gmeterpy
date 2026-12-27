@@ -5,9 +5,9 @@ from dataclasses import replace
 import numpy as np
 import pandas as pd
 import pytest
-from astropy import units as u
+from thegeodesy import u
+from thegeodesy.metrology import Quantity
 
-from gmeterpy import Quantity
 from gmeterpy.meters.gabl import GABLDiagnostics, GABLRevision
 
 
@@ -40,14 +40,14 @@ def test_physical_membership_utc_and_covariance(layered_revision):
         design /= shares[:, None]
         # Binary64 rounding in gravity near 1e9 µGal and unit-scale covariance.
         np.testing.assert_allclose(
-            level.gravity.nominal.value, design @ active.g_result, atol=5e-7, rtol=0
+            level.gravity.nominal.magnitude, design @ active.g_result, atol=5e-7, rtol=0
         )
-        expected = design @ raw.covariance(raw).value @ design.T
+        expected = design @ raw.covariance(raw).magnitude @ design.T
         np.testing.assert_allclose(
-            level.covariance().value, expected, atol=1e-14, rtol=0
+            level.covariance().magnitude, expected, atol=1e-14, rtol=0
         )
         np.testing.assert_allclose(
-            shares @ table.gravity_ugal, rev.gravity.value, atol=5e-7, rtol=0
+            shares @ table.gravity_ugal, rev.gravity.magnitude, atol=5e-7, rtol=0
         )
         assert table.accepted.sum() == 48 and table.recorded.sum() == 60
 

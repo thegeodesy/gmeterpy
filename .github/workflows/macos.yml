@@ -6,8 +6,6 @@ on:
       - "src/gmeterpy/models/**"
       - "tests/models/**"
       - "src/gmeterpy/__init__.py"
-      - "src/gmeterpy/constants.py"
-      - "src/gmeterpy/units.py"
       - "pyproject.toml"
       - ".github/workflows/**"
       - ".github/scripts/**"

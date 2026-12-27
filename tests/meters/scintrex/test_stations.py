@@ -3,8 +3,8 @@
 import numpy as np
 import pandas as pd
 import pytest
-from astropy import units as u
 from numpy.testing import assert_allclose
+from thegeodesy import u
 
 from gmeterpy.survey import RelativeObservations, RelativeReadings
 

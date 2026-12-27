@@ -2,13 +2,13 @@
 
 import numpy as np
 import pytest
-from astropy import units as u
 from numpy.testing import assert_allclose
 from scipy.linalg import block_diag
+from thegeodesy import u
+from thegeodesy.metrology import Quantity
 
 from gmeterpy.analysis import RelativeGravityModel, scintrex_variances, variance_design
 from gmeterpy.meters.scintrex import NoiseRecord, ScintrexCG6, apply_noise
-from gmeterpy.uncertainty import Quantity
 
 
 @pytest.mark.parametrize(
@@ -70,11 +70,11 @@ def test_covariance_and_rank(prepared):
     design = model.bind([b, a], epoch="test")
     d = scintrex_variances(design)
     assert d.rank == 4 and not d.unresolved
-    shared = design.values.nominal.value * 1e-5
+    shared = design.values.nominal.magnitude * 1e-5
     assert_allclose(d.fixed, np.outer(shared, shared))
     assert_allclose(
-        d.covariance({k: int(k[-1] == "reading") for k in d.labels}).value,
-        design.values.covariance(design.values).value,
+        d.covariance({k: int(k[-1] == "reading") for k in d.labels}).magnitude,
+        design.values.covariance(design.values).magnitude,
     )
 
     r = NoiseRecord(
@@ -94,9 +94,13 @@ def test_covariance_and_rank(prepared):
     )
     start = dict(zip(study.labels, [1, 4 * u.uGal**2, 1], strict=True))
     cov = study.covariance(start)
-    assert_allclose(cov.value, assigned.values.covariance(assigned.values).value)
+    assert_allclose(
+        cov.magnitude, assigned.values.covariance(assigned.values).magnitude
+    )
     start[study.labels[0]] = 4
-    assert_allclose((study.covariance(start) - cov).value, 3 * np.eye(9), atol=1e-11)
+    assert_allclose(
+        (study.covariance(start) - cov).magnitude, 3 * np.eye(9), atol=1e-11
+    )
 
 
 def test_dependent_shapes_and_validation(prepared):
@@ -139,7 +143,7 @@ def test_multiplier_scaling_and_exact_contrasts():
     assert design.unresolved == ("large", "small")
     assert design.estimable({"large": 1e16, "small": 1})
     assert_allclose(
-        design.covariance({"large": 1e-16, "small": 1e-6 * u.mGal**2}).value, 2 * q
+        design.covariance({"large": 1e-16, "small": 1e-6 * u.mGal**2}).magnitude, 2 * q
     )
 
 

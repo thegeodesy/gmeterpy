@@ -6,11 +6,11 @@ from dataclasses import dataclass, field, replace
 from numbers import Integral
 
 import pandas as pd
-from astropy import units as u
+from thegeodesy import u
+from thegeodesy.metrology import Quantity, QuantityState
 
 from gmeterpy.models import VerticalGravityProfile
 from gmeterpy.survey.relative import RelativeObservations, _label
-from gmeterpy.uncertainty import Quantity, QuantityState
 
 from .differences import _GravitySeries
 from .loop_differences import _standard_errors
@@ -45,8 +45,10 @@ class LoopComparison(_GravitySeries):
         """Return the two estimates, signed change and its standard uncertainty."""
         table = pd.DataFrame(self.pairs, columns=["start", "end"])
         for name, result in (("before", self.before), ("after", self.after)):
-            table[name + "_ugal"] = result.fit.ties(self.pairs).gravity.nominal.value
-        table["change_ugal"] = self.gravity.nominal.value
+            table[name + "_ugal"] = result.fit.ties(
+                self.pairs
+            ).gravity.nominal.magnitude
+        table["change_ugal"] = self.gravity.nominal.magnitude
         table["std_ugal"] = _standard_errors(self.gravity)
         return table
 
@@ -88,7 +90,7 @@ def _same_readings(a, b):
         return False
     difference = a.gravity - b.gravity[positions]
     state = QuantityState.capture(difference)
-    return not state.nominal.value.any() and not any(
+    return not state.nominal.magnitude.any() and not any(
         effect.data.any() for effect in state.effects
     )
 
@@ -149,14 +151,14 @@ class LoopRevision:
             Inverse-variance weights by default.
         reference : str, optional
             Fixed local datum, defaulting to the first accepted point.
-        heights : mapping of int to astropy.units.Quantity, optional
+        heights : mapping of int to pint.Quantity, optional
             Fixed sensor heights by setup, positive up. Include any setup
             that might be reinstated later.
         height_datum : str, optional
             Required local height origin for declared heights.
         profiles : mapping of str to VerticalGravityProfile, optional
             Fixed profiles keyed by point, as in ``fit_relative_loop``.
-        height : astropy.units.Quantity, optional
+        height : pint.Quantity, optional
             Reporting height when transferring with profiles.
 
         Returns

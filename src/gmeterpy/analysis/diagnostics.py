@@ -4,8 +4,7 @@ from dataclasses import dataclass
 
 import numpy as np
 import pandas as pd
-
-from gmeterpy.uncertainty import Quantity
+from thegeodesy.metrology import Quantity
 
 from ._linear import transform
 from .loop_differences import _standard_errors

@@ -9,14 +9,13 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 import pytest
-from astropy import units as u
+from thegeodesy import u
+from thegeodesy.metrology import Quantity, QuantityState, SourceRegistry
 
-from gmeterpy import Quantity
 from gmeterpy.analysis import AbsoluteOccupation, Occupations
 from gmeterpy.meters.freefall import FreeFallDrop
 from gmeterpy.meters.gabl import GABLProject, GABLRevision, UncertaintyInputs
 from gmeterpy.models import Measurement, VerticalGravityProfile
-from gmeterpy.uncertainty import QuantityState, SourceRegistry
 
 CONVENTIONS = dict(
     point="bolt", instrument="M1", tide_system="zero tide", correction_basis="survey"
@@ -45,16 +44,16 @@ def test_supplied_observation_preserves_measurement_semantics():
     assert value.height == 1.3 * u.m
     assert value.gravity.nominal == 981000000 * u.uGal
     # Allow binary64 rounding in the mGal to µGal scale factor.
-    assert value.statistical_error.to_value(u.uGal) == pytest.approx(2, abs=1e-15)
+    assert value.statistical_error.m_as(u.uGal) == pytest.approx(2, abs=1e-15)
     assert value.gravity.uncertainty.missing == ("reported gravity",)
     assert value.revision is None and value.observation_ids == ()
 
     shared = Quantity(981000 * u.mGal, uncertainty=0.002)
     a = report(gravity=shared, statistical_error=3 * u.uGal)
     b = report(gravity=shared, start=a.end, acquisition_id="day-2")
-    assert a.gravity.uncertainty.std.value == pytest.approx(2)
-    assert a.gravity.covariance(b.gravity).to_value(u.uGal**2) == pytest.approx(4)
-    assert (a.gravity - b.gravity).uncertainty.std.value == 0
+    assert a.gravity.uncertainty.std.magnitude == pytest.approx(2)
+    assert a.gravity.covariance(b.gravity).m_as(u.uGal**2) == pytest.approx(4)
+    assert (a.gravity - b.gravity).uncertainty.std.magnitude == 0
 
 
 def test_tide_system_checks_provider_metadata(fitted_project):
@@ -113,7 +112,7 @@ def test_gabl_observation_uses_original_provenance_and_full_interval(
     assert observation.gravity.uncertainty.table().equals(
         result.uncertainty_budget.table()
     )
-    assert (observation.gravity - result.gravity).uncertainty.std.value == 0
+    assert (observation.gravity - result.gravity).uncertainty.std.magnitude == 0
 
 
 @pytest.mark.parametrize(
@@ -166,9 +165,9 @@ def test_visits_keep_order_scatter_and_controlled_covariance():
 
     assert list(visits) == ["second", "first"]
     assert visits["first"] is a
-    np.testing.assert_array_equal(visits.gravity.nominal.value, [12, 10])
+    np.testing.assert_array_equal(visits.gravity.nominal.magnitude, [12, 10])
     np.testing.assert_array_equal(
-        visits.gravity.covariance(visits.gravity).value, [[5, 4], [4, 5]]
+        visits.gravity.covariance(visits.gravity).magnitude, [[5, 4], [4, 5]]
     )
     frame = visits.table
     assert list(frame.index) == list(visits)
@@ -271,8 +270,8 @@ def small_visit(count, day, common, *, variable=False):
     settings = UncertaintyInputs(
         laser_scale=1,
         clock_scale=1,
-        barometer=0 * u.cds.mmHg,
-        baro_factor=0 * u.uGal / u.cds.mmHg,
+        barometer=0 * u.mmHg,
+        baro_factor=0 * u.uGal / u.mmHg,
         setup_errors=0 * u.m,
         profile_errors=[0] * u.uGal,
         drop_ids=tuple(level.drop_review.id),
@@ -292,7 +291,7 @@ def test_common_unknown_crosses_independent_fits_with_unequal_drop_counts():
     assert b.revision.replay().matches
     assert a.gravity.uncertainty.missing == ("reference",)
     assert visits.difference("a", "b").uncertainty.missing == ()
-    assert visits.differences().covariance().value.item() > 0
+    assert visits.differences().covariance().magnitude.item() > 0
     assert visits.source_table("a", "b").set_index("source").loc["reference", "cancels"]
 
     for other in (
@@ -327,7 +326,7 @@ def test_saved_report_preserves_missing_terms_and_mixed_sources(tmp_path):
     assert restored.observation_ids == supplied.observation_ids
     assert restored.statistical_error == supplied.statistical_error
     assert visits.difference("A", "B").uncertainty.missing == ("reading",)
-    assert visits.covariance(known_only=True).value[0, 1] == 4
+    assert visits.covariance(known_only=True).magnitude[0, 1] == 4
     with pytest.raises(ValueError, match="no fitted"):
         visits.with_revision("A", fitted.revision)
 
@@ -400,9 +399,9 @@ def test_changes_cancel_unchanged_sources_before_projecting_pairs():
     change = after.changes_from(before)
     reverse = after.changes_from(before, iter([("B", "A")]))
 
-    assert change.nominal.value.tolist() == [1]
-    assert change.uncertainty.std.value.tolist() == [1]
-    assert change.covariance(reverse).value.tolist() == [[-1]]
+    assert change.nominal.magnitude.tolist() == [1]
+    assert change.uncertainty.std.magnitude.tolist() == [1]
+    assert change.covariance(reverse).magnitude.tolist() == [[-1]]
 
 
 def test_three_saved_visits_in_offline_interpreters(tmp_path):
@@ -421,7 +420,7 @@ def test_three_saved_visits_in_offline_interpreters(tmp_path):
     # The rows are B - A, C - A, C - B. Allow binary64 summation error
     # from the two different projection orders in µGal².
     design = np.array([[-1, 1, 0], [-1, 0, 1], [0, -1, 1]])
-    expected = design @ visits.covariance().value @ design.T
+    expected = design @ visits.covariance().magnitude @ design.T
     client = Path(__file__).with_name("comparison_client.py").resolve()
     for order in (paths, paths[::-1]):
         completed = subprocess.run(
@@ -436,7 +435,7 @@ def test_three_saved_visits_in_offline_interpreters(tmp_path):
 
         assert result["order"] == [p.name for p in order]
         np.testing.assert_array_equal(
-            result["gravity"], design @ visits.gravity.nominal.value
+            result["gravity"], design @ visits.gravity.nominal.magnitude
         )
         np.testing.assert_allclose(result["covariance"], expected, atol=1e-13, rtol=0)
         effects = np.asarray(result["changes"])

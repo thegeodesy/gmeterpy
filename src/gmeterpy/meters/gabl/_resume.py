@@ -8,6 +8,7 @@ from uuid import UUID
 
 import numpy as np
 import pandas as pd
+from thegeodesy.metrology import SourceRegistry
 
 from gmeterpy.io import _gabl
 from gmeterpy.meters.freefall import FreeFallDrop, FreeFallDropResults
@@ -16,7 +17,6 @@ from gmeterpy.meters.gabl.core import GABLProject, GABLSet, _ReductionSettings
 from gmeterpy.meters.gabl.parser import _DropSource
 from gmeterpy.meters.gabl.revision import GABLRevision
 from gmeterpy.meters.gabl.state import _PROVIDERS, GABLFittedState
-from gmeterpy.uncertainty import SourceRegistry
 
 
 class _Regression:
@@ -237,9 +237,9 @@ def _validate_step(state, row, parent, previous, seen):
         or estimate.input_ids != tuple(state.drop_review.id)
         or estimate.drop_ids != selected
         or estimate.weights != tuple(state.drop_review.weight)
-        or estimate.gravity.nominal.value != record.gravity_ugal
+        or estimate.gravity.nominal.magnitude != record.gravity_ugal
         or not np.array_equal(
-            estimate.drop_gravity.nominal.value,
+            estimate.drop_gravity.nominal.magnitude,
             state.contributions.loc[state.contributions.accepted, "g_result"],
         )
     ):

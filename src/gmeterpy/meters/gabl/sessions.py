@@ -7,9 +7,8 @@ from itertools import combinations
 
 import numpy as np
 import pandas as pd
-
-import gmeterpy.units as u
-from gmeterpy.uncertainty import Quantity
+from thegeodesy import u
+from thegeodesy.metrology import Quantity
 
 
 @dataclass(frozen=True, eq=False)
@@ -71,7 +70,7 @@ class SessionEffects:
 
 def _standard_errors(values):
     return [
-        np.nan if (budget := values[i].uncertainty).missing else budget.std.value
+        np.nan if (budget := values[i].uncertainty).missing else budget.std.magnitude
         for i in range(values.nominal.size)
     ]
 
@@ -82,7 +81,7 @@ def _trend(delta, hours):
         return None, "no time separation", None
     if delta.uncertainty.missing:
         return None, "unresolved contrast uncertainty", None
-    covariance = delta.covariance(delta).value
+    covariance = delta.covariance(delta).magnitude
     if not np.isfinite(covariance).all():
         return None, "nonfinite contrast covariance", None
     scale = np.sqrt(np.diag(covariance))
@@ -104,7 +103,7 @@ def _trend(delta, hours):
     except np.linalg.LinAlgError:
         return None, "singular contrast covariance", None
     slope = (delta * (weights / u.h)).mean() * len(hours)
-    residual = delta.nominal.value - slope.nominal.value * hours
+    residual = delta.nominal.magnitude - slope.nominal.magnitude * hours
     whitened = np.linalg.solve(root, residual / scale)
     cost = whitened @ whitened
     return slope, "estimated", float(cost)
@@ -122,7 +121,7 @@ def session_effects(diagnostics):
     means = diagnostics.bearings.gravity
     bearing_index = {key: i for i, key in enumerate(bearings.id)}
     offsets = values - means[[bearing_index[name] for name in sessions.bearing]]
-    sessions["offset_ugal"] = offsets.nominal.value
+    sessions["offset_ugal"] = offsets.nominal.magnitude
     sessions["offset_std_ugal"] = _standard_errors(offsets)
 
     rows, changes, basis = [], [], []
@@ -168,7 +167,7 @@ def session_effects(diagnostics):
             dof = len(basis) - 1
             adjusted = delta - slope * (table.elapsed_h.to_numpy() * u.h)
     for vector, name in ((delta, "delta"), (adjusted, "adjusted")):
-        table[name + "_ugal"] = np.nan if vector is None else vector.nominal.value
+        table[name + "_ugal"] = np.nan if vector is None else vector.nominal.magnitude
         table[name + "_std_ugal"] = (
             np.nan if vector is None else _standard_errors(vector)
         )

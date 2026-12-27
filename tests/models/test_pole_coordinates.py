@@ -2,10 +2,11 @@
 
 import numpy as np
 import pytest
-from astropy import units as u
+from astropy import units as astro_units
 from astropy.time import Time
 from astropy.utils import iers
 from astropy.utils.masked import Masked
+from thegeodesy import u
 
 from gmeterpy import models
 from gmeterpy.models._earth_orientation import final_earth_orientation
@@ -26,9 +27,12 @@ def test_final_coordinates_and_tides_share_the_source(monkeypatch):
 
     assert labels == ["IERS_B"] * 3
     for angle, expected in zip((xp, yp), reference, strict=True):
-        assert angle.quantity.unit == u.arcsec
+        assert angle.quantity.units == u.arcsec
         np.testing.assert_allclose(
-            angle.quantity.value, expected.to_value(u.arcsec), atol=1e-12, rtol=0
+            angle.quantity.magnitude,
+            expected.to_value(astro_units.arcsec),
+            atol=1e-12,
+            rtol=0,
         )
         assert angle.metadata["earth_orientation"] == tide.metadata["earth_orientation"]
         assert (
@@ -45,7 +49,7 @@ def test_julian_dates_and_midpoint():
     grids = get_polar_motion(midnight.jd + np.array([[0, 0.5], [1, 0.5]]))
 
     for angle, grid in zip((xp, yp), grids, strict=True):
-        assert angle.quantity.isscalar and angle.quantity == grid.quantity[0, 0]
+        assert angle.quantity.ndim == 0 and angle.quantity == grid.quantity[0, 0]
         grid = grid.quantity
         assert grid.shape == (2, 2)
         assert grid[0, 1] == grid[1, 1] == (grid[0, 0] + grid[1, 0]) / 2
@@ -57,8 +61,8 @@ def test_pole_coverage():
     last = Time(table.days[-1])
 
     assert get_polar_motion(first)[0].quantity == table.x[0] * u.arcsec
-    assert get_polar_motion(last - 1 * u.ns)[1].quantity.isscalar
-    for outside in (first - 1 * u.s, last, last + 1 * u.day):
+    assert get_polar_motion(last - 1 * astro_units.ns)[1].quantity.ndim == 0
+    for outside in (first - 1 * astro_units.s, last, last + 1 * astro_units.day):
         with pytest.raises(ValueError, match="IERS B"):
             get_polar_motion(outside, return_status=True)
 
@@ -82,6 +86,6 @@ def test_model_export_and_correction_sign():
 
     result = polar_motion_correction(*angles, 45 * u.deg, [0, 90] * u.deg)
 
-    assert result.unit == u.uGal
+    assert result.units == u.uGal
     assert result[0] < 0 * u.uGal
     assert result[1] == -result[0]

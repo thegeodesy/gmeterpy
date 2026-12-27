@@ -3,7 +3,7 @@
 import numpy as np
 import pandas as pd
 import pytest
-from astropy import units as u
+from thegeodesy import u
 
 from gmeterpy.meters.gabl import GABLProject
 from gmeterpy.models import VerticalGravityProfile
@@ -45,7 +45,7 @@ def test_review_reinstates_sigma_and_reverses_without_rescreening(fitted_project
     )
     pd.testing.assert_series_equal(restored.drop_review.reason, before.reason)
     assert (
-        restored.estimate().compare(project.estimate()).uncertainty_budget.std.value
+        restored.estimate().compare(project.estimate()).uncertainty_budget.std.magnitude
         == 0
     )
     rows["accepted"] = True
@@ -64,7 +64,7 @@ def test_review_by_id_through_transfer_pressure_and_split(fitted_project):
     trial = project.revise_screening(
         reject=GOOD, reinstate=EXCLUDED, reason="Field log"
     )
-    revised = trial.revise_pressure(751 * u.cds.mmHg)
+    revised = trial.revise_pressure(751 * u.mmHg)
     assert revised.reference_height == 1.2 * u.m
     for result in (trial, revised, revised.reprocess()):
         assert result.drop_review.query("reason=='rejected'").id.tolist() == [GOOD]

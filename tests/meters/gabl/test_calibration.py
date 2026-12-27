@@ -5,9 +5,9 @@ from dataclasses import replace
 import numpy as np
 import pandas as pd
 import pytest
-from astropy import units as u
+from thegeodesy import u
+from thegeodesy.metrology import Quantity
 
-from gmeterpy import Quantity
 from gmeterpy.meters.freefall.effective_height import (
     free_fall_effective_measurement_height,
 )
@@ -21,7 +21,7 @@ from gmeterpy.models import VerticalGravityProfile
 BEGIN = "2025-01-01T00:00:00Z"
 CHANGE = "2025-01-01T01:00:06+01:00"
 END = "2025-01-01T00:00:12"
-PRESSURE = u.cds.mmHg
+PRESSURE = u.mmHg
 FACTOR = u.uGal / PRESSURE
 
 
@@ -126,9 +126,9 @@ def test_correlated_reissue_changes_only_the_assessment(fitted_project):
     delta = revised.estimate().compare(old.estimate())
     terms = fitted_project.correction_summary
     response = 2 * terms["g"] + 3 * terms["c_dop"]
-    assert delta.gravity.nominal.value == 0
+    assert delta.gravity.nominal.magnitude == 0
     # Only 40% of the original error remains in the difference.
-    assert delta.uncertainty_budget.std.value == pytest.approx(
+    assert delta.uncertainty_budget.std.magnitude == pytest.approx(
         abs(response) * np.hypot(0.4 * 5e-10, 3e-10), abs=1e-14
     )
     assert old.calibration_assignments.version.unique().tolist() == ["1"]
@@ -139,7 +139,7 @@ def test_correlated_reissue_changes_only_the_assessment(fitted_project):
         schedule(certificate(version="3")), replace_existing=True, reason="New standard"
     )
     change = independent.estimate().compare(old.estimate())
-    assert change.uncertainty_budget.std.value == pytest.approx(
+    assert change.uncertainty_budget.std.magnitude == pytest.approx(
         abs(response) * np.sqrt(2) * 5e-10, abs=1e-14
     )
 
@@ -167,7 +167,7 @@ def test_clock_certificate_propagates_through_effective_height(fitted_project):
         distance = free_fall_effective_measurement_height(
             speed * ratio, duration / ratio
         )
-        return distance.to_value(u.m).reshape(2, 12).mean(axis=1)
+        return distance.m_as(u.m).reshape(2, 12).mean(axis=1)
 
     # Differentiate only this small term. A step near the cube root of
     # machine epsilon balances truncation and roundoff in a central difference.
@@ -197,7 +197,7 @@ def test_schedules_follow_epochs_and_error_vectors_follow_ids(fitted_project):
         (terms["g"] + 2 * terms["c_dop"]) * 1e-9, abs=1e-14
     )
     np.testing.assert_array_equal(
-        result.pressure.uncertainty.std.value, np.arange(24, 0, -1)
+        result.pressure.uncertainty.std.magnitude, np.arange(24, 0, -1)
     )
 
     fitted_project.data = fitted_project.data.iloc[::-1].copy()
@@ -206,7 +206,7 @@ def test_schedules_follow_epochs_and_error_vectors_follow_ids(fitted_project):
     assert tuple(trace.id) == ids[::-1]
     assert trace.certificate_id.tolist() == ["D"] * 12 + ["C"] * 12
     np.testing.assert_array_equal(
-        reversed_result.pressure.uncertainty.std.value, np.arange(1, 25)
+        reversed_result.pressure.uncertainty.std.magnitude, np.arange(1, 25)
     )
 
 
@@ -245,7 +245,7 @@ def test_barometer_and_vacuum_inputs_and_replacement(fitted_project):
     assert "baro_factor" not in estimate.uncertainty_budget.missing
     table = estimate.uncertainty_budget.table().set_index("source")
     assert table.loc["gauge", "signed"] == pytest.approx(
-        0.3 * (20 * u.Pa).to_value(PRESSURE), abs=1e-15
+        0.3 * (20 * u.Pa).m_as(PRESSURE), abs=1e-15
     )
     # A native vacuum reading of 0.001 is in units of 10⁻⁵ mmHg.
     assert table.loc["drag", "signed"] == pytest.approx(0.001 * 1e-5 * 2, abs=1e-22)
@@ -332,7 +332,7 @@ def test_schedule_validation_and_conflicting_replacements(fitted_project):
         ({"value": 1}, TypeError),
         ({"value": Quantity(0)}, ValueError),
         ({"value": Quantity([1])}, ValueError),
-        ({"value": Quantity(1 * u.m)}, u.UnitConversionError),
+        ({"value": Quantity(1 * u.m)}, ValueError),
     ],
 )
 def test_invalid_certificates(changes, error):

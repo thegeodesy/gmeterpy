@@ -7,12 +7,13 @@ from typing import TYPE_CHECKING
 
 import numpy as np
 import pandas as pd
-from astropy import units as u
+from thegeodesy import u
+from thegeodesy.metrology import Quantity
 
+from gmeterpy.analysis.relative import _indications_ugal
 from gmeterpy.analysis.vertical import LevelledTraverse, _height
 from gmeterpy.survey import RelativeTraverse
 from gmeterpy.survey.relative import _label
-from gmeterpy.uncertainty import Quantity
 
 if TYPE_CHECKING:
     from .noise import NoiseAssignment
@@ -42,7 +43,7 @@ class ScaleCalibration:
     valid_from, valid_until : str or datetime
         Inclusive start and exclusive end. ISO dates and naive times
         denote UTC. Offset-aware times are converted to UTC.
-    factor : gmeterpy.Quantity
+    factor : thegeodesy.metrology.Quantity
         Positive scalar ratio of reference interval to indicated interval.
         Reuse the same quantity to propagate shared calibration error.
         An unknown uncertainty remains unresolved.
@@ -99,10 +100,10 @@ class ScaleCalibration:
         object.__setattr__(self, "valid_until", end)
         if self.basis not in ("starting", "corrected"):
             raise ValueError("Select the starting or corrected indication basis")
-        if not isinstance(self.factor, Quantity) or not self.factor.nominal.isscalar:
+        if not isinstance(self.factor, Quantity) or self.factor.nominal.ndim != 0:
             raise ValueError("Expected a scalar factor with explicit uncertainty state")
-        factor = self.factor.to(u.one)
-        if factor.nominal.value <= 0:
+        factor = self.factor.to(u.dimensionless)
+        if factor.nominal.magnitude <= 0:
             raise ValueError("Expected a positive scale factor")
         object.__setattr__(self, "factor", factor)
         if isinstance(self.contributors, str):
@@ -154,24 +155,22 @@ class CalibratedTraverse:
     def table(self):
         """Detached audit table including scale and height contributions in µGal."""
         record = self.calibration
-        scale = self.indications - self.traverse.readings.gravity.to(u.uGal)
+        scale = self.indications - _indications_ugal(self.traverse.readings.gravity)
         data = self.levels.table.assign(
             calibration=[record.key] * len(self.traverse.readings.ids),
             scale_basis=record.basis,
-            scale_factor=record.factor.nominal.value,
-            scale_ugal=scale.nominal.value,
-            calibrated_ugal=self.indications.nominal.value,
-            observed_ugal=self.values.nominal.value,
+            scale_factor=record.factor.nominal.magnitude,
+            scale_ugal=scale.nominal.magnitude,
+            calibrated_ugal=self.indications.nominal.magnitude,
+            observed_ugal=self.values.nominal.magnitude,
         )
         if self.noise is not None:
             record = self.noise.record
             data["noise_reference"] = record.reference
             data["noise_record"] = [record.key] * len(data)
-            data["installation_std_ugal"] = record.installation_std.to_value(u.uGal)
-            data["serial_std_ugal"] = record.serial_std.to_value(u.uGal)
-            data["reading_std_ugal"] = self.noise.reading.uncertainty.std.to_value(
-                u.uGal
-            )
+            data["installation_std_ugal"] = record.installation_std.m_as(u.uGal)
+            data["serial_std_ugal"] = record.serial_std.m_as(u.uGal)
+            data["reading_std_ugal"] = self.noise.reading.uncertainty.std.m_as(u.uGal)
         return data
 
 
@@ -190,7 +189,7 @@ def calibrate_traverse(
         every UTC observation, including excluded rows.
     configuration : str
         Verified deployment setting for the full traverse.
-    height : astropy.units.Quantity, optional
+    height : pint.Quantity, optional
         Exact common sensor height at all points for a traverse without
         transfers. Use ``transfer_traverse`` for uncertain installation heights.
     height_datum : str, optional
@@ -218,7 +217,7 @@ def calibrate_traverse(
         count = len(traverse.readings.ids)
         levels = LevelledTraverse(
             traverse,
-            Quantity.exact(np.full(count, target.nominal.value) * u.m),
+            Quantity.exact(np.full(count, target.nominal.magnitude) * u.m),
             target,
             _label(height_datum, "height datum"),
             Quantity.exact(np.zeros(count) * u.uGal),
@@ -263,7 +262,7 @@ def calibrate_traverse(
     ):
         raise ValueError("Calibration reuses field observations")
 
-    indications = _scaled(rows.gravity.to(u.uGal), table, calibration)
+    indications = _scaled(_indications_ugal(rows.gravity), table, calibration)
     return CalibratedTraverse(levels, calibration, indications)
 
 
@@ -271,5 +270,5 @@ def _scaled(result, table, calibration):
     basis = result
     if calibration.basis == "starting":
         additions = (table.g_result - table.g).to_numpy() * u.mGal
-        basis = result - additions
+        basis = result - _indications_ugal(additions)
     return result + basis * (calibration.factor - 1)

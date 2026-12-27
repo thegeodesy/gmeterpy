@@ -3,8 +3,9 @@
 from dataclasses import dataclass
 
 import numpy as np
+from thegeodesy import u
+from thegeodesy.metrology import magnitude_in
 
-import gmeterpy.units as u
 from gmeterpy.models import VerticalGravityProfile
 
 
@@ -27,9 +28,9 @@ class HeightTransfer:
 
         if not isinstance(profile, VerticalGravityProfile):
             raise TypeError("Supply a VerticalGravityProfile for the first transfer")
-        if not isinstance(height, u.Quantity) or not height.isscalar:
+        if not isinstance(height, u.Quantity) or height.ndim != 0:
             raise TypeError("Expected a scalar height with length units")
-        target = float(height.to_value(u.m))
+        target = float(magnitude_in(height, u.m))
         if not np.isfinite(target):
             raise ValueError("Expected a finite reference height")
         if not isinstance(allow_extrapolation, bool):
@@ -51,7 +52,7 @@ class HeightTransfer:
         if "h_eff" not in project.data:
             raise ValueError("Missing effective heights for GABL transfer")
         heights = project.data.h_eff.to_numpy(dtype=float, na_value=np.nan)
-        return project.units.get("h_eff", u.m).to(u.m, heights)
+        return u.Quantity(heights, project.units.get("h_eff", u.m)).m_as(u.m)
 
     def apply(self, project, data):
         """Add the transfer to a detached table, preserving original geometry."""

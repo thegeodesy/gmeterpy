@@ -24,11 +24,11 @@ def test_unequal_returns(prepared):
     d = studies[left.traverse.meter, "demo"]
     assert d.returns.kind.tolist() == ["return", "return"]
     assert d.returns.elapsed_h.tolist() == [3, 6]
-    assert_allclose(d.differences.nominal.value, [11, 12], atol=1e-8)
+    assert_allclose(d.differences.nominal.magnitude, [11, 12], atol=1e-8)
     assert_allclose(d.contrasts, [[1, -0.5]], atol=1e-13)
     assert_allclose(d.matrix @ design.matrix, 0, atol=1e-13)
-    assert_allclose(d.closures.nominal.value, [5], atol=1e-8)
-    assert_allclose(d.closures.uncertainty.std.value**2, [2.5])
+    assert_allclose(d.closures.nominal.magnitude, [5], atol=1e-8)
+    assert_allclose(d.closures.uncertainty.std.magnitude**2, [2.5])
     assert_allclose(d.offsets @ d.offsets.T, [[2.5]])
     assert_allclose(d.variance_ugal2, 9)
     other = studies[right.traverse.meter, "demo"]
@@ -51,7 +51,9 @@ def test_overlapping_returns(prepared):
         )
 
     d = study([item])
-    assert_allclose(d.differences.covariance(d.differences).value, [[1, 0.5], [0.5, 1]])
+    assert_allclose(
+        d.differences.covariance(d.differences).magnitude, [[1, 0.5], [0.5, 1]]
+    )
     assert_allclose(d.variance_ugal2, -0.5)
     assert_allclose(d.offsets @ d.offsets.T, [[2, 1], [1, 2]])
     assert len(d.setups.ids[0]) == 2
@@ -75,7 +77,7 @@ def test_separate_origins_and_rates(prepared):
     d = next(iter(installation_repeatability(design).values()))
     assert d.matrix.shape == (3, 8)
     assert_allclose(d.matrix @ design.matrix, 0, atol=1e-13)
-    assert_allclose(d.closures.nominal.value, 0, atol=1e-8)
+    assert_allclose(d.closures.nominal.magnitude, 0, atol=1e-8)
     assert_allclose(d.variance_ugal2, -1)
 
 
@@ -87,7 +89,7 @@ def test_previous_installation_including_rejections(prepared):
     )
     study = next(iter(installation_repeatability(design).values()))
     assert study.returns.kind.tolist() == ["reinstallation", "new traverse"]
-    assert_allclose(study.closures.nominal.value, [1], atol=1e-9)
+    assert_allclose(study.closures.nominal.magnitude, [1], atol=1e-9)
 
 
 def test_classify_whole_interval(prepared):
@@ -95,4 +97,4 @@ def test_classify_whole_interval(prepared):
     design = RelativeGravityModel(reference="A", drift="none").bind([a], epoch="week")
     d = next(iter(installation_repeatability(design).values()))
     assert d.returns.kind.tolist() == ["return", "return"]
-    assert_allclose(d.differences.nominal.value, [2, 3], atol=1e-9)
+    assert_allclose(d.differences.nominal.magnitude, [2, 3], atol=1e-9)

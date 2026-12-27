@@ -4,9 +4,9 @@ from dataclasses import replace
 
 import numpy as np
 import pytest
-from astropy import units as u
 from numpy.testing import assert_allclose, assert_array_equal
 from scipy.optimize import minimize_scalar
+from thegeodesy import u
 
 from gmeterpy.analysis import (
     RelativeGravityModel,
@@ -37,14 +37,14 @@ def test_interior_and_profile():
     expected = np.array([[8 / 3, -4 / 3], [-4 / 3, 256 + 2 / 3]])
     assert_allclose(result.parameter_covariance, expected, rtol=1e-9)
     assert_allclose(result.table["std"], np.sqrt(np.diag(expected)))
-    assert_allclose(result.covariance().value, 2 * np.eye(6) + 15 * d.shapes[1])
+    assert_allclose(result.covariance().magnitude, 2 * np.eye(6) + 15 * d.shapes[1])
     profile = result.profile("setup", [0, 15, 24])
     assert profile.converged.all()
     assert_allclose(profile.deviance[1], 0, atol=1e-10)
     assert min(profile.deviance[0], profile.deviance[2]) > 0
 
     # Independent likelihood in original observation coordinates.
-    cov = result.covariance().value
+    cov = result.covariance().magnitude
     x = d.matrix
     w = np.linalg.inv(cov)
     p = w - w @ x @ np.linalg.solve(x.T @ w @ x, x.T @ w)
@@ -107,7 +107,7 @@ def test_repeated_surveys_and_reordering():
     d = balanced(np.zeros(60))
     rng = np.random.default_rng(105)
     truth = np.array([4.0, 9.0])
-    covariance = d.covariance(dict(zip(d.labels, truth, strict=True))).value
+    covariance = d.covariance(dict(zip(d.labels, truth, strict=True))).magnitude
     samples = (
         rng.standard_normal((40, len(d.values))) @ np.linalg.cholesky(covariance).T
     )

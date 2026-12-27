@@ -4,8 +4,7 @@ from dataclasses import dataclass, field, replace
 
 import numpy as np
 import pandas as pd
-
-from gmeterpy.uncertainty import Quantity
+from thegeodesy.metrology import Quantity
 
 from .stations import StationAssignment, _assigned, _clusters, _sequences
 
@@ -31,7 +30,7 @@ class RelativeObservations:
         Declared loop label, model and meter identity.
     active_corrections : tuple of str
         Signed additive terms in the imported result.
-    gravity : gmeterpy.Quantity
+    gravity : thegeodesy.metrology.Quantity
         Downward-positive indications in mGal, shape ``(n,)``, in table
         order. A relative indication includes the instrument zero.
     assignments : tuple of StationAssignment
@@ -278,7 +277,7 @@ class RelativeObservations:
 
         Parameters
         ----------
-        gap : astropy.units.Quantity
+        gap : pint.Quantity
             Positive finite interval, for example five minutes.
 
         Returns

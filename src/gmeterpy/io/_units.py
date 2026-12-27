@@ -6,13 +6,23 @@ Values and signed uncertainty responses stay in their original units.
 """
 
 import math
+import struct
 
-import gmeterpy.units as u
+from thegeodesy import u
+
+
+def _detector(name):
+    """Keep detector signals distinct without redefining Pint aliases."""
+    symbol = f"gmeterpy_{name}"
+    if symbol not in u:
+        u.define(f"{symbol} = [{symbol}]")
+    return u.Unit(symbol)
+
 
 # These strings are file-format identifiers. Keep them independent of
 # display precision, aliases, enabled unit registries and locale.
 _UNITS = {
-    "": u.one,
+    "": u.dimensionless,
     "Gal": u.Gal,
     "mGal": u.mGal,
     "uGal": u.uGal,
@@ -42,52 +52,82 @@ _UNITS = {
     "Pa": u.Pa,
     "hPa": u.hPa,
     "kPa": u.kPa,
-    "mmHg": u.cds.mmHg,
-    "deg_C": u.deg_C,
+    "mmHg": u.mmHg,
+    "deg_C": u.degC,
     "K": u.K,
     "percent": u.percent,
     "kg": u.kg,
     "A": u.A,
     "mol": u.mol,
     "cd": u.cd,
-    # Detector signals and sampling coordinates in auxiliary input columns.
-    "ct": u.ct,
-    "adu": u.adu,
-    "pix": u.pix,
-    "ph": u.photon,
-    "electron": u.electron,
-    "DN": u.DN,
-    "chan": u.chan,
-    "bin": u.bin,
+    # The old ct and ph tokens mean counts and photons. In Pint those
+    # abbreviations denote carats and picohours.
+    "ct": u.count,
+    "adu": _detector("adu"),
+    "pix": u.pixel,
+    "ph": _detector("photon"),
+    "electron": _detector("electron"),
+    "DN": _detector("DN"),
+    "chan": _detector("channel"),
+    "bin": _detector("bin"),
     "bit": u.bit,
-    "beam": u.beam,
-    "vox": u.vox,
+    "beam": _detector("beam"),
+    "vox": _detector("voxel"),
 }
 _CODES = {unit: code for code, unit in _UNITS.items()}
+_SCALES = {}
+
+
+def _scale_unit(scale):
+    """Retain a file's numerical scale even in products and reciprocals."""
+    # Pint stores factors in unit definitions, not Unit constructors. Bind
+    # the exact binary64 scale to one dimensionless unit for this registry.
+    name = "gmeterpy_scale_" + struct.pack(">d", scale).hex()
+    if name not in _SCALES:
+        if name not in u:
+            u.define(f"{name} = {scale!r}")
+        _SCALES[name] = scale
+    return u.Unit(name)
 
 
 def _number(value):
     return type(value) in (int, float) and math.isfinite(value)
 
 
+def _product(unit, scale):
+    powers = []
+    for name, power in u.Quantity(1, unit).to_tuple()[1]:
+        if name in _SCALES:
+            scale *= _SCALES[name] ** power
+            continue
+        token = _CODES.get(u.Unit(name))
+        if token is None:
+            return None
+        powers.append([token, int(power) if int(power) == power else float(power)])
+    if not math.isfinite(scale) or scale <= 0:
+        raise ValueError("Invalid unit scale")
+    return {"scale": float(scale), "powers": sorted(powers)}
+
+
 def unit_record(unit):
     """Encode a unit without formatting it or converting its numerical data."""
+    if not isinstance(unit, u.Unit):
+        raise TypeError("Expected a unit from the shared registry")
     if unit in _CODES:
         return _CODES[unit]
 
-    # An unlisted prefix or derived unit can still be represented exactly
-    # by an explicit scale in the supported physical bases.
-    expanded = unit if all(base in _CODES for base in unit.bases) else unit.decompose()
-    if any(base not in _CODES for base in expanded.bases):
+    record = _product(unit, 1.0)
+    if record is not None:
+        return record
+
+    # Unlisted linear prefixes and derived units can still be represented
+    # in the supported base units. An offset would change saved values.
+    if u.Quantity(0, unit).to_base_units().magnitude != 0:
         raise ValueError(f"Unsupported physical unit {unit!r}")
-    scale = float(expanded.scale)
-    powers = sorted(
-        [_CODES[base], int(power) if int(power) == power else float(power)]
-        for base, power in zip(expanded.bases, expanded.powers, strict=True)
-    )
-    record = {"scale": scale, "powers": powers}
-    if read_unit(record) != unit:
-        raise ValueError(f"Cannot preserve physical unit {unit!r}")
+    scale, base = u.get_base_units(unit)
+    record = _product(base, scale)
+    if record is None:
+        raise ValueError(f"Unsupported physical unit {unit!r}")
     return record
 
 
@@ -101,7 +141,7 @@ def read_unit(record):
     scale, powers = record["scale"], record["powers"]
     if not _number(scale) or scale <= 0 or not isinstance(powers, list):
         raise ValueError("Invalid unit scale or powers")
-    bases, exponents = [], []
+    unit = u.dimensionless
     previous = ""
     for term in powers:
         if not isinstance(term, list) or len(term) != 2:
@@ -116,6 +156,7 @@ def read_unit(record):
         ):
             raise ValueError("Invalid or repeated unit factor")
         previous = code
-        bases.append(_UNITS[code])
-        exponents.append(power)
-    return u.CompositeUnit(scale, bases, exponents)
+        unit *= _UNITS[code] ** power
+    if scale != 1:
+        unit *= _scale_unit(float(scale))
+    return unit

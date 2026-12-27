@@ -4,13 +4,13 @@ from dataclasses import replace
 
 import numpy as np
 import pytest
-from astropy import units as u
 from numpy.testing import assert_allclose
+from thegeodesy import u
+from thegeodesy.metrology import Quantity
 
 from gmeterpy.analysis import LineControl, fit_calibration_line
 from gmeterpy.meters.scintrex import ScintrexCG5, ScintrexCG6, calibrate_traverse
 from gmeterpy.survey import RelativeSurvey, RelativeTraverse
-from gmeterpy.uncertainty import Quantity
 
 
 @pytest.fixture
@@ -69,13 +69,13 @@ def test_two_meters_share_control(line, control):
     means = np.array([10000.0, 10020.0])
     # ABA cancels drift. Each independent interval has variance 1.5 times reading variance.
     expected = 16 / np.outer(means, means) + np.diag([2, 4.5]) * 10010**2 / means**4
-    assert_allclose(fit.factors.nominal.value, 10010 / means, atol=1e-13, rtol=0)
-    assert_allclose(fit.covariance().value, expected, atol=1e-19, rtol=0)
+    assert_allclose(fit.factors.nominal.magnitude, 10010 / means, atol=1e-13, rtol=0)
+    assert_allclose(fit.covariance().magnitude, expected, atol=1e-19, rtol=0)
     assert_allclose(fit.table.residual_ugal, [-1.5, -1, 1.5, 1], atol=1e-9, rtol=0)
     assert fit.dof == 2
     assert fit.chi_square == pytest.approx(1.125 + 2 / 9)
     assert_allclose(
-        [x.drift_rate.nominal.value for x in fit.loops], [3, 2, -1, -2], atol=1e-9
+        [x.drift_rate.nominal.magnitude for x in fit.loops], [3, 2, -1, -2], atol=1e-9
     )
 
     def record(meter):
@@ -90,7 +90,7 @@ def test_two_meters_share_control(line, control):
     cert = record(a.meter)
     assert set(cert.contributors) == set(a.readings.ids + c.readings.ids)
     assert_allclose(
-        cert.factor.covariance(record(b.meter).factor).value, expected[0, 1]
+        cert.factor.covariance(record(b.meter).factor).magnitude, expected[0, 1]
     )
     options = dict(configuration="field", height=0.2 * u.m, height_datum="mark")
     with pytest.raises(ValueError, match="reuses"):
@@ -99,9 +99,9 @@ def test_two_meters_share_control(line, control):
     held = line(ScintrexCG5, 9, 10000.0)
     y = calibrate_traverse(held, [cert], **options).values
     interval = y[1] - (y[0] + y[2]) / 2
-    assert_allclose(interval.nominal.value, 10010, atol=1e-8, rtol=0)
+    assert_allclose(interval.nominal.magnitude, 10010, atol=1e-8, rtol=0)
     assert_allclose(
-        (interval - control.gravity).uncertainty.std.value, np.sqrt(4 + 2) * 1.001
+        (interval - control.gravity).uncertainty.std.magnitude, np.sqrt(4 + 2) * 1.001
     )
 
 

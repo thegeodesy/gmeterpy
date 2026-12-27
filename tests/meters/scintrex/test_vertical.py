@@ -5,8 +5,9 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 import pytest
-from astropy import units as u
 from numpy.testing import assert_allclose
+from thegeodesy import u
+from thegeodesy.metrology import Quantity
 
 from gmeterpy.analysis import (
     fit_floating_gravity,
@@ -14,7 +15,6 @@ from gmeterpy.analysis import (
     transfer_traverse,
 )
 from gmeterpy.survey import RelativeTraverse
-from gmeterpy.uncertainty import Quantity
 
 
 def sochi():
@@ -32,21 +32,29 @@ def test_sochi_and_fixed_level_wls():
     assert len(levels) == 17 and result.dof == 7
     # Direct contrasts and floating offsets differ only by dense solve roundoff.
     assert_allclose(
-        result.amplitudes.nominal.value, control.params[-2:], rtol=0, atol=1e-9
+        result.amplitudes.nominal.m_as(u.uGal),
+        control.params[-2:],
+        rtol=0,
+        atol=1e-9,
     )
     assert_allclose(
-        result.amplitudes.covariance(result.amplitudes).value,
+        result.amplitudes.covariance(result.amplitudes).magnitude,
         control.cov_params().to_numpy()[-2:, -2:],
         atol=1e-9,
         rtol=0,
     )
-    assert_allclose(result.level_std.value, np.sqrt(control.scale), atol=1e-10, rtol=0)
     assert_allclose(
-        result.table.residual_ugal, result.residuals.nominal.value, atol=1e-10, rtol=0
+        result.level_std.magnitude, np.sqrt(control.scale), atol=1e-10, rtol=0
+    )
+    assert_allclose(
+        result.table.residual_ugal,
+        result.residuals.nominal.magnitude,
+        atol=1e-10,
+        rtol=0,
     )
     change = result.difference(80 * u.cm, 1.2 * u.m)
     assert_allclose(
-        [change.nominal.value, change.uncertainty.std.value],
+        [change.nominal.magnitude, change.uncertainty.std.magnitude],
         [-131.611768, 0.831721],
         rtol=0,
         atol=5e-7,
@@ -54,7 +62,7 @@ def test_sochi_and_fixed_level_wls():
     with pytest.raises(ValueError, match="range"):
         result.difference(0.8 * u.m, 1.3 * u.m)
     out = result.difference(0.8 * u.m, 1.3 * u.m, allow_extrapolation=True)
-    assert_allclose(out.nominal.value, -163.95228, rtol=0, atol=5e-6)
+    assert_allclose(out.nominal.magnitude, -163.95228, rtol=0, atol=5e-6)
 
 
 def test_correlated_levels_and_ties():
@@ -68,7 +76,7 @@ def test_correlated_levels_and_ties():
     known = fit(rows, level_covariance=block.iloc[::-1])
     change = known.difference(0.8 * u.m, 1.2 * u.m)
     assert_allclose(
-        [change.nominal.value, change.uncertainty.std.value],
+        [change.nominal.magnitude, change.uncertainty.std.magnitude],
         [-131.603906, 0.690379],
         atol=5e-7,
         rtol=0,
@@ -77,8 +85,13 @@ def test_correlated_levels_and_ties():
     ties = pd.DataFrame(np.eye(len(rows)), index=rows.index, columns=rows.index)
     a = fit(rows, tie_covariance=ties)
     b = fit(rows.iloc[::-1], tie_covariance=ties.iloc[:, ::-1] * 4)
-    assert_allclose(b.amplitudes.uncertainty.std, 2 * a.amplitudes.uncertainty.std)
-    assert_allclose(b.amplitudes.nominal, a.amplitudes.nominal)
+    assert_allclose(
+        b.amplitudes.uncertainty.std.m_as(u.uGal),
+        2 * a.amplitudes.uncertainty.std.m_as(u.uGal),
+    )
+    assert_allclose(
+        b.amplitudes.nominal.m_as(u.uGal), a.amplitudes.nominal.m_as(u.uGal)
+    )
     with pytest.raises(ValueError, match="axes"):
         fit(rows, level_covariance=block.iloc[1:])
     with pytest.raises(ValueError, match="positive definite"):
@@ -126,9 +139,9 @@ def test_shared_profile_and_height(traverse):
     # Shared coefficient contributes 0.25, shared sensor height 0.09 µGal².
     change = moved.correction
     assert_allclose(
-        change[0].covariance(change).value, [0.34, 0.34, 0.09, 0.25], atol=1e-12
+        change[0].covariance(change).magnitude, [0.34, 0.34, 0.09, 0.25], atol=1e-12
     )
-    assert_allclose((change[0] - change[1]).uncertainty.std.value, 0)
+    assert_allclose((change[0] - change[1]).uncertainty.std.magnitude, 0)
     assert rows.table.columns.isin(["transfer_ugal"]).sum() == 0
     with pytest.raises(ValueError, match="datum"):
         transfer_traverse(t, **(options | dict(height_datum="other")))
@@ -216,16 +229,14 @@ def test_opposite_ties_and_shared_height_origin():
     # Allow dense solve and unit conversion roundoff in µGal and µGal².
     assert result.dof == 1
     assert result.table.index.tolist() == ["up", "down"]
+    assert_allclose(result.residuals.nominal.m_as(u.uGal), [-3, -6], rtol=0, atol=1e-11)
+    assert_allclose(changes.nominal.m_as(u.uGal), [-150, 150], rtol=0, atol=1e-11)
     assert_allclose(
-        result.residuals.nominal.to_value(u.uGal), [-3, -6], rtol=0, atol=1e-11
-    )
-    assert_allclose(changes.nominal.to_value(u.uGal), [-150, 150], rtol=0, atol=1e-11)
-    assert_allclose(
-        changes.covariance(changes).to_value(u.uGal**2),
+        changes.covariance(changes).m_as(u.uGal**2),
         np.array([[1, -1], [-1, 1]]) * (7 / 12),
         rtol=0,
         atol=1e-13,
     )
-    assert (up + down).uncertainty.std.value == 0
+    assert (up + down).uncertainty.std.magnitude == 0
     independent = Quantity(750 * u.mm, name="height origin")
     assert result.difference(lower, independent).uncertainty.missing

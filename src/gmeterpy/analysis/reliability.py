@@ -4,10 +4,10 @@ from dataclasses import dataclass, field
 
 import numpy as np
 import pandas as pd
-from astropy import units as u
 from scipy.linalg import null_space, solve_triangular
 from scipy.optimize import brentq
 from scipy.stats import chi2, norm
+from thegeodesy import u
 
 from ._linear import projection
 from .network import RelativeNetworkFit
@@ -32,14 +32,14 @@ class NetworkBias:
     ----------
     ids : tuple of str
         Affected active identifiers, including directed ties if requested.
-    offset, tie_change, residual_change : astropy.units.Quantity
+    offset, tie_change, residual_change : pint.Quantity
         Injected shift, shift of the requested end-minus-start difference
         and changes of all observed minus fitted residuals in µGal.
     observable : bool
         Whether the direction leaves any residual signature.
     redundancy : float
         Fraction of weighted squared bias remaining in the residuals.
-    detectable : astropy.units.Quantity or None
+    detectable : pint.Quantity or None
         Magnitude of a common offset in µGal detectable by a single
         prespecified two-sided Gaussian test at the requested power.
         Infinite for an invisible bias and absent for provisional,
@@ -118,7 +118,7 @@ class NetworkReliability:
         ----------
         ids : str or iterable of str
             Distinct active observation IDs for a prespecified pattern.
-        offset : astropy.units.Quantity
+        offset : pint.Quantity
             Finite scalar gravity, added to every selected observation
             after calibration and height transfer.
 
@@ -139,8 +139,8 @@ class NetworkReliability:
             raise ValueError("Supply distinct active observation IDs")
         if (
             not isinstance(offset, u.Quantity)
-            or not offset.isscalar
-            or not np.isfinite(offset.value)
+            or offset.ndim != 0
+            or not np.isfinite(offset.magnitude)
         ):
             raise ValueError("Supply a finite scalar gravity offset")
         delta = offset.to(u.uGal)
@@ -238,7 +238,7 @@ def network_reliability(fit, pair, *, alpha=0.05, power=0.8):
     if fit.chi_square is not None:
         if fit.dof:
             probability = float(chi2.sf(fit.chi_square, fit.dof))
-        z = white @ fit.residuals.nominal.value
+        z = white @ fit.residuals.nominal.magnitude
         score[visible] = (white @ response[:, visible]).T @ z / length[visible]
         detectable[:] = np.inf
         detectable[visible] = _noncentrality(alpha / len(x), power) / length[visible]

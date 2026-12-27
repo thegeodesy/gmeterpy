@@ -10,9 +10,9 @@ from typing import TYPE_CHECKING
 
 import numpy as np
 import pandas as pd
-
-import gmeterpy.units as u
-from gmeterpy.uncertainty import Quantity, SourceRegistry
+from thegeodesy import u
+from thegeodesy.conventions import tide_system as normalize_tide_system
+from thegeodesy.metrology import Quantity, SourceRegistry
 
 from .consistency import OccupationConsistency, consistency
 from .differences import (
@@ -61,26 +61,20 @@ def _registry(sources):
 
 def _same_height(heights):
     # Bound unit conversion roundoff symmetrically across the whole set.
-    values = [height.to_value(u.m) for height in heights]
+    values = [height.m_as(u.m) for height in heights]
     return np.isclose(min(values), max(values), rtol=4 * np.finfo(float).eps, atol=0)
 
 
 def _scalar(value, unit, name):
-    if not isinstance(value, u.Quantity) or not value.isscalar:
+    if not isinstance(value, u.Quantity) or value.ndim != 0:
         raise TypeError(f"Supply scalar {name} with physical units")
-    if np.ma.is_masked(value) or not np.isrealobj(value.value):
+    if np.ma.is_masked(value.magnitude) or not np.isrealobj(value.magnitude):
         raise ValueError(f"Expected a real, unmasked {name}")
-    result = value.to(unit)
-    if not np.isfinite(result.value):
+    result = value.to(unit).copy()
+    if not np.isfinite(result.magnitude):
         raise ValueError(f"Expected finite {name}")
-    result.setflags(write=False)
+    result.magnitude.setflags(write=False)
     return result
-
-
-def _tide_system(value):
-    label = _label(value, "tide_system")
-    name = label.lower().replace(" ", "-")
-    return name if name in {"zero-tide", "mean-tide", "tide-free"} else label
 
 
 @dataclass(frozen=True, slots=True, kw_only=True, eq=False)
@@ -103,7 +97,7 @@ class AbsoluteOccupation:
         or ISO calendar dates with optional hours and minutes, seconds
         to nanosecond precision and UTC offset (Z or ±hh:mm). Naive
         epochs are UTC. A single epoch is allowed.
-    height : astropy.units.Quantity
+    height : pint.Quantity
         Scalar reporting height, positive upwards relative to `height_datum`.
         Stored in metres. Include any height error in `gravity`.
     height_datum : str
@@ -112,16 +106,16 @@ class AbsoluteOccupation:
         Permanent tide convention and an identifier for the physical
         corrections included in the reported gravity. No correction is
         applied by constructing the observation.
-    gravity : gmeterpy.Quantity or astropy.units.Quantity
+    gravity : thegeodesy.metrology.Quantity or pint.Quantity
         Scalar gravity with its signed uncertainty sources, stored in µGal.
-        An Astropy value here is an observation of unknown uncertainty.
+        A Pint value here is an observation of unknown uncertainty.
         Use `Quantity.exact` to explicitly condition on a known value.
     acquisition_id : str
         Stable identifier of the original recordings. Keep the same ID
         for revised submissions from the same observations.
     reference : str
         Source report, submission or revision identifier.
-    statistical_error : astropy.units.Quantity, optional
+    statistical_error : pint.Quantity, optional
         Nonnegative scatter-based standard error, stored separately in
         µGal. It is never automatically added to the uncertainty budget.
     observation_ids : sequence of str, optional
@@ -136,8 +130,8 @@ class AbsoluteOccupation:
 
     Examples
     --------
-    >>> from astropy import units as u
-    >>> from gmeterpy import Quantity
+    >>> from thegeodesy import u
+    >>> from thegeodesy.metrology import Quantity
     >>> from gmeterpy.analysis import AbsoluteOccupation
     >>> reading = AbsoluteOccupation(
     ...     station="A", point="bolt", instrument="meter 1",
@@ -145,7 +139,7 @@ class AbsoluteOccupation:
     ...     height=130*u.cm, height_datum="mark", tide_system="zero tide",
     ...     correction_basis="survey 1", gravity=Quantity(981000000*u.uGal, uncertainty=2),
     ...     acquisition_id="A-day1", reference="report 1")
-    >>> float(reading.height.value), float(reading.gravity.uncertainty.std.value)
+    >>> float(reading.height.magnitude), float(reading.gravity.uncertainty.std.magnitude)
     (1.3, 2.0)
     """
 
@@ -183,7 +177,7 @@ class AbsoluteOccupation:
         if len(set(ids)) != len(ids):
             raise ValueError("Duplicate observation ID within one occupation")
         object.__setattr__(self, "observation_ids", ids)
-        object.__setattr__(self, "tide_system", _tide_system(self.tide_system))
+        object.__setattr__(self, "tide_system", normalize_tide_system(self.tide_system))
 
         start, end = _epoch(self.start), _epoch(self.end)
         if start > end:
@@ -197,13 +191,13 @@ class AbsoluteOccupation:
             gravity = Quantity(
                 _scalar(gravity, u.uGal, "gravity"), name="reported gravity"
             )
-        if not gravity.nominal.isscalar:
+        if gravity.nominal.ndim != 0:
             raise ValueError("Expected scalar occupation gravity")
         object.__setattr__(self, "gravity", gravity.to(u.uGal))
 
         if self.statistical_error is not None:
             error = _scalar(self.statistical_error, u.uGal, "statistical_error")
-            if error.value < 0:
+            if error.magnitude < 0:
                 raise ValueError("Expected nonnegative statistical_error")
             object.__setattr__(self, "statistical_error", error)
 
@@ -259,7 +253,9 @@ class AbsoluteOccupation:
         if key is None:
             raise ValueError("Incomplete GABL observation provenance")
         recorded = revision.tide_system
-        if recorded is not None and _tide_system(recorded) != _tide_system(tide_system):
+        if recorded is not None and normalize_tide_system(
+            recorded
+        ) != normalize_tide_system(tide_system):
             raise ValueError("Tide system conflicts with the recorded GABL correction")
         estimate = revision.estimate()
         if estimate.reference_height is None:
@@ -725,14 +721,16 @@ class Occupations(_GravitySeries, Mapping[str, AbsoluteOccupation]):
                     instrument=visit.instrument,
                     start=visit.start,
                     end=visit.end,
-                    height_m=visit.height.value,
+                    height_m=float(visit.height.magnitude),
                     height_datum=visit.height_datum,
                     tide_system=visit.tide_system,
                     correction_basis=visit.correction_basis,
-                    gravity_ugal=visit.gravity.nominal.value,
-                    statistical_error_ugal=np.nan if scatter is None else scatter.value,
-                    known_std_ugal=budget.known_std.value,
-                    std_ugal=np.nan if budget.missing else budget.std.value,
+                    gravity_ugal=float(visit.gravity.nominal.magnitude),
+                    statistical_error_ugal=np.nan
+                    if scatter is None
+                    else float(scatter.magnitude),
+                    known_std_ugal=float(budget.known_std.magnitude),
+                    std_ugal=np.nan if budget.missing else float(budget.std.magnitude),
                     missing=budget.missing,
                     acquisition_id=visit.acquisition_id,
                     reference=visit.reference,

@@ -5,8 +5,8 @@ from hashlib import sha256
 
 import numpy as np
 import pytest
-from astropy import units as u
 from astropy.time import Time
+from thegeodesy import u
 
 from gmeterpy.io import BLQStation, BLQTable, read_blq, write_blq
 from gmeterpy.models.ocean_loading import OceanLoadingHarmonics, ocean_loading
@@ -328,7 +328,7 @@ def test_ssa_in_reordered_gravity_table(tmp_path):
 
     assert solution.constituents[0] == "SSA"
     expected = np.sin(np.deg2rad(2 * 280.4662556))
-    assert result.quantity.to_value(u.uGal) == pytest.approx(expected, abs=1e-10)
+    assert result.quantity.m_as(u.uGal) == pytest.approx(expected, abs=1e-10)
 
 
 @pytest.mark.parametrize(
@@ -374,8 +374,8 @@ def test_export_and_recover_a_gravity_solution(tmp_path, method, policy):
     )
     time = Time(["2016-12-31T23:59:60", "2020-01-01"])
     np.testing.assert_allclose(
-        ocean_loading(time, restored).quantity.value,
-        ocean_loading(time, solution).quantity.value,
+        ocean_loading(time, restored).quantity.magnitude,
+        ocean_loading(time, solution).quantity.magnitude,
         rtol=0,
         atol=1e-14,
     )
@@ -491,10 +491,12 @@ def test_no_download_or_unknown_height_when_using_gabl(tmp_path, monkeypatch):
     supplied = gabl_ocean(*args, admittance="off")
 
     np.testing.assert_array_equal(
-        correction.quantity, ocean_loading(times, solution, admittance="full").quantity
+        correction.quantity.m_as(u.uGal),
+        ocean_loading(times, solution, admittance="full").quantity.m_as(u.uGal),
     )
     np.testing.assert_array_equal(
-        supplied.quantity, ocean_loading(times, solution).quantity
+        supplied.quantity.m_as(u.uGal),
+        ocean_loading(times, solution).quantity.m_as(u.uGal),
     )
     assert correction.metadata["admittance"] == "full"
     assert not correction.metadata["ssa_inferred"]
