@@ -19,7 +19,7 @@ import sys
 import gmeterpy as gm
 
 assert gm.__version__
-assert {"analysis", "core", "io", "meters", "models"} <= set(dir(gm))
+assert {"analysis", "survey", "io", "meters", "models"} <= set(dir(gm))
 assert "gmeterpy.meters" not in sys.modules
 
 assert "freefall" in dir(gm.meters)
@@ -31,7 +31,7 @@ assert "gmeterpy.io.resources" not in sys.modules
 assert callable(gm.io.read_prolet)
 from gmeterpy.io import resources
 assert gm.io.resources is resources
-assert "data" not in dir(gm)
+assert {"data", "core"}.isdisjoint(dir(gm))
 assert callable(gm.io.read_tsf)
 assert callable(gm.models.ocean_loading.ocean_loading)
 assert callable(gm.meters.gabl.corrections.ocean_loading)
@@ -46,12 +46,7 @@ assert "gmeterpy.plotting.absolute" not in sys.modules
 @pytest.mark.parametrize(
     "path",
     [
-        "core.adjustment",
-        "core.dmatrices",
-        "core.gvalues",
-        "core.readings",
-        "core.relative",
-        "core.values",
+        "core",
         "corrections",
         "data",
         "meters.tsoft",
@@ -88,7 +83,7 @@ def test_fit_and_evaluate_vertical_profile():
             [
                 "meters.gabl",
                 "meters.gphone",
-                "core.network",
+                "analysis.table_network",
                 "analysis",
             ],
         ),
@@ -101,6 +96,10 @@ def test_fit_and_evaluate_vertical_profile():
             "from gmeterpy.survey import Readings\n"
             "assert gm.survey.Readings is Readings",
             ["survey.stations", "survey.relative", "meters", "models", "analysis"],
+        ),
+        (
+            "assert callable(gm.analysis.TableNetwork)",
+            ["meters", "models", "analysis.network", "analysis.reml"],
         ),
         (
             "assert callable(gm.io.resources.check)",
@@ -128,7 +127,7 @@ for module in ('matplotlib.pyplot','statsmodels.api','gmeterpy.cli'):
 
 @pytest.mark.parametrize(
     "package",
-    [gm.analysis, gm.models, gm.meters, gm.meters.scintrex, gm.survey, gm.core],
+    [gm.analysis, gm.models, gm.meters, gm.meters.scintrex, gm.survey],
 )
 def test_public_names_resolve(package):
     assert set(package.__all__) <= set(dir(package))
@@ -142,9 +141,7 @@ def test_instruments_share_one_readings_class():
     from gmeterpy.survey.readings import Readings
 
     assert gm.survey.Readings is Readings
-    assert not {"Readings", "RelativeReadings", "Ties", "GravityValues"}.intersection(
-        dir(gm.core)
-    )
+    assert "core" not in gm.__all__
     for instrument in (
         gm.meters.ScintrexCG5,
         gm.meters.ScintrexCG6,

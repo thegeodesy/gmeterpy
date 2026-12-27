@@ -5,9 +5,8 @@ import pandas as pd
 import pytest
 import statsmodels.api as sm
 
-from gmeterpy.analysis import AdjustmentResults
+from gmeterpy.analysis import AdjustmentResults, TableNetwork
 from gmeterpy.analysis.dmatrices import dmvstack
-from gmeterpy.core import Network
 from gmeterpy.survey import GravityValues, Ties
 
 
@@ -45,7 +44,7 @@ def test_network_combines_gravity_values_and_ties():
         )
     )
 
-    network = Network().add_data(values).add_data(ties)
+    network = TableNetwork().add_data(values).add_data(ties)
     result = network.adjust()
 
     assert list(result.params.index) == ["A", "B", "C"]
@@ -77,7 +76,84 @@ def test_supplied_equations_preserve_the_model_options():
                 np.array([[1.0], [3.0]]) * scale,
             )
 
-    solution = Network().add_data(ExternalModel(), scale=2.0).adjust()
+    solution = TableNetwork().add_data(ExternalModel(), scale=2.0).adjust()
 
     # The weighted mean of 2 and 6 with weights 1 and 3 is 5.
     assert solution.params["A"] == pytest.approx(5.0)
+
+
+@pytest.mark.parametrize(
+    ("weight_column", "estimate", "variance"),
+    [(None, 2.0, 4 / 3), ("precision", 2.5, 11 / 8)],
+)
+def test_control_weights_follow_observations(weight_column, estimate, variance):
+    values = GravityValues(
+        pd.DataFrame(
+            {"name": ["A"] * 3, "g": [0.0, 2.0, 4.0], "precision": [1.0, 1.0, 2.0]}
+        )
+    )
+    network = TableNetwork().add_data(values, w_col=weight_column)
+    result = network.adjust()
+
+    # RSS divided by two residual degrees of freedom and the sum of weights.
+    assert network.wm.shape == (3, 3)
+    assert result.params["A"] == pytest.approx(estimate)
+    assert result.res.cov_params().loc["A", "A"] == pytest.approx(variance)
+    assert network.adjust("OLS").params["A"] == pytest.approx(2.0)
+    assert network.adjust("RLM").params["A"] == pytest.approx(2.0)
+
+
+def test_bad_request_keeps_the_assembled_rows():
+    values = GravityValues(pd.DataFrame({"name": ["A", "A"], "g": [1.0, 3.0]}))
+    network = TableNetwork()
+
+    with pytest.raises(ValueError, match="Add observations"):
+        network.adjust()
+    network.add_data(values)
+    with pytest.raises(ValueError, match="same kind"):
+        network.add_data(values)
+    with pytest.raises(ValueError, match="WLS"):
+        network.adjust("GLS")
+
+    assert network.adjust().number_of_observations == 2
+
+
+def test_offset_constraints_can_be_retried_after_missing_weights():
+    values = GravityValues(
+        pd.DataFrame({"name": ["A", "A"], "meter_sn": ["M", "M"], "g": [1.0, 3.0]})
+    )
+    network = TableNetwork()
+
+    with pytest.raises(KeyError, match="weight"):
+        network.add_data(values, ag_shift=True, fix_meters=[])
+    assert network.dm is None
+    network.add_data(values, ag_shift=True, fix_meters=[], weighted_offset=False)
+
+    np.testing.assert_array_equal(network.l, [[1.0], [3.0], [0.0]])
+    np.testing.assert_allclose(network.adjust().params, [2.0, 0.0], atol=1e-14)
+
+
+def test_precision_of_directed_ties_after_construction():
+    ties = Ties(
+        pd.DataFrame(
+            {
+                "from": ["B", "A"],
+                "to": ["A", "B"],
+                "delta_g": [-2.0, 7.0],
+                "stdev": [1.0, 2.0],
+                "date": "2025-01-01",
+                "meter_sn": "CG6",
+                "operator": "team",
+            }
+        )
+    )
+    ties.data["precision"] = 1 / ties.data["stdev"] ** 2
+    values = GravityValues(pd.DataFrame({"name": ["A"], "g": [100.0]}))
+
+    network = TableNetwork().add_data(ties, w_col="precision")
+    np.testing.assert_array_equal(network.det_stations(), ["A", "B"])
+    network.add_data(values)
+
+    # In the A-to-B direction the weighted mean is (4 * 2 + 7) / 5.
+    np.testing.assert_array_equal(network.det_stations(), ["B"])
+    np.testing.assert_allclose(network.adjust().params, [100.0, 103.0])

@@ -288,8 +288,6 @@ def _table_matrices(table, **kwargs):
 
     if w_col is not None:
         weights = np.diag(table.data[w_col])
-    elif isinstance(table, GravityValues):
-        weights = np.eye(*design.shape)
     else:
         weights = np.identity(len(design))
 
