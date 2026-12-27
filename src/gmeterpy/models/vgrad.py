@@ -1,8 +1,92 @@
 """Gravity differences predicted by a vertical gravity profile."""
 
 import itertools
+from dataclasses import KW_ONLY, dataclass
 
 import numpy as np
+
+
+@dataclass(frozen=True)
+class VerticalGravityProfile:
+    """Describe a local polynomial profile of downward gravity.
+
+    Parameters
+    ----------
+    coefficients : sequence of float
+        Constant, linear and optional higher coefficients in ascending
+        powers of height. Coefficient k has units µGal/m**k. The constant
+        cancels in a transfer. Exclude run offsets from a floating fit.
+    station : str
+        Station name identifying the surveyed point.
+    height_datum : str
+        Local origin of the heights, positive upwards in metres.
+    height_range : pair of float or None, optional
+        Inclusive lower and upper observed heights in metres. None means
+        that coverage is unknown.
+
+    Raises
+    ------
+    ValueError
+        For blank identifiers, nonfinite coefficients, a missing gradient
+        or a nonfinite or unordered range.
+
+    Examples
+    --------
+    Use the coefficients of a fit to relative gravity in µGal and heights
+    in metres. A transfer upwards reduces gravity for this profile.
+
+    >>> import pandas as pd
+    >>> from gmeterpy.analysis import fit_gravity
+    >>> from gmeterpy.models import VerticalGravityProfile
+    >>> rows = pd.DataFrame(dict(level=[0., 0.5, 1.], g=[0., -150., -300.]))
+    >>> fit = fit_gravity(rows, deg=1)
+    >>> profile = VerticalGravityProfile(
+    ...     (0., fit.params["a"]), station="A", height_datum="mark",
+    ...     height_range=(0., 1.))
+    >>> round(float(profile.difference(0.5, 1.0)), 3)
+    -150.0
+    """
+
+    coefficients: tuple[float, ...]
+    _: KW_ONLY
+    station: str
+    height_datum: str
+    height_range: tuple[float, float] | None = None
+
+    def __post_init__(self):
+        for name in ("station", "height_datum"):
+            value = getattr(self, name)
+            if not isinstance(value, str) or not value.strip():
+                raise ValueError(f"Expected a nonempty {name}")
+
+        coefficients = tuple(float(c) for c in self.coefficients)
+        if len(coefficients) < 2 or not np.isfinite(coefficients).all():
+            raise ValueError("Expected finite constant and gradient coefficients")
+        object.__setattr__(self, "coefficients", coefficients)
+
+        if self.height_range is not None:
+            low, high = map(float, self.height_range)
+            if not np.isfinite([low, high]).all() or low >= high:
+                raise ValueError("Expected an increasing finite height range in metres")
+            object.__setattr__(self, "height_range", (low, high))
+
+    def difference(self, source, target):
+        """Return the signed gravity change between two levels.
+
+        Parameters
+        ----------
+        source, target : float or array_like
+            Broadcastable heights in metres above the same local datum.
+
+        Returns
+        -------
+        float or numpy.ndarray
+            Downward gravity at the target minus that at the source in
+            µGal. This polynomial evaluation does not check coverage.
+        """
+        # Cancel the common offset before evaluation to retain small changes.
+        polynomial = np.polynomial.Polynomial((0.0, *self.coefficients[1:]))
+        return polynomial_vgg_correction(source, target, polynomial)
 
 
 def polynomial_vgg_correction(h1, h2, p):
