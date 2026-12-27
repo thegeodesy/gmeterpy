@@ -202,7 +202,7 @@ class GABLFittedState:
     occupation: OccupationResult
 
     @classmethod
-    def _capture(cls, project):
+    def _capture(cls, project, *, shared=None):
         if project.occupation is None or not project._drops:
             raise RuntimeError(
                 "Process a fitted GABL occupation before capturing state"
@@ -210,12 +210,25 @@ class GABLFittedState:
         rows = project.drop_contributions
         review = project.drop_review
         inventory = project.inventory
-        fits = tuple(
-            FittedDrop._capture(fit, key, position)
-            for fit, key, position in zip(
-                project._drops, inventory.id, project._fit_positions, strict=True
+        if shared is None:
+            fits = tuple(
+                FittedDrop._capture(fit, key, position)
+                for fit, key, position in zip(
+                    project._drops, inventory.id, project._fit_positions, strict=True
+                )
             )
-        )
+            basis = _fit_factors(project._drops)
+        else:
+            if (
+                project._source_id != shared.source_id
+                or project._fit_count != shared.fit_count
+                or not inventory.equals(shared.inventory)
+                or not np.array_equal(
+                    project._fit_positions, [fit.position for fit in shared.fits]
+                )
+            ):
+                raise ValueError("Revisions must share the same fitted observations")
+            fits, basis = shared.fits, shared.fit_basis
         settings = dict(
             project._fit_settings,
             gradient=project._fit_gradient,
@@ -226,7 +239,7 @@ class GABLFittedState:
             project._fit_count,
             inventory,
             fits,
-            _fit_factors(project._drops),
+            basis,
             project.data.copy(),
             deepcopy(project.units),
             deepcopy(project.meta),
