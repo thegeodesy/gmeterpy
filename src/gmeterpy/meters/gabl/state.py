@@ -340,10 +340,10 @@ class GABLFittedState:
         The file includes station and instrument metadata. Share only
         observations and models that you have permission to distribute.
         """
-        from . import _archive
+        from gmeterpy.io import _gabl
 
         self._validate()
-        _archive.save(path, "fitted", self, overwrite=overwrite)
+        _gabl.save(path, "fitted", self, overwrite=overwrite)
 
     @classmethod
     def load(cls, path) -> "GABLFittedState":
@@ -370,9 +370,9 @@ class GABLFittedState:
             fit identities. Checksums detect accidental damage and do
             not establish the author's identity.
         """
-        from . import _archive
+        from gmeterpy.io import _gabl
 
-        state = _archive.load(path, "fitted")
+        state = _gabl.load(path, "fitted")
         if not isinstance(state, cls):
             raise ValueError("Expected a fitted GABL state")
         state._validate()

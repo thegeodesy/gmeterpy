@@ -69,6 +69,26 @@ def test_manual_clock_and_samples():
         GABLAcquisition((None,), ("X" * 64,))
 
 
+def _earlier_units(value):
+    """Recreate the unit spellings and physical metadata slot of versions 1–3."""
+    if not isinstance(value, list):
+        return
+    if value[:1] in (["physical"], ["unit"]):
+        if isinstance(value[1], dict):
+            assert value[1]["scale"] == 1.0
+            tokens = {name: power for name, power in value[1]["powers"]}
+            if tokens == {"m": 1, "s": -1}:
+                value[1] = "m / s"
+            else:
+                assert tokens == {"uGal": 1, "mmHg": -1}
+                value[1] = "uGal / mmHg"
+        if value[0] == "physical":
+            value.append(None)
+        return
+    for item in value:
+        _earlier_units(item)
+
+
 def test_earlier_archive_does_not_invent_provenance(tmp_path, fitted_project):
     path = tmp_path / "old"
     fitted_project.snapshot().save(path)
@@ -76,6 +96,7 @@ def test_earlier_archive_does_not_invent_provenance(tmp_path, fitted_project):
         files = {name: archive.read(name) for name in archive.namelist()}
     manifest = json.loads(files["manifest.json"])
     manifest["version"] = 1
+    _earlier_units(manifest["state"])
     # Version 1 retained fit windows only. Remove the new field on every fit.
     records = manifest["state"][1][0][1]
     assert len(records) == len(fitted_project.inventory)
@@ -105,6 +126,7 @@ def test_previous_archive_has_no_empirical_variances(tmp_path, layered_revision)
         files = {name: archive.read(name) for name in archive.namelist()}
     manifest = json.loads(files["manifest.json"])
     manifest["version"] = 2
+    _earlier_units(manifest["state"])
 
     def remove_field(value):
         if not isinstance(value, list):

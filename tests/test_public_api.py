@@ -3,12 +3,28 @@
 import subprocess
 import sys
 from importlib.util import find_spec
+from pkgutil import iter_modules
 
 import numpy as np
 import pandas as pd
 import pytest
 
 import gmeterpy as gm
+
+
+def test_package_owners():
+    packages = {module.name for module in iter_modules(gm.__path__) if module.ispkg}
+    assert packages == {
+        "analysis",
+        "cli",
+        "io",
+        "meters",
+        "models",
+        "survey",
+        "uncertainty",
+    }
+    assert packages <= set(gm.__all__)
+    assert {"core", "data", "corrections", "stats", "plotting"}.isdisjoint(dir(gm))
 
 
 def test_package_alias_in_fresh_interpreter(tmp_path):
@@ -51,6 +67,7 @@ assert "matplotlib.pyplot" not in sys.modules
         "corrections",
         "data",
         "meters.tsoft",
+        "meters.gabl._archive",
         "plotting",
         "stats",
     ],

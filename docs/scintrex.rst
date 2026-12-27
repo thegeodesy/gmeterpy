@@ -632,6 +632,9 @@ inspect the signed effect of using reduced ties instead of readings.
 The JSON recipe needs the original prepared inputs, including selection
 history, source rows, calibration, installation geometry and signed
 uncertainty sources. Keep these and the software version with the recipe.
+Network recipe version 2 uses stable physical unit tokens in its input
+fingerprint. Replaying a version 1 recipe checks the original unit text.
+Saving that revision again writes version 2.
 Replay refits each step. Supply the same freshly prepared objects when
 replaying multiple recipes for comparison. Their order may differ.
 

@@ -12,6 +12,7 @@ import pytest
 
 import gmeterpy.units as u
 from gmeterpy import Quantity
+from gmeterpy.io import _gabl
 from gmeterpy.meters.freefall import FreeFallDrop
 from gmeterpy.meters.gabl import (
     CalibrationCertificate,
@@ -22,7 +23,6 @@ from gmeterpy.meters.gabl import (
     GABLRevision,
     PressureSeries,
     UncertaintyInputs,
-    _archive,
 )
 from gmeterpy.models import VerticalGravityProfile
 from gmeterpy.uncertainty import SourceRegistry
@@ -321,7 +321,7 @@ def test_replay_detects_inconsistent_tables_and_signed_effects(
     _, after = _pair(fitted_project)
     path = tmp_path / "mismatch"
     after.save(path)
-    fits, basis, chain = _archive.load(path, "revision")
+    fits, basis, chain = _gabl.load(path, "revision")
     row = chain[-1]
     groups = row["reduction"]["group_means"]
     groups.loc[groups.index[0], "g_result"] += 1.0
@@ -331,7 +331,7 @@ def test_replay_detects_inconsistent_tables_and_signed_effects(
     # Reverse the signed response without changing the marginal variance.
     gravity = 2 * saved.gravity.nominal - saved.gravity
     row["estimate"] = replace(saved, gravity=gravity)
-    _archive.save(path, "revision", (fits, basis, chain), overwrite=True)
+    _gabl.save(path, "revision", (fits, basis, chain), overwrite=True)
     restored = GABLRevision.load(path)
 
     check = restored.replay()
@@ -357,22 +357,22 @@ def test_broken_history_and_wrong_document_type(tmp_path, fitted_project):
     trial.save(path)
     with pytest.raises(ValueError, match="fitted"):
         GABLFittedState.load(path)
-    fits, basis, chain = _archive.load(path, "revision")
+    fits, basis, chain = _gabl.load(path, "revision")
     chain[-1]["record"] = replace(trial.record, parent_id=None)
-    _archive.save(path, "revision", (fits, basis, chain), overwrite=True)
+    _gabl.save(path, "revision", (fits, basis, chain), overwrite=True)
     with pytest.raises(ValueError, match="history"):
         GABLRevision.load(path)
     chain[-1]["record"] = replace(trial.record, operation="unknown")
-    _archive.save(path, "revision", (fits, basis, chain), overwrite=True)
+    _gabl.save(path, "revision", (fits, basis, chain), overwrite=True)
     with pytest.raises(ValueError, match="history"):
         GABLRevision.load(path)
     chain[-1]["record"] = trial.record
     chain[-1]["estimate"] = None
-    _archive.save(path, "revision", (fits, basis, chain), overwrite=True)
+    _gabl.save(path, "revision", (fits, basis, chain), overwrite=True)
     with pytest.raises(ValueError, match="estimate"):
         GABLRevision.load(path)
     del chain[-1]["reviews"]
-    _archive.save(path, "revision", (fits, basis, chain), overwrite=True)
+    _gabl.save(path, "revision", (fits, basis, chain), overwrite=True)
     with pytest.raises(ValueError, match="history"):
         GABLRevision.load(path)
     fitted_project.fitted_state().save(path, overwrite=True)

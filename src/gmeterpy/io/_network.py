@@ -9,11 +9,13 @@ from scipy import sparse
 from gmeterpy.uncertainty import QuantityState
 
 from ._loop import _basis, _json
+from ._units import unit_record
 
-_FORMAT = "gmeterpy.relative-network/1"
+_FORMAT = "gmeterpy.relative-network/2"
+_LEGACY = "gmeterpy.relative-network/1"
 
 
-def fingerprint(root, *, identities=False):
+def fingerprint(root, *, identities=False, legacy=False):
     """Bind sensor inputs and the joint signed source structure across blocks."""
     sources = {}
     order = count()
@@ -44,7 +46,14 @@ def fingerprint(root, *, identities=False):
                         matrix.indptr.tolist(),
                     )
                 )
-        return position, str(state.nominal.unit), state.nominal.value.tolist()
+        # Version 1 hashed the physical library's display text. Recreate
+        # that digest only for the original recipe format.
+        unit = state.nominal.unit
+        return (
+            position,
+            str(unit) if legacy else unit_record(unit),
+            state.nominal.value.tolist(),
+        )
 
     problem = root.fit.problem
     inputs = []
@@ -127,10 +136,17 @@ def fingerprint(root, *, identities=False):
         )
         for b in problem.tie_blocks
     ]
-    paths = sorted(
-        _json([str(key) if identities else None, parts])
-        for key, parts in sources.items()
-    )
+
+    def identity(key):
+        # Identities matter for comparisons within a project. Independent
+        # imports get new UUIDs, so recipes bind only the signed responses.
+        if not identities:
+            return None
+        if isinstance(key, tuple):
+            return [key[0].hex, *key[1:]]
+        return key.hex
+
+    paths = sorted(_json([identity(key), parts]) for key, parts in sources.items())
     return sha256(_json([problem.epoch, inputs, blocks, paths]).encode()).hexdigest()
 
 
@@ -151,16 +167,17 @@ def _step(node):
     )
 
 
-def recipe(revision):
-    history = revision.history
-    return _json(
-        dict(
-            format=_FORMAT,
-            inputs=fingerprint(history[0]),
-            epoch=revision.fit.problem.epoch,
-            steps=[_step(item) for item in history],
-        )
+def _document(revision, version, digest):
+    return dict(
+        format=version,
+        inputs=digest,
+        epoch=revision.fit.problem.epoch,
+        steps=[_step(item) for item in revision.history],
     )
+
+
+def recipe(revision):
+    return _json(_document(revision, _FORMAT, fingerprint(revision.history[0])))
 
 
 def replay(items, ties, text):
@@ -180,7 +197,8 @@ def replay(items, ties, text):
 
     try:
         doc = json.loads(text)
-        if doc["format"] != _FORMAT:
+        version = doc["format"]
+        if version not in (_FORMAT, _LEGACY):
             raise ValueError("Unsupported network recipe")
         first, *rest = doc["steps"]
         current = NetworkRevision.start(
@@ -190,7 +208,8 @@ def replay(items, ties, text):
             model=model(first),
             reason=first["reason"],
         )
-        if fingerprint(current) != doc["inputs"]:
+        digest = fingerprint(current, legacy=version == _LEGACY)
+        if digest != doc["inputs"]:
             raise ValueError("Network inputs or shared sources changed")
         for entry in rest:
             current = current.revise(
@@ -201,7 +220,7 @@ def replay(items, ties, text):
                 reject=entry["reject"],
                 accept=entry["accept"],
             )
-        if current.recipe() != _json(doc):
+        if _json(_document(current, version, digest)) != _json(doc):
             raise ValueError("Inconsistent network recipe")
         return current
     except (TypeError, KeyError, AttributeError, IndexError, OverflowError) as exc:

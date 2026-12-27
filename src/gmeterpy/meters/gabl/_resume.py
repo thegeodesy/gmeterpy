@@ -9,8 +9,9 @@ from uuid import UUID
 import numpy as np
 import pandas as pd
 
+from gmeterpy.io import _gabl
 from gmeterpy.meters.freefall import FreeFallDrop, FreeFallDropResults
-from gmeterpy.meters.gabl import _archive, _repeatability, _review
+from gmeterpy.meters.gabl import _repeatability, _review
 from gmeterpy.meters.gabl.core import GABLProject, GABLSet, _ReductionSettings
 from gmeterpy.meters.gabl.parser import _DropSource
 from gmeterpy.meters.gabl.revision import GABLRevision
@@ -127,7 +128,7 @@ def _project(state, row):
 
 
 def save_revision(revision, path, overwrite):
-    _archive.save(path, "revision", revision_state(revision), overwrite=overwrite)
+    _gabl.save(path, "revision", revision_state(revision), overwrite=overwrite)
 
 
 def revision_state(revision):
@@ -254,7 +255,7 @@ def load_revision(path, sources):
         raise TypeError("Expected a SourceRegistry")
     try:
         with sources._transaction() as staged:
-            return restore_revision(_archive.load(path, "revision", sources=staged))
+            return restore_revision(_gabl.load(path, "revision", sources=staged))
     except (KeyError, IndexError, AttributeError, TypeError, OverflowError) as exc:
         raise ValueError("Invalid GABL revision history") from exc
 

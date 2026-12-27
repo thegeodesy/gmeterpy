@@ -408,6 +408,16 @@ trusted sources and check permission to share their contents. Opening
 a fitted state reads stored observations and results only. The state
 excludes the revision history and the full uncertainty assessment.
 
+Version 4 stores a named unit as a fixed token and compound units as a
+scale with a list of base units and powers. For example, a pressure
+coefficient uses µGal to the first power and mmHg to the power −1.
+Numerical values and signed responses stay in the same units. A supplied
+measurement records its provenance separately from the physical values.
+Auxiliary sensor columns can include count, digital signal and pixel units.
+The writer rejects custom units with no representation in the supported
+physical or detector units. Readers accept versions 1–3. To keep a file
+usable with earlier software, save a new file and retain the original.
+
 Continue from a saved revision
 ------------------------------
 
