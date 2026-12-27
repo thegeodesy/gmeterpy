@@ -500,7 +500,7 @@ def _physical_terms(project, inputs, arguments, errors):
     provider, binding = project.corrections.get("c_dop", (None, {}))
     light = provider.func if isinstance(provider, partial) else provider
     if light is finite_speed_of_light_correction:
-        meta = project.quantity("c_dop").info.meta
+        meta = project.metadata("c_dop")
         if not meta or not all(
             binding.get(k) == v
             for k, v in (
@@ -515,7 +515,9 @@ def _physical_terms(project, inputs, arguments, errors):
             schema=meta["schema"],
             beam_splitter_above=meta["beam_splitter_above"],
         )
-        result = result + _differentiate(model, arguments, errors, u.uGal)
+        result = result + _differentiate(
+            lambda *args: model(*args).quantity, arguments, errors, u.uGal
+        )
         remaining.remove("c_dop")
 
     if inputs.pressure is not None:

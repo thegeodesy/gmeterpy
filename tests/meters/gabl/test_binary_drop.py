@@ -818,7 +818,7 @@ def test_failed_robust_fit_preserves_drops_and_light_sampling(
         np.testing.assert_array_equal(drop.time, original)
 
     project.proc_drops(model="OLS", progress=False)
-    assert project.quantity("c_dop").info.meta["schema"] == "esd"
+    assert project.metadata("c_dop")["schema"] == "esd"
 
 
 def test_robust_gravity_and_screening(tmp_path):
@@ -841,7 +841,7 @@ def test_robust_gravity_and_screening(tmp_path):
     assert rows.loc[~rows.accepted, "nn"].tolist() == sorted(OUTLIERS)
     assert abs(rows.loc[rows.accepted, "g"].mean() - 980999994.809772) < 0.0001
     assert project.occupation.final.accepted.item() == 77
-    assert project.quantity("c_dop").info.meta["schema"] == "est"
+    assert project.metadata("c_dop")["schema"] == "est"
 
 
 @pytest.mark.parametrize("model", ["OLS", "RLM"])
@@ -866,7 +866,7 @@ def test_large_initial_trim_keeps_the_correct_crossings(tmp_path, short_session,
     np.testing.assert_array_equal(first.model.distance, distance[3000:-10])
     assert first.results["drop_duration"] == time[-11] - time[3000]
     expected = "esd" if model == "OLS" else "est"
-    assert project.quantity("c_dop").info.meta["schema"] == expected
+    assert project.metadata("c_dop")["schema"] == expected
     assert project.occupation.final.accepted.item() == 3
     assert np.isfinite(project.occupation.final.err.item())
 
@@ -944,7 +944,7 @@ def test_resume_trimmed_native_fits_after_moving_inputs(tmp_path, short_session,
             fit.stats_results.weights, initial.stats_results.weights
         )
     assert working.fitted_state().settings == project.fitted_state().settings
-    assert working.quantity("c_dop").info.meta == project.quantity("c_dop").info.meta
+    assert working.metadata("c_dop") == project.metadata("c_dop")
     assert (
         working.corrections["c_tide"][0].attrs == project.corrections["c_tide"][0].attrs
     )
@@ -1091,7 +1091,7 @@ def test_light_sampling_survives_input_edits(tmp_path, short_session, schema):
     project.add_quantity_column("v0", project.quantity("v0") + 0.1 * u.m / u.s)
 
     assert (project.data.c_dop < original).all()
-    assert project.quantity("c_dop").info.meta == {
+    assert project.metadata("c_dop") == {
         "effect": "finite_speed_of_light",
         "schema": schema,
         "beam_splitter_above": False,
@@ -1436,7 +1436,7 @@ def test_cli_correction_sources(
         np.testing.assert_array_equal(rows.c_tide, -10)
     else:
         assert project.corrections["c_tide"][0] is corrections.solid_earth_tide
-        assert project.quantity("c_tide").info.meta["ellipsoidal_height_m"] == 280
+        assert project.metadata("c_tide")["ellipsoidal_height_m"] == 280
         policy = "rapid" if "--tide-iers" in args else "final"
         assert project.corrections["c_tide"][1]["earth_orientation"] == policy
     if pole == "legacy":
@@ -1446,10 +1446,7 @@ def test_cli_correction_sources(
         assert project.corrections["c_polar"][0] is corrections.polar_motion
         policy = "predicted" if "--polar-iers" in args else "final"
         assert project.corrections["c_polar"][1]["earth_orientation"] == policy
-        assert (
-            project.quantity("c_polar").info.meta["earth_orientation"]["status"]
-            == "final"
-        )
+        assert project.metadata("c_polar")["earth_orientation"]["status"] == "final"
 
     output = capsys.readouterr().err
     assert "Incomplete N-S pair. Only N contributes." in output
@@ -1537,7 +1534,7 @@ def test_cli_reports_with_and_without_ocean_loading(tmp_path):
     # Each report rounds gravity independently to 0.01 µGal.
     epochs = Time(["2025-01-01T" + clock for clock in loaded.time], scale="utc")
     site = read_blq(blq).gravity_harmonics()
-    expected = ocean_loading(epochs, site, admittance="full").value
+    expected = ocean_loading(epochs, site, admittance="full").quantity.value
     np.testing.assert_allclose(loaded.c_ocean, expected, atol=0.005, rtol=0)
     np.testing.assert_allclose(
         loaded.g_result - baseline.g_result, expected, atol=0.01, rtol=0
@@ -1617,7 +1614,7 @@ def test_cli_predicts_blq_gravity_at_each_drop(tmp_path, capsys, reports, body):
     output = capsys.readouterr().err
     assert "BLQ station 'Site A'" in output and "Synthetic atlas" in output
     assert "water mass policy wet" in output
-    assert project.quantity("c_ocean").info.meta["mass_policy"] == "wet"
+    assert project.metadata("c_ocean")["mass_policy"] == "wet"
     assert "waves S2." in output
     assert sha256(blq.read_bytes()).hexdigest() in output
     assert "c_ocean uses final IERS data" in output
@@ -1683,13 +1680,13 @@ def test_cli_expands_blq_once_per_drop(
     gabl.main(args)
 
     (project,) = reports
-    expected = ocean_loading(project.time, station, admittance=mode)
+    expected = ocean_loading(project.time, station, admittance=mode).quantity
     rows = project.data
     np.testing.assert_allclose(rows.c_ocean, expected.value, atol=1e-12, rtol=0)
     total = rows.g + rows.c_polar + rows.c_vac + rows.c_atm + rows.c_dop
     np.testing.assert_array_equal(rows.g_result, total + rows.c_tide + rows.c_ocean)
     assert project.corrections["c_ocean"][1]["earth_orientation"] == "rapid"
-    assert project.quantity("c_ocean").info.meta["line_count"] == count
+    assert project.metadata("c_ocean")["line_count"] == count
 
     report = json.loads((data / "ocean_loading.json").read_text(encoding="utf-8"))
     assert report["requested_admittance"] == (requested or "auto")
@@ -1834,7 +1831,7 @@ def test_cli_eot20_to_gabl_occupation(
         pd.date_range("2025-01-01 15:00", periods=12, freq="15min")
     )
     np.testing.assert_array_equal(rows.index, utc)
-    meta = project.quantity("c_ocean").info.meta
+    meta = project.metadata("c_ocean")
     assert meta["point"] == "Synthetic"
     assert (meta["latitude_deg"], meta["longitude_deg"]) == (48, 15)
     assert (meta["height_above_sea_m"], meta["recorded_elevation_m"]) == (249.7, 250)
@@ -1874,7 +1871,7 @@ def test_cli_eot20_to_gabl_occupation(
     # including attraction), pyTMD 3.1.0 and IERS B from astropy-iers-data
     # 0.2026.12.21.0.35.56.
     epochs = Time(utc.to_numpy(), scale="utc")
-    ocean = ocean_loading(epochs, station, admittance=mode).to_value(u.uGal)
+    ocean = ocean_loading(epochs, station, admittance=mode).quantity.to_value(u.uGal)
     np.testing.assert_allclose(rows.c_ocean, ocean, atol=1e-12, rtol=0)
     np.testing.assert_allclose(rows.c_ocean.iloc[[0, -1]], endpoints, atol=2e-9, rtol=0)
 

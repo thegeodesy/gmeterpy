@@ -54,13 +54,17 @@ def test_source_change_replaces_worker(tmp_path, monkeypatch):
     assert _pygtide._worker is not worker
     for key in ("iers_b", "etpolut1.bin"):
         assert (
-            before.info.meta["inputs_sha256"][key]
-            != after.info.meta["inputs_sha256"][key]
+            before.metadata["inputs_sha256"][key]
+            != after.metadata["inputs_sha256"][key]
         )
 
-    assert np.max(np.abs(after.value - before.value)) > 1e-4
-    np.testing.assert_allclose(after.value, reference.value, atol=2e-7, rtol=0)
-    np.testing.assert_array_equal(_correction(tomorrow).value, following.value)
+    assert np.max(np.abs(after.quantity.value - before.quantity.value)) > 1e-4
+    np.testing.assert_allclose(
+        after.quantity.value, reference.quantity.value, atol=2e-7, rtol=0
+    )
+    np.testing.assert_array_equal(
+        _correction(tomorrow).quantity.value, following.quantity.value
+    )
 
 
 def test_installed_files_are_read_only(tmp_path, monkeypatch):
@@ -79,7 +83,7 @@ def test_installed_files_are_read_only(tmp_path, monkeypatch):
     try:
         result = _correction(Time("2020-06-01"))
         directory = _pygtide._worker.directory
-        assert result.value == pytest.approx(-76.64710036, abs=2e-6)
+        assert result.quantity.value == pytest.approx(-76.64710036, abs=2e-6)
         assert not (data / "etpolut1.bin").exists()
         assert not (data / "etpolut1.dat").exists()
         assert (directory / "etpolut1.bin").is_file()
@@ -119,7 +123,7 @@ def test_worker_recovery():
     after = _correction(time)
 
     assert not worker.directory.exists()
-    assert before.value == after.value
+    assert before.quantity.value == after.quantity.value
 
 
 def test_unguarded_script_and_cleanup(tmp_path):

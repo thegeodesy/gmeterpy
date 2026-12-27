@@ -4,6 +4,8 @@ import numpy as np
 from astropy import units as u
 from astropy.time import Time
 
+from gmeterpy.models.measurement import Measurement
+
 __all__ = ["solid_earth_tide"]
 
 
@@ -57,12 +59,12 @@ def solid_earth_tide(
 
     Returns
     -------
-    correction : astropy.units.Quantity
+    correction : gmeterpy.models.Measurement
         Signed correction in microgals (µGal). A scalar epoch gives a scalar
         correction. An array gives one value per epoch in the original order,
         including repetitions.
 
-        ``correction.info.meta`` contains the station coordinates, model
+        ``correction.metadata`` contains the station coordinates, model
         version, tide convention, IERS release and coverage, SHA-256
         checksums of the input files and a list of prediction blocks.
         The Earth orientation status reports the least certain UT1 data
@@ -146,19 +148,19 @@ def solid_earth_tide(
     >>> correction = solid_earth_tide(
     ...     epochs, latitude=45 * u.deg, longitude=12 * u.deg, height=100 * u.m
     ... )
-    >>> correction.to_value(u.uGal).round(3).tolist()
+    >>> correction.quantity.to_value(u.uGal).round(3).tolist()
     [-76.647, 11.821]
 
     For two equal observed values, the first correction decreases gravity
     and the second increases it. Keep the full precision until reporting.
 
     >>> observed = [981000000, 981000000] * u.uGal
-    >>> corrected = observed + correction
+    >>> corrected = observed + correction.quantity
     >>> corrected.to_value(u.uGal).round(3).tolist()
     [980999923.353, 981000011.821]
-    >>> correction.info.meta["blocks"][0]["step_s"]
+    >>> correction.metadata["blocks"][0]["step_s"]
     3600
-    >>> correction.info.meta["earth_orientation"]["source"]
+    >>> correction.metadata["earth_orientation"]["source"]
     'IERS B'
 
     Allow rapid UT1 estimates while preserving final values for these dates.
@@ -166,7 +168,7 @@ def solid_earth_tide(
     >>> result = solid_earth_tide(
     ...     epochs, 45 * u.deg, 12 * u.deg, 100 * u.m, earth_orientation="rapid"
     ... )
-    >>> result.info.meta["earth_orientation"]["status"]
+    >>> result.metadata["earth_orientation"]["status"]
     'final'
     """
     if model != "pygtide":
@@ -197,6 +199,4 @@ def solid_earth_tide(
         raise RuntimeError("Incomplete solid Earth tide prediction")
 
     correction = values.reshape(time.shape) * u.uGal
-    correction.info.meta = metadata
-
-    return correction
+    return Measurement(correction, metadata)

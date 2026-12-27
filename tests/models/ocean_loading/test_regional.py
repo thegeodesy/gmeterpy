@@ -213,7 +213,7 @@ def test_coastline_enables_local_water_and_records_provenance(
 
     assert 79 < site.max_extrapolation_km < 80
     assert f"{site.max_extrapolation_km:.3f} km" in capsys.readouterr().err
-    assert prediction.info.meta["max_extrapolation_km"] == site.max_extrapolation_km
+    assert prediction.metadata["max_extrapolation_km"] == site.max_extrapolation_km
     assert dict(site.source_sha256)["GSHHS_f_L1.shp"] == _coastline._GSHHG.digest
     assert f"SHA256 GSHHS_f_L1.shp {_coastline._GSHHG.digest}" in table.comments
     assert (
@@ -430,8 +430,10 @@ def test_local_attraction_round_trip_and_unselected_waves(shoreline, atlas, tmp_
 
     time = Time("2020-06-01T12:00:00", scale="utc")
     correction = ocean_loading(time, site)
-    assert correction.info.meta["method"] == site.method
-    assert ocean_loading(time, restored).value == pytest.approx(correction.value)
+    assert correction.metadata["method"] == site.method
+    assert ocean_loading(time, restored).quantity.value == pytest.approx(
+        correction.quantity.value
+    )
 
 
 def test_spherical_harmonics_keep_regional_and_gauge_effects(

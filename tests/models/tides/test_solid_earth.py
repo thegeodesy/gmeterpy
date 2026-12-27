@@ -32,15 +32,15 @@ def test_signed_correction_and_provenance():
 
     # PyGTide 0.9.7, 26 KSM03 groups, minus the downward signal in nm/s²
     # divided by ten, plus the direct permanent correction exactly once.
-    assert correction.unit == u.uGal
+    assert correction.quantity.unit == u.uGal
     np.testing.assert_allclose(
-        correction.value,
+        correction.quantity.value,
         [-76.64710036, 11.82068271, -24.81995085, -71.02434468],
         atol=2e-6,
         rtol=0,
     )
 
-    meta = correction.info.meta
+    meta = correction.metadata
     assert (meta["model"], meta["version"]) == ("pygtide", "0.9.7")
     assert (meta["potential"], meta["response"]) == ("KSM03", "DDW99")
     assert meta["tide_system"] == "zero-tide"
@@ -87,7 +87,7 @@ def test_ephemeris_comparison(lat, lon, height, reference):
     # The tolerance bounds the differences at these synthetic stations.
     result = solid_earth_tide(EPOCHS, lat * u.deg, lon * u.deg, height * u.m)
 
-    np.testing.assert_allclose(result.value, reference, rtol=0, atol=0.03)
+    np.testing.assert_allclose(result.quantity.value, reference, rtol=0, atol=0.03)
 
 
 def test_scalar_and_equivalent_units():
@@ -95,9 +95,9 @@ def test_scalar_and_equivalent_units():
         EPOCHS[0], np.pi / 4 * u.rad, 720 * u.arcmin, 0.1 * u.km, model="pygtide"
     )
 
-    assert value.isscalar
-    assert value.to_value(u.uGal) == pytest.approx(-76.64710036, abs=2e-6)
-    assert value.info.meta["blocks"][0]["step_s"] == 3600
+    assert value.quantity.isscalar
+    assert value.quantity.to_value(u.uGal) == pytest.approx(-76.64710036, abs=2e-6)
+    assert value.metadata["blocks"][0]["step_s"] == 3600
 
 
 def test_time_order_interpolation_and_gaps():
@@ -112,7 +112,7 @@ def test_time_order_interpolation_and_gaps():
     )
 
     result = solid_earth_tide(epochs, **STATION)
-    values = result.value
+    values = result.quantity.value
 
     assert values[2] == values[4]
     assert values[2] == pytest.approx(
@@ -120,9 +120,9 @@ def test_time_order_interpolation_and_gaps():
     )
 
     assert values[1] == pytest.approx(
-        solid_earth_tide(epochs[1], **STATION).value, abs=1e-8
+        solid_earth_tide(epochs[1], **STATION).quantity.value, abs=1e-8
     )
-    assert [block["hours"] for block in result.info.meta["blocks"]] == [6, 24]
+    assert [block["hours"] for block in result.metadata["blocks"]] == [6, 24]
 
 
 def test_block_limit():
@@ -139,7 +139,7 @@ def test_leap_boundary_and_offline_scope():
         assert iers.conf.auto_download
 
     np.testing.assert_allclose(
-        values.value,
+        values.quantity.value,
         [110.45228396, 110.45575385, 110.45908436],
         rtol=0,
         atol=2e-6,
@@ -164,8 +164,8 @@ def test_final_grid_endpoint():
 
     result = solid_earth_tide(last - 1 * u.ns, **STATION)
 
-    assert np.isfinite(result.value)
-    assert result.info.meta["blocks"][0]["hours"] == 24
+    assert np.isfinite(result.quantity.value)
+    assert result.metadata["blocks"][0]["hours"] == 24
     with pytest.raises(ValueError, match="IERS B"):
         solid_earth_tide(last, **STATION)
 
@@ -218,7 +218,9 @@ def test_invalid_engine_output(monkeypatch, engine_grid, corrupt):
 
 def test_parallel_stations():
     def predict(latitude):
-        return solid_earth_tide(EPOCHS, latitude * u.deg, 12 * u.deg, 100 * u.m).value
+        return solid_earth_tide(
+            EPOCHS, latitude * u.deg, 12 * u.deg, 100 * u.m
+        ).quantity.value
 
     latitudes = [10, 45, -60, 10]
     expected = [predict(lat) for lat in latitudes]

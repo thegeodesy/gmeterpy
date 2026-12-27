@@ -11,6 +11,7 @@ from astropy.time import Time
 from astropy.utils import iers
 
 from gmeterpy.meters.gabl import GABLProject, corrections
+from gmeterpy.models import Measurement
 from gmeterpy.models.ocean_loading import OceanLoadingHarmonics, ocean_loading
 from gmeterpy.models.polar_motion import get_polar_motion, polar_motion_correction
 from gmeterpy.models.tides import solid_earth_tide
@@ -104,12 +105,14 @@ def test_tide_matches_model_at_utc_epochs_and_keeps_other_terms(project):
 
     retained = ["g", "height", "c_ocean", "c_polar", "xp", "yp"]
     pd.testing.assert_frame_equal(project.data[retained], original[retained])
-    np.testing.assert_allclose(project.data.c_tide, expected.value, atol=1e-10, rtol=0)
+    np.testing.assert_allclose(
+        project.data.c_tide, expected.quantity.value, atol=1e-10, rtol=0
+    )
     np.testing.assert_array_equal(
         project.data.g_result,
-        original.g + expected.value + original.c_ocean + original.c_polar,
+        original.g + expected.quantity.value + original.c_ocean + original.c_polar,
     )
-    assert project.quantity("c_tide").info.meta == expected.info.meta
+    assert project.metadata("c_tide") == expected.metadata
 
 
 def test_station_loading_replaces_only_the_ocean_term_and_follows_drops(project):
@@ -118,18 +121,20 @@ def test_station_loading_replaces_only_the_ocean_term_and_follows_drops(project)
 
     project.set_correction("c_ocean", corrections.ocean_loading, **OCEAN)
 
-    np.testing.assert_array_equal(project.data.c_ocean, expected.value)
-    assert project.quantity("c_ocean").info.meta == expected.info.meta
+    np.testing.assert_array_equal(project.data.c_ocean, expected.quantity.value)
+    assert project.metadata("c_ocean") == expected.metadata
     np.testing.assert_array_equal(
         project.data.g_result,
-        before.g + before.c_tide + expected.value + before.c_polar,
+        before.g + before.c_tide + expected.quantity.value + before.c_polar,
     )
     retained = ["g", "c_tide", "c_polar", "height", "xp", "yp"]
     pd.testing.assert_frame_equal(project.data[retained], before[retained])
 
     project.data = project.data.iloc[[1, 2, 0]].copy()
     project.refresh_corrections("c_ocean")
-    np.testing.assert_array_equal(project.data.c_ocean, expected.value[[1, 2, 0]])
+    np.testing.assert_array_equal(
+        project.data.c_ocean, expected.quantity.value[[1, 2, 0]]
+    )
 
 
 @pytest.mark.parametrize(
@@ -156,17 +161,17 @@ def test_gabl_default_follows_available_waves(project, waves, mode, inferred):
 
     project.set_correction("c_ocean", corrections.ocean_loading, **inputs)
 
-    result = project.quantity("c_ocean")
-    assert result.info.meta["requested_admittance"] == "auto"
-    assert result.info.meta["admittance"] == mode
-    assert result.info.meta["ssa_inferred"] == inferred
-    np.testing.assert_array_equal(result, expected)
+    result = project.measurement("c_ocean")
+    assert result.metadata["requested_admittance"] == "auto"
+    assert result.metadata["admittance"] == mode
+    assert result.metadata["ssa_inferred"] == inferred
+    np.testing.assert_array_equal(result.quantity, expected.quantity)
 
     project.set_correction(
         "c_ocean", corrections.ocean_loading, **inputs, admittance="off"
     )
     np.testing.assert_array_equal(
-        project.quantity("c_ocean"), ocean_loading(project.time, site)
+        project.quantity("c_ocean"), ocean_loading(project.time, site).quantity
     )
 
 
@@ -182,7 +187,7 @@ def test_station_changes_invalidate_harmonics_atomically(project, column, change
         project.add_quantity_column(column, changed)
 
     pd.testing.assert_frame_equal(project.data, before)
-    assert project.quantity("c_ocean").info.meta["point"] == "A"
+    assert project.metadata("c_ocean")["point"] == "A"
 
 
 def test_loading_registration_cannot_bypass_site_checks(project):
@@ -226,12 +231,12 @@ def test_precomputed_loading_cannot_be_added_twice(project):
 
     project.set_correction("c_ocean", prediction)
     project.refresh_corrections()
-    np.testing.assert_array_equal(project.data.c_ocean, prediction.value)
+    np.testing.assert_array_equal(project.data.c_ocean, prediction.quantity.value)
     np.testing.assert_array_equal(project.data.g_result, before.g_result)
 
     # Unrelated corrections can carry model and station metadata too.
     bias = 1 * u.uGal
-    bias.info.meta = {"point": "A", "model": "Synthetic"}
+    bias = Measurement(bias, {"point": "A", "model": "Synthetic"})
     project.set_correction("c_bias", bias)
     np.testing.assert_array_equal(project.data.g_result, before.g_result + 1)
 
@@ -252,7 +257,9 @@ def test_loading_at_a_station_without_separate_header_elevation(project):
 
     result = corrections.ocean_loading(project.time, **geometry, harmonics=station)
 
-    np.testing.assert_array_equal(result, ocean_loading(project.time, station))
+    np.testing.assert_array_equal(
+        result.quantity, ocean_loading(project.time, station).quantity
+    )
     with pytest.raises(TypeError, match="OceanLoadingHarmonics"):
         corrections.ocean_loading(project.time, **geometry, harmonics={})
     with pytest.raises(ValueError, match="UTC drop times"):
@@ -266,24 +273,26 @@ def test_pole_replaces_instrument_term_using_station_geometry(project):
     x, y, z = station.to_geocentric()
     radius = np.sqrt(x**2 + y**2 + z**2)
     latitude = np.arcsin(z / radius)
-    expected = polar_motion_correction(xp, yp, latitude, station.lon, radius)
+    expected = polar_motion_correction(
+        xp.quantity, yp.quantity, latitude, station.lon, radius
+    )
 
     project.set_correction("c_polar", corrections.polar_motion, **STATION)
 
     retained = ["g", "lat", "lon", "height", "c_tide", "c_ocean"]
     pd.testing.assert_frame_equal(project.data[retained], original[retained])
     for name, angle in (("xp", xp), ("yp", yp)):
-        np.testing.assert_array_equal(project.quantity(name), angle)
-        assert project.quantity(name).info.meta == angle.info.meta
+        np.testing.assert_array_equal(project.quantity(name), angle.quantity)
+        assert project.metadata(name) == angle.metadata
     np.testing.assert_allclose(project.data.c_polar, expected.value, atol=1e-12, rtol=0)
     np.testing.assert_array_equal(
         project.data.g_result,
         original.g + original.c_tide + original.c_ocean + expected.value,
     )
 
-    meta = project.quantity("c_polar").info.meta
+    meta = project.metadata("c_polar")
     assert meta["earth_orientation"]["status"] == "final"
-    assert meta["inputs_sha256"] == xp.info.meta["inputs_sha256"]
+    assert meta["inputs_sha256"] == xp.metadata["inputs_sha256"]
     assert meta["ellipsoidal_height_m"] == 280
     assert meta["radius_m"] == pytest.approx(radius.to_value(u.m), abs=1e-8)
     assert meta["geocentric_latitude_deg"] == pytest.approx(
@@ -301,25 +310,25 @@ def test_refresh_poles_updates_dependent_terms_atomically(project, monkeypatch):
     project.set_correction("c_polar", corrections.polar_motion, **STATION)
     np.testing.assert_array_equal(project.data.c_other, project.data.xp)
     before = project.data.copy()
-    meta = project.quantity("xp").info.meta
+    meta = project.metadata("xp")
     original = get_polar_motion
 
     def revised(time, **kwargs):
         xp, yp = original(time, **kwargs)
-        xp[:] = 1 * u.arcsec
-        xp.info.meta["revision"] = True
+        xp.quantity[:] = 1 * u.arcsec
+        xp.metadata["revision"] = True
         return xp, yp
 
     monkeypatch.setattr(corrections, "get_polar_motion", revised)
     with pytest.raises(ValueError, match="unexpected pole"):
         project.refresh_corrections("c_polar")
     pd.testing.assert_frame_equal(project.data, before)
-    assert project.quantity("xp").info.meta == meta
+    assert project.metadata("xp") == meta
 
     project.del_correction("c_other")
     project.refresh_corrections("c_polar")
     np.testing.assert_array_equal(project.data.xp, 1)
-    assert project.quantity("xp").info.meta["revision"]
+    assert project.metadata("xp")["revision"]
     assert not project.data.c_polar.equals(before.c_polar)
 
 
@@ -373,7 +382,7 @@ def test_coordinate_edits_refresh_both_providers(project):
     project.add_quantity_column("lon", np.pi / 6 * u.rad)
 
     for name in ("c_tide", "c_polar"):
-        assert project.quantity(name).info.meta["longitude_deg"] == pytest.approx(30)
+        assert project.metadata(name)["longitude_deg"] == pytest.approx(30)
         assert not project.data[name].equals(original[name])
     pd.testing.assert_series_equal(project.data.c_ocean, original.c_ocean)
 
@@ -386,7 +395,7 @@ def test_coordinate_edits_refresh_both_providers(project):
 @pytest.mark.parametrize("remove", [True, False], ids=["remove", "replace"])
 def test_switching_back_restores_inputs_in_drop_order(project, remove):
     xp = [110, 120, 130] * u.mas
-    xp.info.meta = {"source": "measured"}
+    xp = Measurement(xp, {"source": "measured"})
     project.add_quantity_column("xp", xp)
     source, kwargs = GABLProject().corrections["c_polar"]
     project.set_correction("c_polar", source, **kwargs)
@@ -407,7 +416,7 @@ def test_switching_back_restores_inputs_in_drop_order(project, remove):
         pd.testing.assert_series_equal(project.data.c_polar, expected.c_polar)
 
     assert project.quantity("xp").unit == u.mas
-    assert project.quantity("xp").info.meta == xp.info.meta
+    assert project.metadata("xp") == xp.metadata
     for name in ("xp", "yp", "c_check"):
         pd.testing.assert_series_equal(project.data[name], expected[name])
 
@@ -448,6 +457,6 @@ def test_forecasts_require_separate_opt_ins(project):
         "c_tide", corrections.solid_earth_tide, earth_orientation="predicted", **STATION
     )
     for name in ("c_tide", "c_polar", "xp", "yp"):
-        meta = project.quantity(name).info.meta
+        meta = project.metadata(name)
         assert meta["earth_orientation"]["status"] == "predicted"
         assert "iers_a" in meta["inputs_sha256"]

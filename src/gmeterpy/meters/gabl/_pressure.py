@@ -7,6 +7,7 @@ import pandas as pd
 
 import gmeterpy.units as u
 from gmeterpy.meters.gabl.pressure import PressureSeries, _Alignment
+from gmeterpy.models import Measurement
 from gmeterpy.models.atmosphere import atmospheric_pressure_correction
 from gmeterpy.uncertainty import Quantity
 
@@ -48,6 +49,8 @@ class _Reading:
 
 
 def _reading(value, unit, ids, order):
+    if isinstance(value, Measurement):
+        value = value.quantity
     if isinstance(value, u.Quantity):
         value = Quantity.exact(value)
     if not isinstance(value, Quantity):
@@ -101,8 +104,8 @@ def revise_pressure(project, pressure, baro_factor, drop_ids, max_gap):
     with result._correction_edit() as edited:
         for column, reading in updates.items():
             nominal = reading.values.nominal
-            if isinstance(supplied[column], u.Quantity):
-                nominal.info.meta = supplied[column].info.meta
+            if isinstance(supplied[column], Measurement):
+                nominal = Measurement(nominal, supplied[column].metadata)
             edited._store_quantity(column, nominal)
         edited._recalculate(set(updates))
     result._pressure_revisions.update(updates)

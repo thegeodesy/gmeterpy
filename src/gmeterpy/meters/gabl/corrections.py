@@ -20,7 +20,7 @@ short table stands in for the result of ``project.proc_drops()``.
 ...                ellipsoidal_height=280 * u.m)
 >>> project.set_correction("c_tide", corrections.solid_earth_tide, **station)
 >>> project.set_correction("c_polar", corrections.polar_motion, **station)
->>> project.quantity("c_tide").info.meta["earth_orientation"]["status"]
+>>> project.metadata("c_tide")["earth_orientation"]["status"]
 'final'
 >>> project.quantity("xp").unit == u.arcsec
 True
@@ -36,6 +36,7 @@ import numpy as np
 from astropy import units as u
 from astropy.time import Time
 
+from gmeterpy.models import Measurement
 from gmeterpy.models import ocean_loading as loading
 from gmeterpy.models.polar_motion import get_polar_motion, polar_motion_correction
 
@@ -45,9 +46,9 @@ __all__ = ["PolarMotion", "ocean_loading", "polar_motion", "solid_earth_tide"]
 class PolarMotion(NamedTuple):
     """Signed gravity correction in µGal and its IERS pole coordinates in arcseconds."""
 
-    correction: u.Quantity
-    xp: u.Quantity
-    yp: u.Quantity
+    correction: Measurement
+    xp: Measurement
+    yp: Measurement
 
 
 def _vacuum(x, y):
@@ -123,9 +124,9 @@ def solid_earth_tide(
 
     Returns
     -------
-    astropy.units.Quantity
+    gmeterpy.models.Measurement
         One signed correction in µGal per drop in input order. Model and
-        Earth orientation provenance are available in ``info.meta``.
+        Earth orientation provenance are available in ``metadata``.
 
     Raises
     ------
@@ -145,7 +146,7 @@ def solid_earth_tide(
     >>> from astropy.time import Time
     >>> epochs = Time(["2020-06-01T12:00:00"], scale="utc")
     >>> tide = solid_earth_tide(epochs, 48 * u.deg, 15 * u.deg, 280 * u.m)
-    >>> tide.shape, tide.unit == u.uGal
+    >>> tide.quantity.shape, tide.quantity.unit == u.uGal
     ((1,), True)
     """
     from gmeterpy.models import tides
@@ -210,9 +211,9 @@ def ocean_loading(
 
     Returns
     -------
-    astropy.units.Quantity
+    gmeterpy.models.Measurement
         Additive gravity correction in µGal, one per drop in input order.
-        Station and prediction provenance are available in ``info.meta``,
+        Station and prediction provenance are available in ``metadata``,
         including ``requested_admittance`` and the resolved ``admittance``.
 
     Raises
@@ -248,9 +249,9 @@ def ocean_loading(
     ...     "c_ocean", ocean_loading, time="time", latitude="lat",
     ...     longitude="lon", elevation="height", harmonics=solution,
     ... )
-    >>> project.quantity("c_ocean").info.meta["point"]
+    >>> project.metadata("c_ocean")["point"]
     'A'
-    >>> project.quantity("c_ocean").info.meta["admittance"]
+    >>> project.metadata("c_ocean")["admittance"]
     'off'
     """
     if not isinstance(harmonics, loading.OceanLoadingHarmonics):
@@ -343,7 +344,7 @@ def polar_motion(
     >>> from astropy.time import Time
     >>> epochs = Time(["2020-06-01T12:00:00"], scale="utc")
     >>> pole = polar_motion(epochs, 48 * u.deg, 15 * u.deg, 280 * u.m)
-    >>> pole.correction.shape, pole.xp.unit == u.arcsec
+    >>> pole.correction.quantity.shape, pole.xp.quantity.unit == u.arcsec
     ((1,), True)
     """
     lat, lon, height = _station(time, latitude, longitude, ellipsoidal_height)
@@ -354,13 +355,15 @@ def polar_motion(
     radius = np.linalg.norm([x, y, z]) * u.m
 
     xp, yp = get_polar_motion(time, earth_orientation=earth_orientation)
-    correction = polar_motion_correction(xp, yp, geocentric_lat, lon, radius=radius)
-    correction.info.meta = {
-        **xp.info.meta,
+    correction = polar_motion_correction(
+        xp.quantity, yp.quantity, geocentric_lat, lon, radius=radius
+    )
+    metadata = {
+        **xp.metadata,
         "latitude_deg": lat.value,
         "longitude_deg": lon.value,
         "ellipsoidal_height_m": height.value,
         "geocentric_latitude_deg": geocentric_lat.to_value(u.deg),
         "radius_m": radius.value,
     }
-    return PolarMotion(correction, xp, yp)
+    return PolarMotion(Measurement(correction, metadata), xp, yp)

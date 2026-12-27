@@ -34,7 +34,7 @@ from gmeterpy.meters.gabl.processing import OccupationResult
 from gmeterpy.meters.gabl.revision import RevisionRecord
 from gmeterpy.meters.gabl.state import FittedDrop, GABLFittedState
 from gmeterpy.meters.gabl.uncertainty import GABLEstimate, UncertaintyInputs
-from gmeterpy.models import VerticalGravityProfile
+from gmeterpy.models import Measurement, VerticalGravityProfile
 from gmeterpy.models.ocean_loading import OceanLoadingDiagnostic, OceanLoadingHarmonics
 from gmeterpy.uncertainty import Quantity, QuantityState, SourceEffect, SourceRegistry
 
@@ -162,12 +162,14 @@ class _Writer:
             if value in self.certificates:
                 return ["issue", self.certificates[value]]
             self.certificates[value] = len(self.certificates)
-        if isinstance(value, u.Quantity):
+        if isinstance(value, (u.Quantity, Measurement)):
+            quantity = value.quantity if isinstance(value, Measurement) else value
+            metadata = value.metadata if isinstance(value, Measurement) else None
             return [
                 "physical",
-                _unit_name(value.unit),
-                self._array(value),
-                self.pack(value.info.meta),
+                _unit_name(quantity.unit),
+                self._array(quantity),
+                self.pack(metadata),
             ]
         if isinstance(value, u.UnitBase):
             return ["unit", _unit_name(value)]
@@ -323,7 +325,8 @@ class _Reader:
             case "physical":
                 unit, data, meta = args
                 quantity = u.Quantity(self.unpack(data), _unit(unit), dtype=None)
-                quantity.info.meta = self.unpack(meta)
+                if meta is not None:
+                    return Measurement(quantity, self.unpack(meta))
                 return quantity
             case "array":
                 return self._array(*args)

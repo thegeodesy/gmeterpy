@@ -48,6 +48,33 @@ downwards. The setup height and reporting height increase upwards from
 the same local zero. Station elevation for normal atmospheric pressure
 is a separate quantity.
 
+Inspect a correction and its source
+-----------------------------------
+
+A predictor that records provenance returns a ``gmeterpy.models.Measurement``.
+Use its ``quantity`` for calculations and ``metadata`` for the model
+settings, source identifiers and input checksums. This applies to light
+time, solid Earth tide, ocean loading and each modelled pole coordinate.
+
+.. doctest::
+
+    >>> light = project.measurement("c_dop")
+    >>> light.metadata["schema"]
+    'est'
+    >>> bool(np.array_equal(light.quantity.to_value(u.uGal), project.data.c_dop))
+    True
+    >>> project.metadata("c_dop")["effect"]
+    'finite_speed_of_light'
+
+Use ``project.quantity(name)`` for the physical values alone.
+When supplying a measured correction or copying one between projects,
+pass the complete measurement to ``set_correction`` so the receiving
+table can check its provenance. A copied measurement carries no time
+grid. Check row order and drop epochs separately. For PROLET, register
+the original series directly. It supplies the sample grid and identifies
+any ocean loading included in the body tide. To update predictions after
+a change in epochs, bind a provider to the time column.
+
 Transfer to a local height
 --------------------------
 

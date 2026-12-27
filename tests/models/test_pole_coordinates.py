@@ -26,19 +26,17 @@ def test_final_coordinates_and_tides_share_the_source(monkeypatch):
 
     assert labels == ["IERS_B"] * 3
     for angle, expected in zip((xp, yp), reference, strict=True):
-        assert angle.unit == u.arcsec
+        assert angle.quantity.unit == u.arcsec
         np.testing.assert_allclose(
-            angle.value, expected.to_value(u.arcsec), atol=1e-12, rtol=0
+            angle.quantity.value, expected.to_value(u.arcsec), atol=1e-12, rtol=0
         )
+        assert angle.metadata["earth_orientation"] == tide.metadata["earth_orientation"]
         assert (
-            angle.info.meta["earth_orientation"] == tide.info.meta["earth_orientation"]
-        )
-        assert (
-            angle.info.meta["inputs_sha256"]["iers_b"]
-            == tide.info.meta["inputs_sha256"]["iers_b"]
+            angle.metadata["inputs_sha256"]["iers_b"]
+            == tide.metadata["inputs_sha256"]["iers_b"]
         )
 
-    assert not tide.info.meta["pole"]
+    assert not tide.metadata["pole"]
 
 
 def test_julian_dates_and_midpoint():
@@ -47,7 +45,8 @@ def test_julian_dates_and_midpoint():
     grids = get_polar_motion(midnight.jd + np.array([[0, 0.5], [1, 0.5]]))
 
     for angle, grid in zip((xp, yp), grids, strict=True):
-        assert angle.isscalar and angle == grid[0, 0]
+        assert angle.quantity.isscalar and angle.quantity == grid.quantity[0, 0]
+        grid = grid.quantity
         assert grid.shape == (2, 2)
         assert grid[0, 1] == grid[1, 1] == (grid[0, 0] + grid[1, 0]) / 2
 
@@ -57,8 +56,8 @@ def test_pole_coverage():
     first = Time(table.days[0])
     last = Time(table.days[-1])
 
-    assert get_polar_motion(first)[0] == table.x[0] * u.arcsec
-    assert get_polar_motion(last - 1 * u.ns)[1].isscalar
+    assert get_polar_motion(first)[0].quantity == table.x[0] * u.arcsec
+    assert get_polar_motion(last - 1 * u.ns)[1].quantity.isscalar
     for outside in (first - 1 * u.s, last, last + 1 * u.day):
         with pytest.raises(ValueError, match="IERS B"):
             get_polar_motion(outside, return_status=True)

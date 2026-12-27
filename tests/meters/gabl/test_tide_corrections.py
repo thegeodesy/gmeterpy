@@ -151,7 +151,7 @@ def test_copied_prolet_values_cannot_hide_their_source(tide_file, drops):
     project = GABLProject(data=drops)
     body = read_prolet(tide_file, "solid", ocean_loading="embedded")
     project.set_correction("c_tide", body)
-    copied = project.quantity("c_tide")
+    copied = project.measurement("c_tide")
     project.del_correction("c_tide", drop=False)
     project.set_correction("c_ocean", -2.0)
 

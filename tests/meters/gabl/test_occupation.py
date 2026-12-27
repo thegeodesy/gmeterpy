@@ -434,10 +434,7 @@ def test_ocean_report_follows_replacement_and_removal(tmp_path, monkeypatch):
     first = report()
     assert first["source"] == "harmonics"
     assert first["source_sha256"] == {"m2.nc": "a" * 64, "m2.nc (2)": "b" * 64}
-    assert (
-        dict(site.source_sha256)
-        == project.quantity("c_ocean").info.meta["source_sha256"]
-    )
+    assert dict(site.source_sha256) == project.metadata("c_ocean")["source_sha256"]
     assert first["coefficients_uGal"] == [[1, -2]]
     assert first["attribution"] == ["Example source"]
     assert first["instrument_minus_utc_hours"] is None

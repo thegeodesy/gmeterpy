@@ -791,7 +791,7 @@ class GABLProject(Readings):
             # their drops through grouping, sorting and repeated epochs.
             if not self._had_iers_poles:
                 for key in poles.intersection(self._data):
-                    self._store_quantity("_input_" + key, self.quantity(key))
+                    self._store_quantity("_input_" + key, self.measurement(key))
         elif self._had_iers_poles:
             for key in poles:
                 saved = "_input_" + key
@@ -960,6 +960,9 @@ class GABLProject(Readings):
                 if key in edited._data
                 and (
                     key not in self._data
+                    # Staging shares untouched records. Replacing an input
+                    # creates a fresh record even for identical readings.
+                    or self._column_meta.get(key) is not edited._column_meta.get(key)
                     or self.units.get(key) != edited.units.get(key)
                     or not self._data[key].equals(edited._data[key])
                 )
@@ -1455,11 +1458,12 @@ class GABLProject(Readings):
 
         Parameters
         ----------
-        pressure : astropy.units.Quantity, gmeterpy.Quantity or PressureSeries, optional
+        pressure : astropy.units.Quantity, gmeterpy.Quantity, Measurement or PressureSeries, optional
             Positive absolute pressure, for example in hPa or mmHg. Give
             the replacement values including any offset. Omit to retain
-            the current readings and their sources.
-        baro_factor : astropy.units.Quantity or gmeterpy.Quantity, optional
+            the current readings and their sources. Use a
+            ``gmeterpy.models.Measurement`` to record instrument metadata.
+        baro_factor : astropy.units.Quantity, gmeterpy.Quantity or Measurement, optional
             Signed coefficient in acceleration per pressure. The built-in
             correction adds this factor times measured minus normal pressure
             to downward gravity. Omit to keep the current factor.

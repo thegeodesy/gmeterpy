@@ -48,7 +48,7 @@ def test_detached_fit_and_reduction_tables(fitted_project):
     state.data["g"] = 2.0
     assert project.fit_for(first).model.time[0] == 0
     assert project.fit_for(first).model._meta["station"] == "A"
-    assert project.quantity("c_dop").info.meta["schema"] == "est"
+    assert project.metadata("c_dop")["schema"] == "est"
     assert project.gravity.value != 1
     assert project.data.g.iloc[-1] != 2
 

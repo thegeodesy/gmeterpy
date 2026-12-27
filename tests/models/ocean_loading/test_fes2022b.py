@@ -139,10 +139,13 @@ def test_cli_mixed_files_preserve_source_and_prediction(
 
     epochs = Time(["2013-07-01", "2020-01-01"], scale="utc")
     correction = ocean_loading(epochs, restored)
-    assert correction.info.meta["mass_policy"] == policy
-    assert correction.info.meta["attribution"] == direct.attribution
+    assert correction.metadata["mass_policy"] == policy
+    assert correction.metadata["attribution"] == direct.attribution
     np.testing.assert_allclose(
-        correction.value, ocean_loading(epochs, direct).value, atol=1e-13, rtol=0
+        correction.quantity.value,
+        ocean_loading(epochs, direct).quantity.value,
+        atol=1e-13,
+        rtol=0,
     )
 
 

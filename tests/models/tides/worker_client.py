@@ -39,5 +39,5 @@ def run():
         assert directory != parent.directory
         assert not directory.exists()
         assert parent.directory.exists()
-        assert predict().value == before.value
+        assert predict().quantity.value == before.quantity.value
         assert _pygtide._worker is parent

@@ -31,7 +31,7 @@ def test_light_sampling_against_simulated_reception_times(above):
         correction = finite_speed_of_light_correction(
             *inputs, beam_splitter_above=above, schema=schema
         )
-        corrected = fit["g0"] + correction.to_value(u.uGal)
+        corrected = fit["g0"] + correction.quantity.to_value(u.uGal)
 
         # The continuum ESD expression misses the finite grid by 0.002 µGal.
         assert corrected == pytest.approx(g * 1e8, rel=0, abs=0.0022)
@@ -39,7 +39,7 @@ def test_light_sampling_against_simulated_reception_times(above):
             historical = finite_speed_of_light_correction(
                 *inputs, beam_splitter_above=above
             )
-            bias = fit["g0"] + historical.to_value(u.uGal) - g * 1e8
+            bias = fit["g0"] + historical.quantity.to_value(u.uGal) - g * 1e8
             assert bias == pytest.approx(-sign * 0.839675, abs=0.0002)
 
 
@@ -52,7 +52,7 @@ def test_finite_speed_of_light_correction():
     with pytest.raises(ValueError):
         finite_speed_of_light_correction(g0, v0, T, schema="klmn")
 
-    fsof = finite_speed_of_light_correction(g0, v0, T, schema="esd").to("uGal")
+    fsof = finite_speed_of_light_correction(g0, v0, T, schema="esd").quantity.to("uGal")
 
     # test units
     assert isinstance(fsof, u.Quantity)
@@ -62,7 +62,7 @@ def test_finite_speed_of_light_correction():
     # test sign
     fsof_above = finite_speed_of_light_correction(
         g0, v0, T, beam_splitter_above=True, schema="esd"
-    ).to("uGal")
+    ).quantity.to("uGal")
 
     assert np.all(fsof_above.value >= 0.0)
     assert np.all(fsof.value <= 0.0)
@@ -80,12 +80,12 @@ def test_finite_speed_of_light_correction():
     v0 = 0.620 * u.m / u.s
     T = 0.204 * u.s
 
-    fsof = finite_speed_of_light_correction(g0, v0, T, schema="est").to("uGal")
+    fsof = finite_speed_of_light_correction(g0, v0, T, schema="est").quantity.to("uGal")
 
     # test sign
     fsof_above = finite_speed_of_light_correction(
         g0, v0, T, beam_splitter_above=True, schema="est"
-    ).to("uGal")
+    ).quantity.to("uGal")
 
     assert np.all(fsof_above.value >= 0.0)
     assert np.all(fsof.value <= 0.0)
