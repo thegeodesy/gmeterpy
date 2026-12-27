@@ -9,7 +9,8 @@ from astropy import units as u
 
 from gmeterpy import Quantity
 from gmeterpy.analysis import AbsoluteOccupation, Occupations
-from gmeterpy.meters.gabl import GABLRevision, UncertaintyInputs
+from gmeterpy.meters.freefall import FreeFallDrop
+from gmeterpy.meters.gabl import GABLProject, GABLRevision, UncertaintyInputs
 from gmeterpy.models import VerticalGravityProfile
 
 CONVENTIONS = dict(
@@ -221,3 +222,77 @@ def test_invalid_visit_identifiers_and_types():
     for invalid in ([], {}, {"": report()}, {" visit": report()}, {"visit": None}):
         with pytest.raises((TypeError, ValueError)):
             Occupations(invalid)
+
+
+def small_visit(count, day, common, *, variable=False):
+    t = np.linspace(0, 0.2, 81)
+    rng = np.random.default_rng(day)
+    drops = []
+    for i in range(count):
+        g = 9.81 + i * 1e-7
+        distance = 0.4 * t + 0.5 * g * t**2 + rng.normal(0, 1e-10, len(t))
+        meta = dict(
+            time=pd.Timestamp(2025, 1, day, 8, i),
+            station="A",
+            seance="first",
+            series=1,
+            nn=i + 1,
+            azimuth="n",
+            meter_height=1.0,
+            lat=48,
+            lon=15,
+            height=250,
+            xp=0.0,
+            yp=0.0,
+            pres=750,
+            baro_factor=0.3,
+            temp=20,
+            vac=0.001,
+            aero_coeff=5,
+            accepted=True,
+        )
+        drops.append(FreeFallDrop(t, distance, meta=meta))
+    project = GABLProject(drops)
+    project.proc_drops(progress=False, light_sampling="est")
+    profile = VerticalGravityProfile(
+        [0, -300], station="A", height_datum="mark", height_range=(0.0, 1.5)
+    )
+    level = project.reprocess().transfer(
+        height=1.3 * u.m, profile=profile, height_datum="mark"
+    )
+    factors = np.ones(count)
+    if variable:
+        factors[0] += 64 * np.finfo(float).eps
+    settings = UncertaintyInputs(
+        laser_scale=1,
+        clock_scale=1,
+        barometer=0 * u.cds.mmHg,
+        baro_factor=0 * u.uGal / u.cds.mmHg,
+        setup_errors=0 * u.m,
+        profile_errors=[0] * u.uGal,
+        drop_ids=tuple(level.drop_review.id),
+        corrections={"c_polar": common * factors, "c_vac": 0 * u.uGal},
+    )
+    return AbsoluteOccupation.from_gabl(level.snapshot(settings), **CONVENTIONS)
+
+
+def test_common_unknown_crosses_independent_fits_with_unequal_drop_counts():
+    shared = Quantity(0 * u.uGal, name="reference")
+    a = small_visit(3, 1, shared)
+    b = small_visit(7, 2, shared)
+    visits = Occupations({"a": a, "b": b})
+
+    assert a.revision.record.accepted == 3
+    assert b.revision.record.accepted == 7
+    assert b.revision.replay().matches
+    assert a.gravity.uncertainty.missing == ("reference",)
+    assert visits.difference("a", "b").uncertainty.missing == ()
+    assert visits.differences().covariance().value.item() > 0
+    assert visits.source_table("a", "b").set_index("source").loc["reference", "cancels"]
+
+    for other in (
+        small_visit(7, 2, shared, variable=True),
+        small_visit(7, 2, Quantity(0 * u.uGal, name="reference")),
+    ):
+        delta = Occupations({"a": a, "b": other}).difference("a", "b")
+        assert "reference" in delta.uncertainty.missing

@@ -611,3 +611,58 @@ reductions of the same drops in the revision comparison workflow.
 For incomplete visits, ``known_std_ugal`` gives the subtotal for evaluated
 sources. ``std_ugal`` remains missing until all contributing sources
 are assessed. Matching instrument labels alone never create covariance.
+
+Compare gravity across visits
+-----------------------------
+
+A difference is end minus start in µGal. The joint covariance includes
+shared inputs and the reuse of a visit in several differences. It can be
+singular. For example, B minus A plus C minus B equals C minus A.
+
+.. doctest::
+
+    >>> change_ab = visits.difference("A", "B")
+    >>> bool(change_ab.nominal == visit_b.gravity.nominal - visit_a.gravity.nominal)
+    True
+    >>> visits.covariance().unit == u.uGal**2
+    True
+    >>> visits.correlation().shape
+    (2, 2)
+
+For an analytical check take three synthetic observations with independent
+standard uncertainties of 1 µGal and a shared zero with standard uncertainty
+2 µGal. Each absolute result has variance 5 µGal². Two different results
+have covariance 4 µGal². The zero cancels in every difference.
+
+.. doctest::
+
+    >>> common_zero = Quantity(0*u.uGal, uncertainty=2, name="common zero")
+    >>> g = Quantity([10, 12, 9]*u.uGal, uncertainty=1, name="noise") + common_zero
+    >>> example = Occupations({
+    ...     name: replace(visit_b, gravity=g[i], acquisition_id=name,
+    ...                   statistical_error=None, reference="synthetic " + name)
+    ...     for i, name in enumerate("ABC")})
+    >>> changes = example.differences()
+    >>> changes.pairs
+    (('A', 'B'), ('A', 'C'), ('B', 'C'))
+    >>> changes.table.delta_ugal.tolist()
+    [2.0, -1.0, -3.0]
+    >>> changes.covariance().value.tolist()
+    [[2.0, 1.0, -1.0], [1.0, 2.0, 1.0], [-1.0, 1.0, 2.0]]
+    >>> sources = example.source_table("A", "B").set_index("source")
+    >>> bool(sources.loc["common zero", "cancels"])
+    True
+    >>> example.differences([("B", "A")]).table.delta_ugal.tolist()
+    [-2.0]
+
+The negative covariance between B minus A and C minus B comes from
+opposite signs on the noise at B. For a pair with unresolved errors,
+inspect ``missing`` on its budget. Use ``covariance(known_only=True)``
+for the evaluated subtotal. The full covariance requires complete
+budgets for the requested results. A shared unresolved input can cancel
+in a difference even when it remains in both absolute results.
+
+An exactly constant response across the accepted drops passes through
+a normalized occupation mean unchanged. The comparison uses this identity
+to avoid rounding residuals for common errors. Varying coefficients retain
+their fitted projections. The recorded revision and replay are unchanged.
