@@ -13,9 +13,8 @@ import pytest
 import shapely
 from astropy.time import Time
 
-from gmeterpy import data
 from gmeterpy.cli import otl
-from gmeterpy.io import read_blq
+from gmeterpy.io import read_blq, resources
 from gmeterpy.models.ocean_loading import (
     _coastline,
     _dtu23,
@@ -82,14 +81,14 @@ def archives(monkeypatch, tmp_path):
         "re14": EXAMPLES / "re14.tar",
         "dtu23": dtu,
     }
-    registry = dict(data.DATASETS)
+    registry = dict(resources.DATASETS)
     for name, path in files.items():
         registry[name] = replace(
             registry[name],
             sha256=sha256(path.read_bytes()).hexdigest(),
             size_bytes=path.stat().st_size,
         )
-    monkeypatch.setattr(data, "DATASETS", registry)
+    monkeypatch.setattr(resources, "DATASETS", registry)
     return files
 
 

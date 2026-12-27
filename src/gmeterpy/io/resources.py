@@ -191,7 +191,7 @@ def check(name, path=None, *, cache_dir=None):
     --------
     Check an existing copy of the SEANOE archive without copying it.
 
-    >>> from gmeterpy.data import check
+    >>> from gmeterpy.io.resources import check
     >>> archive = check("eot20", "85762.zip")  # doctest: +SKIP
     """
     dataset = _dataset(name)
@@ -254,7 +254,7 @@ def fetch(name, *, cache_dir=None, progress=False):
     --------
     Inspect the size in bytes offline, then explicitly fetch a shoreline.
 
-    >>> from gmeterpy.data import DATASETS, fetch
+    >>> from gmeterpy.io.resources import DATASETS, fetch
     >>> DATASETS["gshhg"].size_bytes
     149157845
     >>> coast = fetch("gshhg")  # doctest: +SKIP

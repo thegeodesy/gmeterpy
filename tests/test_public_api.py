@@ -27,7 +27,11 @@ assert callable(gm.meters.freefall.FreeFallDrop)
 assert "gmeterpy.meters.gabl" not in sys.modules
 assert gm.meters.GABLProject is gm.meters.gabl.GABLProject
 assert issubclass(gm.meters.GABLProject, gm.core.Readings)
+assert "gmeterpy.io.resources" not in sys.modules
 assert callable(gm.io.read_prolet)
+from gmeterpy.io import resources
+assert gm.io.resources is resources
+assert "data" not in dir(gm)
 assert callable(gm.io.read_tsf)
 assert callable(gm.models.ocean_loading.ocean_loading)
 assert callable(gm.meters.gabl.corrections.ocean_loading)
@@ -46,6 +50,7 @@ assert "gmeterpy.plotting.absolute" not in sys.modules
         "core.dmatrices",
         "core.gvalues",
         "corrections",
+        "data",
         "meters.tsoft",
         "stats",
     ],
@@ -89,6 +94,10 @@ def test_fit_and_evaluate_vertical_profile():
             "mean, std = gm.analysis.weighted_mean([2., 5.], [1., 2.], method='propagated')\n"
             "assert abs(mean - 2.6) < 1e-14 and abs(std**2 - 0.8) < 1e-14",
             ["meters", "models", "survey", "analysis.network", "analysis.reml"],
+        ),
+        (
+            "assert callable(gm.io.resources.check)",
+            ["io.blq", "io.prolet", "io.tsoft", "meters", "models", "analysis"],
         ),
         (
             "assert callable(gm.models.VerticalGravityProfile)",

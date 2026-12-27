@@ -4,7 +4,7 @@ import argparse
 import sys
 from pathlib import Path
 
-from gmeterpy.data import DATASETS, check, fetch
+from gmeterpy.io import resources
 
 
 def main(argv=None):
@@ -58,7 +58,9 @@ def main(argv=None):
         action = commands.add_parser(
             command, help=help_text, description=help_text, allow_abbrev=False
         )
-        action.add_argument("names", nargs="+", type=str.lower, choices=tuple(DATASETS))
+        action.add_argument(
+            "names", nargs="+", type=str.lower, choices=tuple(resources.DATASETS)
+        )
         location = action.add_mutually_exclusive_group()
         location.add_argument(
             "--cache-dir",
@@ -73,7 +75,7 @@ def main(argv=None):
 
     args = parser.parse_args(argv)
     if args.command == "list":
-        for name, item in DATASETS.items():
+        for name, item in resources.DATASETS.items():
             print(f"{name:<12} {item.size_bytes / 1e6:>7.1f} MB  {item.title}")
             print(f"  {item.citation}")
         return
@@ -84,11 +86,11 @@ def main(argv=None):
     for name in args.names:
         try:
             if args.command == "fetch":
-                path = fetch(
+                path = resources.fetch(
                     name, cache_dir=args.cache_dir, progress=sys.stderr.isatty()
                 )
             else:
-                path = check(name, args.file, cache_dir=args.cache_dir)
+                path = resources.check(name, args.file, cache_dir=args.cache_dir)
         except (OSError, ValueError) as exc:
             parser.error(f"{name}: {exc}")
         print(path)
