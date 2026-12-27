@@ -787,3 +787,37 @@ doubles its standard deviations. Use ``variance_design`` for explicit
 linear calibration equations or reduced means. Transform the design,
 observations and both covariance axes together. Structural separation
 does not guarantee a precise estimate.
+
+Estimate variance components
+----------------------------
+
+Use a synthetic series with three independent installations at one
+mark. Each installation contains two readings. Assume constant gravity
+and independent Gaussian reading and installation errors.
+
+.. doctest::
+
+    >>> import numpy as np
+    >>> from gmeterpy.analysis import variance_design, fit_reml
+    >>> readings = [-1, 1, 3, 5, 7, 9]*u.uGal
+    >>> components = {"reading": np.eye(6),
+    ...               "installation": np.kron(np.eye(3), np.ones((2, 2)))}
+    >>> study = variance_design(readings, np.ones((6, 1)), components)
+    >>> result = fit_reml(study)
+    >>> result.converged, result.estimates.round(5).tolist()
+    (True, [2.0, 15.0])
+    >>> profile = result.profile("installation", [0, 15])
+    >>> bool(profile.deviance.iloc[0] > 0 and abs(profile.deviance.iloc[1]) < 1e-10)
+    True
+
+The within-installation mean square is 2 µGal². The sample variance of
+the three means is 16 µGal². Independent reading noise contributes
+1 µGal² to each mean, leaving 15 µGal² between installations. With only
+three setups this estimate has considerable uncertainty.
+
+Apply the same estimator to an identifiable ``scintrex_variances``
+study. Inspect ``result.message``, ``result.table`` and the likelihood
+profile. A point on the boundary suppresses local standard errors.
+The candidate ``result.covariance()`` conditions on the fitted values.
+Keep the physical fit for comparison and test the model on independent
+visits before adopting a noise record.

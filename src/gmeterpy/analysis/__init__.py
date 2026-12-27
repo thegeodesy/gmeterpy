@@ -31,6 +31,7 @@ from .reading_noise import ReadingNoise, estimate_reading_noise
 from .reduced import RelativeTieBlock
 from .rejection import sigma_clip_mask, tau_outlier_test
 from .relative import LoopAdjustment, LoopRankError, fit_relative_loop
+from .reml import REMLFit, fit_reml, reml_objective
 from .variance import VarianceDesign, scintrex_variances, variance_design
 from .vertical import (
     LevelledTraverse,
@@ -64,6 +65,7 @@ __all__ = [
     "OccupationConsistency",
     "OccupationDifferences",
     "Occupations",
+    "REMLFit",
     "ReadingNoise",
     "RelativeDesign",
     "RelativeGravityModel",
@@ -79,9 +81,11 @@ __all__ = [
     "fit_floating_gravity",
     "fit_gravity",
     "fit_relative_loop",
+    "fit_reml",
     "fit_vertical_survey",
     "installation_repeatability",
     "interpolate",
+    "reml_objective",
     "rms",
     "scintrex_variances",
     "sigma_clip_mask",
