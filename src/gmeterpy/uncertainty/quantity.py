@@ -1,0 +1,354 @@
+"""Sparse first-order sensitivities and covariance, in the stated units."""
+
+from dataclasses import dataclass, field
+from uuid import uuid4
+
+import numpy as np
+import pandas as pd
+from astropy import units as u
+from scipy import sparse
+
+
+@dataclass(frozen=True)
+class _Source:
+    name: str
+    known: bool
+    key: object = field(default_factory=uuid4)
+
+
+def _values(value, unit):
+    if isinstance(value, u.Quantity):
+        value = value.to_value(unit)
+    if np.iscomplexobj(value) or np.any(getattr(value, "mask", False)):
+        raise ValueError("Expected unmasked real values")
+    values = np.asarray(value, dtype=float)
+    if not np.isfinite(values).all():
+        raise ValueError("Expected finite values")
+    return values
+
+
+def _factor(covariance, size):
+    """Factor a finite covariance, allowing roundoff at a zero eigenvalue."""
+    if covariance.shape != (size, size):
+        raise ValueError("Expected one covariance row and column per element")
+    scale = np.max(np.abs(covariance))
+    tol = size * np.finfo(float).eps * scale * 8
+    if (
+        np.any(np.diag(covariance) < 0)
+        or np.max(np.abs(covariance - covariance.T)) > tol
+    ):
+        raise ValueError("Expected a symmetric covariance with nonnegative variances")
+    values, vectors = np.linalg.eigh((covariance + covariance.T) / 2)
+    if values.min() < -tol:
+        raise ValueError("Covariance must be positive semidefinite")
+    return sparse.csr_matrix(vectors * np.sqrt(np.maximum(0, values)))
+
+
+def _combine(nominal, *paths):
+    """Compose Jacobians, adding all signed paths from a source before squaring."""
+    effects = {}
+    for quantity, derivative in paths:
+        for source, matrix in quantity._effects.items():
+            response = derivative @ matrix
+            if source in effects:
+                response = effects[source] + response
+            effects[source] = response.tocsr()
+    return Quantity._from(nominal, effects)
+
+
+def _elementwise(quantity, derivative, size):
+    """Map a shared scalar or corresponding vector elements to each output."""
+    values = np.broadcast_to(derivative, (size,))
+    if quantity._value.size == 1:
+        return quantity, sparse.csr_matrix(values[:, None])
+    return quantity, sparse.diags(values, format="csr")
+
+
+@dataclass(frozen=True, init=False, eq=False, repr=False)
+class Quantity:
+    """A scalar or vector with traceable first-order standard uncertainty.
+
+    Parameters
+    ----------
+    value : astropy.units.Quantity or array_like
+        Finite scalar or nonempty one-dimensional vector. Bare values are
+        dimensionless. Reusing one quantity preserves its source identity.
+    uncertainty : float, array_like or astropy.units.Quantity, optional
+        Nonnegative standard uncertainty in the input unit. A scalar
+        broadcast over a vector specifies independent errors of equal size.
+        For one common error, add a scalar quantity to the vector instead.
+    covariance : array_like or astropy.units.Quantity, optional
+        Positive semidefinite covariance of shape (n, n), in the squared
+        input unit. Supply either covariance or uncertainty. Omitting both
+        marks the uncertainty unknown. Use `exact` for known constants.
+    name : str, optional
+        Label for budget reports. Identical labels on separate inputs do
+        not introduce correlation.
+
+    Raises
+    ------
+    ValueError
+        If the input shape, units or uncertainty specification is invalid.
+
+    Notes
+    -----
+    Arithmetic with ordinary numbers or Astropy quantities treats them as
+    exact. Propagation uses the first-order law of covariance propagation
+    (JCGM 102:2011, section 6). It conditions on the supplied measurement
+    model. No probability distribution or coverage factor is assumed.
+
+    Examples
+    --------
+    >>> from astropy import units as u
+    >>> from gmeterpy.uncertainty import Quantity
+    >>> readings = Quantity([10, 12] * u.uGal, uncertainty=1)
+    >>> offset = Quantity(0 * u.uGal, name="calibration")
+    >>> corrected = readings + offset
+    >>> corrected.mean().uncertainty.missing
+    ('calibration',)
+    >>> delta = corrected[1] - corrected[0]
+    >>> round(float(delta.uncertainty.std.value), 6)
+    1.414214
+    """
+
+    _value: u.Quantity
+    _effects: dict
+
+    def __init__(self, value, *, uncertainty=None, covariance=None, name="input"):
+        if not isinstance(name, str) or not name.strip():
+            raise ValueError("Expected a nonempty source name")
+        if covariance is not None and uncertainty is not None:
+            raise ValueError("Specify either covariance or standard uncertainty")
+        unit = getattr(value, "unit", u.one)
+        values = _values(value, unit)
+        if values.ndim > 1 or not values.size:
+            raise ValueError("Expected a scalar or a nonempty vector")
+
+        known = uncertainty is not None or covariance is not None
+        if covariance is not None:
+            matrix = _factor(_values(covariance, unit**2), values.size)
+        else:
+            std = _values(uncertainty if known else 1.0, unit)
+            if np.any(std < 0):
+                raise ValueError("Standard uncertainties must be nonnegative")
+            diagonal = np.broadcast_to(std, values.shape).reshape(-1)
+            matrix = sparse.diags(diagonal, format="csr")
+
+        effects = {_Source(name, known): matrix} if matrix.nnz else {}
+        object.__setattr__(self, "_value", values * unit)
+        object.__setattr__(self, "_effects", effects)
+
+    @classmethod
+    def _from(cls, value, effects):
+        if not np.isfinite(value.value).all() or any(
+            not np.isfinite(response.data).all() for response in effects.values()
+        ):
+            raise ValueError(
+                "Nonfinite value or sensitivity in uncertainty propagation"
+            )
+        obj = object.__new__(cls)
+        object.__setattr__(obj, "_value", value.copy())
+        object.__setattr__(obj, "_effects", effects)
+        return obj
+
+    @classmethod
+    def exact(cls, value):
+        """Return a constant with explicitly zero uncertainty in the given unit."""
+        if isinstance(value, u.UnitBase):
+            value = 1 * value
+        return cls(value, uncertainty=0)
+
+    @property
+    def nominal(self):
+        """An independent copy of the scalar or vector as an Astropy quantity."""
+        return self._value.copy()
+
+    @property
+    def uncertainty(self):
+        """The budget of signed source responses for this result."""
+        return UncertaintyBudget(self)
+
+    def to(self, unit):
+        """Convert the nominal value and every sensitivity to a compatible unit."""
+        factor = self._value.unit.to(unit)
+        return self._from(
+            self._value.to(unit), {s: m * factor for s, m in self._effects.items()}
+        )
+
+    def __getitem__(self, key):
+        value = self._value[key]
+        indices = np.atleast_1d(np.arange(self._value.size)[key])
+        if value.ndim > 1 or not value.size:
+            raise ValueError("Expected a scalar or nonempty vector selection")
+        return self._from(value, {s: m[indices] for s, m in self._effects.items()})
+
+    def _binary(self, other, op):
+        other = other if isinstance(other, Quantity) else Quantity.exact(other)
+        x, y = self._value, other._value
+        if op in ("+", "-"):
+            factor = y.unit.to(x.unit)
+            result = x + y if op == "+" else x - y
+            dx, dy = 1.0, factor if op == "+" else -factor
+        elif op == "*":
+            result, dx, dy = x * y, y.value, x.value
+        else:
+            if np.any(y.value == 0):
+                raise ZeroDivisionError("Cannot divide by a zero nominal value")
+            result, dx, dy = x / y, 1 / y.value, -x.value / y.value**2
+        return _combine(
+            result,
+            _elementwise(self, dx, result.size),
+            _elementwise(other, dy, result.size),
+        )
+
+    def __add__(self, other):
+        return self._binary(other, "+")
+
+    __radd__ = __add__
+
+    def __sub__(self, other):
+        return self._binary(other, "-")
+
+    def __rsub__(self, other):
+        return -self + other
+
+    def __neg__(self):
+        return self * -1
+
+    def __mul__(self, other):
+        return self._binary(other, "*")
+
+    __rmul__ = __mul__
+
+    def __truediv__(self, other):
+        return self._binary(other, "/")
+
+    def __rtruediv__(self, other):
+        return Quantity.exact(other) / self
+
+    def __array_ufunc__(self, ufunc, method, *inputs, **kwargs):
+        # Astropy and NumPy left operands should use the same propagation
+        # as Python scalars without converting the trace to an object array.
+        operations = {np.add: "+", np.subtract: "-", np.multiply: "*", np.divide: "/"}
+        if method != "__call__" or kwargs or ufunc not in operations:
+            return NotImplemented
+        left, right = inputs
+        if not isinstance(left, Quantity):
+            left = Quantity.exact(left)
+        return left._binary(right, operations[ufunc])
+
+    def mean(self):
+        """Arithmetic mean retaining the covariance induced by shared inputs."""
+        weights = np.full((1, self._value.size), 1 / self._value.size)
+        return _combine(self._value.mean(), (self, sparse.csr_matrix(weights)))
+
+    def covariance(self, other):
+        """Return the cross-covariance from common sources.
+
+        Parameters
+        ----------
+        other : Quantity
+            Second scalar or vector, with arbitrary compatible source history.
+
+        Returns
+        -------
+        astropy.units.Quantity
+            Dense covariance in the product of both units. Axes follow
+            the first and second inputs. Scalar inputs have no axis.
+
+        Raises
+        ------
+        ValueError
+            If a shared source with an unknown uncertainty contributes to
+            both results.
+        """
+        out = np.zeros((self._value.size, other._value.size))
+        for source, a in self._effects.items():
+            if source not in other._effects:
+                continue
+            b = other._effects[source]
+            if not source.known:
+                # Distinct unresolved elements may have unequal variances.
+                # Opposite coefficients cannot cancel between elements.
+                if np.intersect1d(a.nonzero()[1], b.nonzero()[1]).size:
+                    raise ValueError(f"Unknown covariance from {source.name}")
+                continue
+            out += (a @ b.T).toarray()
+        return out.reshape(self._value.shape + other._value.shape) * (
+            self._value.unit * other._value.unit
+        )
+
+
+@dataclass(frozen=True)
+class UncertaintyBudget:
+    """Contributions to the first-order standard uncertainty of a quantity.
+
+    Parameters
+    ----------
+    quantity : Quantity
+        Result whose uncertainty is evaluated. Statistical errors estimated
+        separately from the scatter of the data are excluded.
+    """
+
+    quantity: Quantity
+
+    @property
+    def missing(self):
+        """Names of unresolved sources with nonzero response, in source order."""
+        return tuple(
+            s.name
+            for s, m in self.quantity._effects.items()
+            if not s.known and m.count_nonzero()
+        )
+
+    @property
+    def known_std(self):
+        """Standard uncertainty from known sources only, in the nominal unit."""
+        value = self.quantity._value
+        variance = np.zeros(value.size)
+        for source, matrix in self.quantity._effects.items():
+            if source.known:
+                variance += np.asarray(matrix.multiply(matrix).sum(axis=1)).ravel()
+        return np.sqrt(variance).reshape(value.shape) * value.unit
+
+    @property
+    def std(self):
+        """Combined standard uncertainty. Raise ValueError for an incomplete budget."""
+        if self.missing:
+            raise ValueError(
+                f"Missing standard uncertainties: {', '.join(self.missing)}"
+            )
+        return self.known_std
+
+    def table(self):
+        """Explain a scalar result by independent source or correlated block.
+
+        Returns
+        -------
+        pandas.DataFrame
+            One row per source. ``signed`` gives the effect of a positive
+            one-standard-deviation input for a scalar source. ``std`` gives
+            its magnitude or the joint contribution of a vector block.
+            Both use the stated output unit. Missing magnitudes and signs
+            without a single scalar direction are left blank.
+
+        Raises
+        ------
+        ValueError
+            If the quantity is a vector. Select a single element first.
+        """
+        if not self.quantity._value.isscalar:
+            raise ValueError("Select a scalar for a budget table")
+        rows = []
+        for source, response in self.quantity._effects.items():
+            missing = not source.known and bool(response.count_nonzero())
+            std = np.nan if missing else np.linalg.norm(response.data)
+            signed = (
+                response[0, 0] if not missing and response.shape[1] == 1 else np.nan
+            )
+            rows.append(
+                (source.name, str(self.quantity._value.unit), signed, std, missing)
+            )
+        return pd.DataFrame(
+            rows, columns=["source", "unit", "signed", "std", "missing"]
+        )
