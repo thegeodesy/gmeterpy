@@ -3,6 +3,7 @@
 from gmeterpy import _resolve
 
 _EXPORTS = {
+    "Measurement": "measurement",
     "VerticalGravityProfile": "vgrad",
     "atmospheric_pressure_correction": "atmosphere",
     "get_polar_motion": "polar_motion",

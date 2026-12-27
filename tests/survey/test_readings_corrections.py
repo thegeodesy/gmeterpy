@@ -7,6 +7,7 @@ from astropy import units as u
 from astropy.time import Time
 from astropy.utils.masked import Masked
 
+from gmeterpy.models import Measurement
 from gmeterpy.models.tides import solid_earth_tide
 from gmeterpy.survey import Readings, RelativeReadings
 
@@ -152,34 +153,34 @@ def test_tide_model_receives_utc_and_retains_provenance(readings):
         earth_orientation="final",
     )
 
-    tide = readings.quantity("c_tide")
+    tide = readings.measurement("c_tide")
     np.testing.assert_allclose(
-        tide.value, [11.82068271, -76.64710036, 11.82068271], atol=2e-6, rtol=0
+        tide.quantity.value, [11.82068271, -76.64710036, 11.82068271], atol=2e-6, rtol=0
     )
-    np.testing.assert_allclose(readings.data.g_result, readings.data.g + tide.value)
-    assert tide.info.meta["earth_orientation"]["status"] == "final"
-    assert len(tide.info.meta["inputs_sha256"]["iers_b"]) == 64
+    np.testing.assert_allclose(
+        readings.data.g_result, readings.data.g + tide.quantity.value
+    )
+    assert tide.metadata["earth_orientation"]["status"] == "final"
+    assert len(tide.metadata["inputs_sha256"]["iers_b"]) == 64
 
-    tide.info.meta["earth_orientation"].clear()
-    assert (
-        readings.quantity("c_tide").info.meta["earth_orientation"]["source"] == "IERS B"
-    )
+    tide.metadata["earth_orientation"].clear()
+    assert readings.metadata("c_tide")["earth_orientation"]["source"] == "IERS B"
 
 
 def test_quantity_metadata_is_copied_on_input_and_removed_on_replacement(readings):
     source = [10, 20, 30] * u.nm / u.s**2
-    source.info.meta = {"station": {"name": "A"}}
+    source = Measurement(source, {"station": {"name": "A"}})
     readings.add_quantity_column("input", source)
     readings.set_correction("c_ref", "input")
 
-    source.info.meta["station"]["name"] = "B"
-    original = readings.quantity("c_ref")
-    assert original.unit == u.uGal
-    np.testing.assert_allclose(original.value, [1, 2, 3])
-    assert original.info.meta == {"station": {"name": "A"}}
+    source.metadata["station"]["name"] = "B"
+    original = readings.measurement("c_ref")
+    assert original.quantity.unit == u.uGal
+    np.testing.assert_allclose(original.quantity.value, [1, 2, 3])
+    assert original.metadata == {"station": {"name": "A"}}
 
     readings.set_correction("c_ref", -1.0)
-    assert not readings.quantity("c_ref").info.meta
+    assert not readings.metadata("c_ref")
     readings.del_correction("c_ref")
     assert "c_ref" not in readings.data and "c_ref" not in readings.units
 
@@ -187,7 +188,7 @@ def test_quantity_metadata_is_copied_on_input_and_removed_on_replacement(reading
 @pytest.mark.parametrize("constructor", [True, False])
 def test_scalar_correction_preserves_independent_metadata(readings, constructor):
     bias = 20 * u.nm / u.s**2
-    bias.info.meta = {"source": {"station": "A"}}
+    bias = Measurement(bias, {"source": {"station": "A"}})
 
     if constructor:
         readings = Readings(
@@ -195,11 +196,11 @@ def test_scalar_correction_preserves_independent_metadata(readings, constructor)
         )
     else:
         readings.set_correction("c_bias", bias)
-    bias.info.meta["source"]["station"] = "B"
+    bias.metadata["source"]["station"] = "B"
     readings.refresh_corrections()
 
     np.testing.assert_allclose(readings.data.c_bias, 2.0)
-    assert readings.quantity("c_bias").info.meta == {"source": {"station": "A"}}
+    assert readings.metadata("c_bias") == {"source": {"station": "A"}}
 
 
 def test_model_failure_rolls_back_input_and_dependents(readings):
@@ -227,7 +228,7 @@ def test_model_failure_rolls_back_input_and_dependents(readings):
 @pytest.mark.parametrize("invalid", [[1, 2], np.ones((3, 1)), 1 * u.s, "missing"])
 def test_invalid_replacement_preserves_values_and_metadata(readings, invalid):
     value = [1, 2, 3] * u.uGal
-    value.info.meta = {"source": "imported"}
+    value = Measurement(value, {"source": "imported"})
     readings.set_correction("c_model", value)
     before = readings.data.copy()
 
@@ -235,7 +236,7 @@ def test_invalid_replacement_preserves_values_and_metadata(readings, invalid):
         readings.set_correction("c_model", invalid)
 
     pd.testing.assert_frame_equal(readings.data, before)
-    assert readings.quantity("c_model").info.meta == {"source": "imported"}
+    assert readings.metadata("c_model") == {"source": "imported"}
     readings.refresh_corrections()
     pd.testing.assert_frame_equal(readings.data, before)
 
@@ -342,7 +343,7 @@ def test_split_preserves_active_terms_and_does_not_evaluate_again(readings):
     readings.set_correction("c_old", 100.0)
     readings.del_correction("c_old", drop=False)
     bias = [1, 2, 3] * u.uGal
-    bias.info.meta = {"source": "saved"}
+    bias = Measurement(bias, {"source": "saved"})
     readings.set_correction("bias", bias)
     readings.set_correction("offset", offset)
 
@@ -351,7 +352,31 @@ def test_split_preserves_active_terms_and_does_not_evaluate_again(readings):
 
     assert calls == [True]
     assert "c_old" in first.data and "c_old" not in first.corrections
-    assert second.quantity("bias").info.meta == {"source": "saved"}
+    assert second.metadata("bias") == {"source": "saved"}
     np.testing.assert_array_equal(first.data.g_result, [17, 37])
     np.testing.assert_array_equal(second.data.g_result, [24])
     np.testing.assert_array_equal(readings.data.g_result, [13, 24, 35])
+
+
+def test_measurement_and_metadata_copies_are_independent(readings):
+    values = [1.0, 2.0, 3.0] * u.uGal
+    record = {"source": {"file": "a"}}
+    correction = Measurement(values, record)
+    values[0] = 10 * u.uGal
+    record["source"]["file"] = "b"
+    readings.set_correction("c_bias", correction)
+
+    copied = readings.measurement("c_bias")
+    copied.quantity[0] = 20 * u.uGal
+    copied.metadata["source"]["file"] = "c"
+    readings.metadata("c_bias")["source"].clear()
+    readings.refresh_corrections()
+
+    assert readings.metadata("c_bias") == {"source": {"file": "a"}}
+    np.testing.assert_array_equal(readings.quantity("c_bias").value, [1.0, 2.0, 3.0])
+    with pytest.raises(KeyError):
+        readings.metadata("missing")
+    with pytest.raises(TypeError, match="physical"):
+        Measurement(2.0)
+    with pytest.raises(TypeError, match="metadata"):
+        Measurement(values, [])

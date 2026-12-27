@@ -15,7 +15,7 @@ from gmeterpy import Quantity
 from gmeterpy.analysis import AbsoluteOccupation, Occupations
 from gmeterpy.meters.freefall import FreeFallDrop
 from gmeterpy.meters.gabl import GABLProject, GABLRevision, UncertaintyInputs
-from gmeterpy.models import VerticalGravityProfile
+from gmeterpy.models import Measurement, VerticalGravityProfile
 from gmeterpy.uncertainty import QuantityState, SourceRegistry
 
 CONVENTIONS = dict(
@@ -62,7 +62,7 @@ def test_tide_system_checks_provider_metadata(fitted_project):
         [0, -300], station="A", height_datum="mark", height_range=(0.0, 1.5)
     )
     tide = np.zeros(len(fitted_project.data)) * u.uGal
-    tide.info.meta = {"tide_system": "zero-tide"}
+    tide = Measurement(tide, {"tide_system": "zero-tide"})
     fitted_project.set_correction("c_tide", tide)
     level = fitted_project.reprocess().transfer(
         height=1.3 * u.m, profile=profile, height_datum="mark"

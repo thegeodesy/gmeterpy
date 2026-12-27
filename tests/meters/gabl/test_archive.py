@@ -11,7 +11,7 @@ import pytest
 import gmeterpy.units as u
 from gmeterpy.meters.freefall import FreeFallDrop
 from gmeterpy.meters.gabl import GABLFittedState, GABLProject, GABLSet, _archive
-from gmeterpy.models import VerticalGravityProfile
+from gmeterpy.models import Measurement, VerticalGravityProfile
 
 
 def test_inspect_after_moving_without_processing(tmp_path, fitted_project, monkeypatch):
@@ -158,3 +158,23 @@ def test_corruption_and_incompatible_files(tmp_path, fitted_project, change):
     path.write_bytes(b"interrupted")
     with pytest.raises(ValueError):
         GABLFittedState.load(path)
+
+
+def test_supplied_measurement_keeps_its_source_through_inspection(
+    tmp_path, fitted_project
+):
+    bias = Measurement(20 * u.nm / u.s**2, {"source": {"station": "A"}})
+    fitted_project.set_correction("c_bias", bias)
+    fitted_project = fitted_project.reprocess()
+    state = fitted_project.fitted_state()
+
+    path = tmp_path / "measured.gabl"
+    state.save(path)
+    loaded = GABLFittedState.load(path)
+    supplied = loaded.corrections["c_bias"]["value"]
+
+    assert supplied.metadata == loaded.column_metadata["c_bias"] == bias.metadata
+    assert supplied.quantity == bias.quantity
+    np.testing.assert_allclose(loaded.data.c_bias, 2.0)
+    supplied.metadata["source"]["station"] = "other"
+    assert loaded.column_metadata["c_bias"]["source"]["station"] == "A"

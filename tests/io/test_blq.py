@@ -84,10 +84,10 @@ def test_gravity_direction_lags_order_and_provenance(tmp_path):
     np.testing.assert_allclose(site.coefficients_uGal[-3:], [9j, -10, -11j], atol=1e-14)
 
     result = ocean_loading(Time("2020-02-01"), site)
-    assert result.info.meta["source_sha256"] == {
+    assert result.metadata["source_sha256"] == {
         "blq": sha256(GRAVITY.encode()).hexdigest()
     }
-    assert result.info.meta["constituents"][-1] == "SSA"
+    assert result.metadata["constituents"][-1] == "SSA"
 
 
 @pytest.mark.parametrize("region", ["regional", "regional and local"])
@@ -328,7 +328,7 @@ def test_ssa_in_reordered_gravity_table(tmp_path):
 
     assert solution.constituents[0] == "SSA"
     expected = np.sin(np.deg2rad(2 * 280.4662556))
-    assert result.to_value(u.uGal) == pytest.approx(expected, abs=1e-10)
+    assert result.quantity.to_value(u.uGal) == pytest.approx(expected, abs=1e-10)
 
 
 @pytest.mark.parametrize(
@@ -374,8 +374,8 @@ def test_export_and_recover_a_gravity_solution(tmp_path, method, policy):
     )
     time = Time(["2016-12-31T23:59:60", "2020-01-01"])
     np.testing.assert_allclose(
-        ocean_loading(time, restored).value,
-        ocean_loading(time, solution).value,
+        ocean_loading(time, restored).quantity.value,
+        ocean_loading(time, solution).quantity.value,
         rtol=0,
         atol=1e-14,
     )
@@ -491,11 +491,13 @@ def test_no_download_or_unknown_height_when_using_gabl(tmp_path, monkeypatch):
     supplied = gabl_ocean(*args, admittance="off")
 
     np.testing.assert_array_equal(
-        correction, ocean_loading(times, solution, admittance="full")
+        correction.quantity, ocean_loading(times, solution, admittance="full").quantity
     )
-    np.testing.assert_array_equal(supplied, ocean_loading(times, solution))
-    assert correction.info.meta["admittance"] == "full"
-    assert not correction.info.meta["ssa_inferred"]
-    assert correction.info.meta["point"] == "A"
+    np.testing.assert_array_equal(
+        supplied.quantity, ocean_loading(times, solution).quantity
+    )
+    assert correction.metadata["admittance"] == "full"
+    assert not correction.metadata["ssa_inferred"]
+    assert correction.metadata["point"] == "A"
     with pytest.raises(ValueError, match="elevation"):
         gabl_ocean(times, -64 * u.deg, -50 * u.deg, 8 * u.m, solution)

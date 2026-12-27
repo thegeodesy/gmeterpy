@@ -13,18 +13,6 @@ import gmeterpy.units as u
 __all__ = ["Readings"]
 
 
-def _copy_correction(term):
-    """Keep the original quantity metadata when staging a correction."""
-    if term is None:
-        return None
-
-    value, options = copy.deepcopy(term)
-    # Astropy can omit info when copying a zero-dimensional quantity.
-    if isinstance(value, u.Quantity) and value.isscalar:
-        value.info.meta = copy.deepcopy(term[0].info.meta)
-    return value, options
-
-
 class Readings:
     """Gravity observations with named, additive corrections.
 
@@ -62,7 +50,7 @@ class Readings:
             }
         else:
             self._corrections = {
-                name: _copy_correction(term) for name, term in corrections.items()
+                name: copy.deepcopy(term) for name, term in corrections.items()
             }
 
         self._proc = kwargs.pop("proc", {})
@@ -139,31 +127,72 @@ class Readings:
     def copy(self):
         return copy.deepcopy(self)
 
-    def quantity(self, column, **kwargs):
-        """Read a column with its unit and any recorded model metadata.
+    def quantity(self, column):
+        """Read a column in its registered physical unit.
 
         Parameters
         ----------
         column : str
             Name of an observation, auxiliary input or correction column.
-        **kwargs
-            Unused. Accepted for compatibility with existing calls.
 
         Returns
         -------
         astropy.units.Quantity
-            Independent values in the current row order. The quantity's
-            ``info.meta`` contains a copy of the metadata supplied with the
-            column, such as the model version and input file checksums.
+            Independent values in the current row order. Use ``metadata``
+            for the source record, or ``measurement`` for both together.
 
         Raises
         ------
         KeyError
             If the column is missing or has no assigned unit.
         """
-        result = u.Quantity(self._data[column].to_numpy(), self.units[column])
-        result.info.meta = copy.deepcopy(self._column_meta.get(column))
-        return result
+        return u.Quantity(self._data[column].to_numpy(), self.units[column])
+
+    def metadata(self, column):
+        """Read the provenance of one column without evaluating its model.
+
+        Parameters
+        ----------
+        column : str
+            Name of the observation, input or correction.
+
+        Returns
+        -------
+        dict
+            Independent source information, including any recorded model
+            settings and checksums. Empty when the source is unspecified.
+
+        Raises
+        ------
+        KeyError
+            If the column does not exist.
+        """
+        if column not in self._data:
+            raise KeyError(column)
+        return copy.deepcopy(self._column_meta.get(column) or {})
+
+    def measurement(self, column):
+        """Copy a physical column and its provenance together.
+
+        Parameters
+        ----------
+        column : str
+            Name of a column with a registered unit.
+
+        Returns
+        -------
+        gmeterpy.models.Measurement
+            Values in the current row order and their column metadata.
+            Use this result to transfer a correction with its provenance.
+
+        Raises
+        ------
+        KeyError
+            If the column or its unit is missing.
+        """
+        from gmeterpy.models import Measurement
+
+        return Measurement(self.quantity(column), self._column_meta.get(column) or {})
 
     def add_quantity_column(self, column, quantity):
         """Store a measured input and refresh corrections that depend on it.
@@ -173,9 +202,9 @@ class Readings:
         column : str
             Name of the input column to add or replace. Use
             `set_correction` to replace an active correction.
-        quantity : astropy.units.Quantity
+        quantity : astropy.units.Quantity or gmeterpy.models.Measurement
             Scalar to broadcast or one value per row in the current order.
-            The values, unit and metadata are stored together. When replacing
+            Use a Measurement to include column metadata. When replacing
             ``g``, its existing unit is retained so numeric corrections keep
             their original scale.
 
@@ -203,13 +232,19 @@ class Readings:
                 edited._recalculate({column})
 
     def _store_quantity(self, column, quantity, unit=None):
+        from gmeterpy.models import Measurement
+
+        metadata = {}
+        if isinstance(quantity, Measurement):
+            metadata = quantity.metadata
+            quantity = quantity.quantity
         if np.any(getattr(quantity, "mask", False)):
             raise ValueError(f"Masked values in {column}")
         if unit is None:
             unit = quantity.unit
         self._data[column] = quantity.to_value(unit)
         self.units[column] = unit
-        self._column_meta[column] = copy.deepcopy(quantity.info.meta)
+        self._column_meta[column] = copy.deepcopy(metadata)
 
     def mask(self, column, minv, maxv):
         cc = self._data[column]
@@ -289,7 +324,7 @@ class Readings:
         name : str
             Output column, for example ``"c_tide"``. The observation and
             result columns ``g`` and ``g_result`` are reserved.
-        value : scalar, array_like, Quantity, pandas.Series, str or callable, optional
+        value : scalar, array_like, Quantity, Measurement, pandas.Series, str or callable, optional
             A constant (default zero), one value per observation, a column
             name or a model returning numeric values, a quantity or a Series.
             A Series with unique sample times is interpolated at the
@@ -300,8 +335,9 @@ class Readings:
 
             Numbers have the same unit as ``g``. Quantities are converted to
             the unit registered for ``g``, falling back to microgals when
-            that unit is unspecified. Retrieve a model's ``info.meta`` with
-            ``quantity(name)``.
+            that unit is unspecified. Supply a ``gmeterpy.models.Measurement``
+            directly or return one from a model to record provenance.
+            Retrieve it with ``metadata(name)``.
         **kwargs
             Keyword arguments for a callable. A string naming a column
             supplies its quantity. The string ``"time"`` supplies the current
@@ -354,7 +390,7 @@ class Readings:
             if callable(value):
                 edited._corrections[name] = (value, copy.deepcopy(kwargs))
             else:
-                edited._corrections[name] = _copy_correction((value, kwargs))
+                edited._corrections[name] = copy.deepcopy((value, kwargs))
             edited._recalculate({name})
 
     def del_correction(self, name, drop=True):
@@ -468,6 +504,8 @@ class Readings:
         return source(**{key: self._argument(arg) for key, arg in kwargs.items()})
 
     def _update_correction(self, name):
+        from gmeterpy.models import Measurement
+
         source, kwargs = self._corrections[name]
         value = source
         if callable(source):
@@ -476,7 +514,7 @@ class Readings:
                 raise TypeError("A correction model must return numeric values")
         elif isinstance(value, str):
             value = (
-                self.quantity(value)
+                self.measurement(value)
                 if value in self.units
                 else self._data[value].to_numpy()
             )
@@ -493,12 +531,13 @@ class Readings:
                     )
             value = value.to_numpy()
 
-        if np.ndim(value) > 0 and np.shape(value) != (len(self._data),):
+        numeric = value.quantity if isinstance(value, Measurement) else value
+        if np.ndim(numeric) > 0 and np.shape(numeric) != (len(self._data),):
             raise ValueError(f"Expected one {name} value per observation")
-        if np.ma.is_masked(value):
+        if np.ma.is_masked(numeric):
             raise ValueError(f"Masked values in {name}")
 
-        if isinstance(value, u.Quantity):
+        if isinstance(numeric, u.Quantity):
             unit = self.units.get("g", u.uGal)
             self._store_quantity(name, value, unit)
         else:
@@ -510,7 +549,12 @@ class Readings:
 
         # Only a time series has its own coordinates for re-interpolation.
         # Store positional values once, using the same mechanism as file columns.
-        if not callable(source) and not sampled and np.ndim(source):
+        if (
+            not callable(source)
+            and not isinstance(source, str)
+            and not sampled
+            and np.ndim(numeric)
+        ):
             self._corrections[name] = (name, {})
 
     def _sum_corrections(self):

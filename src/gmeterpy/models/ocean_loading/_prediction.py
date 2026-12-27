@@ -7,6 +7,8 @@ import numpy as np
 from astropy import units as u
 from astropy.time import Time
 
+from gmeterpy.models.measurement import Measurement
+
 from .._earth_orientation import select_earth_orientation
 from . import _admittance
 from ._harmonics import MAJOR, OceanLoadingHarmonics
@@ -84,9 +86,9 @@ def ocean_loading(time, harmonics, *, earth_orientation="final", admittance="off
 
     Returns
     -------
-    astropy.units.Quantity
+    gmeterpy.models.Measurement
         Signed correction in µGal in the shape and order of `time`.
-        Its ``info.meta`` identifies the effect as ``ocean_tide_loading``
+        Its ``metadata`` identifies the effect as ``ocean_tide_loading``
         and records station geometry, loading conventions,
         supplied coefficients, the requested mode (``requested_admittance``),
         the mode used (``admittance``), total line count, Earth
@@ -163,7 +165,7 @@ def ocean_loading(time, harmonics, *, earth_orientation="final", admittance="off
     ...     constituents=("M2", "K1"), coefficients_uGal=(1.25 - 0.75j, -0.4 + 0.2j),
     ... )
     >>> epochs = Time(["2020-06-01T12:00:00", "2020-06-02T00:00:00"], scale="utc")
-    >>> ocean_loading(epochs, station).value.round(4).tolist()
+    >>> ocean_loading(epochs, station).quantity.value.round(4).tolist()
     [-0.0339, -0.8534]
 
     Compare predictions using the same ten supplied coefficients.
@@ -171,11 +173,11 @@ def ocean_loading(time, harmonics, *, earth_orientation="final", admittance="off
     >>> from dataclasses import replace
     >>> waves = ("Q1", "O1", "P1", "K1", "N2", "M2", "S2", "K2", "MM", "MF")
     >>> site = replace(station, constituents=waves, coefficients_uGal=(0.1j,) * 10)
-    >>> ocean_loading(epochs, site, admittance="short").info.meta["line_count"]
+    >>> ocean_loading(epochs, site, admittance="short").metadata["line_count"]
     265
-    >>> ocean_loading(epochs, site, admittance="full").info.meta["line_count"]
+    >>> ocean_loading(epochs, site, admittance="full").metadata["line_count"]
     342
-    >>> ocean_loading(epochs, site, admittance="auto").info.meta["admittance"]
+    >>> ocean_loading(epochs, site, admittance="auto").metadata["admittance"]
     'full'
     """
     if not isinstance(harmonics, OceanLoadingHarmonics):
@@ -222,7 +224,7 @@ def ocean_loading(time, harmonics, *, earth_orientation="final", admittance="off
         raise RuntimeError("Incomplete ocean loading prediction")
 
     correction = values.reshape(time.shape) * u.uGal
-    correction.info.meta = {
+    metadata = {
         "effect": "ocean_tide_loading",
         "point": harmonics.point,
         "latitude_deg": float(harmonics.latitude_deg),
@@ -253,13 +255,11 @@ def ocean_loading(time, harmonics, *, earth_orientation="final", admittance="off
         "inputs_sha256": inputs,
     }
     if admittance != "off":
-        correction.info.meta["potential_catalogue"] = "HW1995"
+        metadata["potential_catalogue"] = "HW1995"
     if harmonics.declared_sha256:
-        correction.info.meta["declared_sha256"] = dict(harmonics.declared_sha256)
+        metadata["declared_sha256"] = dict(harmonics.declared_sha256)
     if harmonics.max_extrapolation_km is not None:
-        correction.info.meta["max_extrapolation_km"] = float(
-            harmonics.max_extrapolation_km
-        )
+        metadata["max_extrapolation_km"] = float(harmonics.max_extrapolation_km)
     if harmonics.attribution:
-        correction.info.meta["attribution"] = harmonics.attribution
-    return correction
+        metadata["attribution"] = harmonics.attribution
+    return Measurement(correction, metadata)

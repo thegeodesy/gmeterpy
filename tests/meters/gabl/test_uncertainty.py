@@ -11,7 +11,7 @@ from astropy import units as u
 from gmeterpy import Quantity
 from gmeterpy.meters.freefall import FreeFallDrop, finite_speed_of_light_correction
 from gmeterpy.meters.gabl import GABLProject, GABLRevision, UncertaintyInputs
-from gmeterpy.models import VerticalGravityProfile
+from gmeterpy.models import Measurement, VerticalGravityProfile
 
 PRESSURE = u.cds.mmHg
 FACTOR = u.uGal / PRESSURE
@@ -91,7 +91,7 @@ def test_trajectory_covariance_and_light_sampling(model, schema):
                     speed * u.m / u.s,
                     duration * u.s,
                     schema="esd",
-                ).to_value(u.m / u.s**2)
+                ).quantity.to_value(u.m / u.s**2)
 
             h = 1e-5
             dv = (light(v + h, g, t) - light(v - h, g, t)) / (2 * h)
@@ -490,6 +490,16 @@ def test_replacement_sources_are_checked_even_when_the_model_name_is_unchanged()
     sensor = Quantity(750 * PRESSURE, uncertainty=0.1, name="sensor")
     trial = project.revise_pressure(sensor)
     original = trial.estimate()
+    replacement = trial.copy()
+    replacement.add_quantity_column(
+        "pres", Measurement(trial.quantity("pres"), {"sensor": "replacement"})
+    )
+    same = replacement.reprocess().estimate()
+    assert same.gravity.nominal == original.gravity.nominal
+    assert replacement.metadata("pres") == {"sensor": "replacement"}
+    assert "barometer" in same.uncertainty_budget.missing
+    assert "sensor" not in same.uncertainty_budget.table().source.values
+
     trial.add_quantity_column("pres", 760 * PRESSURE)
     updated = trial.reprocess().estimate()
     assert "barometer" in updated.uncertainty_budget.missing
@@ -549,10 +559,10 @@ def test_invalid_pressure_revisions_leave_original_drop_review_intact():
         project.drop_contributions, previous, check_exact=True
     )
 
-    pressure.info.meta = {"sensor": "auxiliary"}
+    pressure = Measurement(pressure, {"sensor": "auxiliary"})
     revised = project.revise_pressure(pressure)
-    pressure.info.meta["sensor"] = "other"
-    assert revised.quantity("pres").info.meta == {"sensor": "auxiliary"}
+    pressure.metadata["sensor"] = "other"
+    assert revised.metadata("pres") == {"sensor": "auxiliary"}
     with pytest.raises(ValueError, match="revised input only"):
         revised.estimate(FIT_ONLY)
     revised.data["pres"] += 1.0

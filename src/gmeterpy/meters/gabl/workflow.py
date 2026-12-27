@@ -143,13 +143,13 @@ def _apply_polar_motion(project, polar_model, polar_iers, geometry):
 
 def _source_notes(project):
     """Report the light sampling, station solution and actual IERS quality."""
-    schema = project.quantity("c_dop").info.meta["schema"]
+    schema = project.metadata("c_dop")["schema"]
     yield f"c_dop uses {schema.upper()} sampling."
 
     for name in ("c_tide", "c_ocean", "c_polar"):
         if name not in project.corrections:
             continue
-        metadata = project.quantity(name).info.meta
+        metadata = project.metadata(name)
         if not metadata or "earth_orientation" not in metadata:
             continue
 

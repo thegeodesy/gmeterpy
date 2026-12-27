@@ -2,6 +2,7 @@
 
 import gmeterpy.constants as const
 import gmeterpy.units as u
+from gmeterpy.models.measurement import Measurement
 
 LIGHT_SAMPLING = ("esd", "est")
 
@@ -32,7 +33,7 @@ def finite_speed_of_light_correction(
 
     Returns
     -------
-    ~astropy.units.Quantity
+    gmeterpy.models.Measurement
         Signed acceleration to add to the fit, with the broadcast shape
         of the three physical inputs. Metadata records the sampling
         schema and optical geometry.
@@ -64,7 +65,7 @@ def finite_speed_of_light_correction(
     >>> correction = finite_speed_of_light_correction(
     ...     9.81 * u.m / u.s**2, 0.45 * u.m / u.s, 0.2359014785 * u.s, schema="esd"
     ... )
-    >>> float(correction.to_value(u.uGal).round(3))
+    >>> float(correction.quantity.to_value(u.uGal).round(3))
     -16.618
     """
     sign = 1 if beam_splitter_above else -1
@@ -93,9 +94,9 @@ def finite_speed_of_light_correction(
 
     fsol = sign * 3 * g0 / const.c * (v0 + g0 * c1)
 
-    fsol.info.meta = {
+    metadata = {
         "effect": "finite_speed_of_light",
         "schema": schema,
         "beam_splitter_above": beam_splitter_above,
     }
-    return fsol
+    return Measurement(fsol, metadata)

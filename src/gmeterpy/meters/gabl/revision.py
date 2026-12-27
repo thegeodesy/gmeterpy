@@ -495,11 +495,12 @@ class GABLRevision:
 
         Parameters
         ----------
-        pressure, baro_factor : astropy.units.Quantity or gmeterpy.Quantity, optional
+        pressure, baro_factor : astropy.units.Quantity, Measurement or gmeterpy.Quantity, optional
             Absolute positive pressure and signed acceleration per pressure.
             Supply at least one. Replacements carry their own uncertainty
-            and supersede the corresponding input error. Astropy values
-            are exact. Omitted inputs preserve their existing sources.
+            and supersede the corresponding input error. Astropy quantities
+            and ``gmeterpy.models.Measurement`` values are treated as exact.
+            Omitted inputs preserve their existing sources.
         drop_ids : sequence of tuple, optional
             Vector input order, defaulting to this revision's drop order.
         max_gap : astropy.units.Quantity, optional

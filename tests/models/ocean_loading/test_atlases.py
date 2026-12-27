@@ -193,8 +193,8 @@ def test_cli_exports_only_supplied_waves(
 
     epochs = Time(["2013-07-01", "2020-01-01"], scale="utc")
     np.testing.assert_allclose(
-        ocean_loading(epochs, restored).value,
-        ocean_loading(epochs, site).value,
+        ocean_loading(epochs, restored).quantity.value,
+        ocean_loading(epochs, site).quantity.value,
         atol=1e-13,
         rtol=0,
     )

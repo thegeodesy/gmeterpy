@@ -37,7 +37,7 @@ def _source(project, name):
 
     provider, _ = project.corrections[name]
     if provider is corrections.ocean_loading:
-        metadata = project.quantity(name).info.meta
+        metadata = project.metadata(name)
         origin = "blq" if "blq" in metadata["source_sha256"] else "harmonics"
         for key in ("source_sha256", "declared_sha256"):
             if key in metadata:

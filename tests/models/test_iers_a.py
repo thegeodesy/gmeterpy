@@ -78,10 +78,14 @@ def test_final_is_offline_and_preferred(monkeypatch, tmp_path, model):
 
     for choice in ("rapid", "predicted"):
         result = model(epoch, earth_orientation=choice)
-        assert result == reference
+        if model is get_polar_motion:
+            for actual, expected in zip(result, reference, strict=True):
+                assert actual.quantity == expected.quantity
+        else:
+            assert result.quantity == reference.quantity
         value = result[0] if model is get_polar_motion else result
-        assert value.info.meta["earth_orientation"]["status"] == "final"
-        assert "iers_a" not in value.info.meta["inputs_sha256"]
+        assert value.metadata["earth_orientation"]["status"] == "final"
+        assert "iers_a" not in value.metadata["inputs_sha256"]
 
     with pytest.raises(ValueError, match="final IERS B"):
         model(end)
@@ -95,12 +99,12 @@ def test_mixed_pole_intervals(bulletin):
     x, y, status = get_polar_motion(epochs, True, earth_orientation="predicted")
 
     assert status == ["IERS_A_PREDICTION", "IERS_B", "IERS_A", "IERS_A_PREDICTION"]
-    np.testing.assert_allclose(x.value, [[0.19, 0.12], [0.13, 0.19]])
-    np.testing.assert_allclose(y.value, [[0.25, 0.32], [0.31, 0.25]])
-    assert x.info.meta == y.info.meta
-    assert x.info.meta["earth_orientation"]["status"] == "predicted"
+    np.testing.assert_allclose(x.quantity.value, [[0.19, 0.12], [0.13, 0.19]])
+    np.testing.assert_allclose(y.quantity.value, [[0.25, 0.32], [0.31, 0.25]])
+    assert x.metadata == y.metadata
+    assert x.metadata["earth_orientation"]["status"] == "predicted"
     assert (
-        x.info.meta["inputs_sha256"]["iers_a"]
+        x.metadata["inputs_sha256"]["iers_a"]
         == sha256(Path(iers.IERS_A_FILE).read_bytes()).hexdigest()
     )
 
@@ -117,7 +121,7 @@ def test_independent_ut1_and_pole_flags(bulletin):
     x, _, status = get_polar_motion(epoch, True, earth_orientation="predicted")
 
     assert status == ["IERS_A"]
-    assert x.info.meta["earth_orientation"]["status"] == "rapid"
+    assert x.metadata["earth_orientation"]["status"] == "rapid"
 
     with pytest.raises(ValueError, match="rapid"):
         _tide(epoch, earth_orientation="rapid")
@@ -135,11 +139,11 @@ def test_ocean_uses_bracketing_ut1_values_across_bulletins(bulletin):
     result = _ocean(times, earth_orientation="predicted")
     rapid = _ocean(times[2], earth_orientation="rapid")
 
-    np.testing.assert_allclose(result.value, expected, atol=1e-10, rtol=0)
-    assert result.info.meta["earth_orientation"]["status"] == "predicted"
-    assert rapid.info.meta["earth_orientation"]["status"] == "rapid"
-    assert result[2] == rapid
-    assert set(result.info.meta["inputs_sha256"]) == {"iers_b", "iers_a"}
+    np.testing.assert_allclose(result.quantity.value, expected, atol=1e-10, rtol=0)
+    assert result.metadata["earth_orientation"]["status"] == "predicted"
+    assert rapid.metadata["earth_orientation"]["status"] == "rapid"
+    assert result.quantity[2] == rapid.quantity
+    assert set(result.metadata["inputs_sha256"]) == {"iers_b", "iers_a"}
     with pytest.raises(ValueError, match="final IERS B"):
         _ocean(times[2])
     with pytest.raises(ValueError, match="final IERS B"):
@@ -176,9 +180,9 @@ def test_full_spectrum_uses_selected_ut1_and_independent_tt(bulletin):
         times, station, earth_orientation="predicted", admittance="full"
     )
 
-    np.testing.assert_allclose(result.value, expected, atol=2e-9, rtol=0)
-    assert result.info.meta["earth_orientation"]["status"] == "predicted"
-    assert set(result.info.meta["inputs_sha256"]) == {
+    np.testing.assert_allclose(result.quantity.value, expected, atol=2e-9, rtol=0)
+    assert result.metadata["earth_orientation"]["status"] == "predicted"
+    assert set(result.metadata["inputs_sha256"]) == {
         "iers_b",
         "iers_a",
         "hw1995_tab.txt",
@@ -193,9 +197,9 @@ def test_rapid_ut1_stops_before_forecasts(bulletin):
     rapid = _tide(epoch, earth_orientation="rapid")
     permissive = _tide(epoch, earth_orientation="predicted")
 
-    assert rapid == permissive
-    assert rapid.info.meta["earth_orientation"]["status"] == "rapid"
-    assert permissive.info.meta["earth_orientation"]["status"] == "rapid"
+    assert rapid.quantity == permissive.quantity
+    assert rapid.metadata["earth_orientation"]["status"] == "rapid"
+    assert permissive.metadata["earth_orientation"]["status"] == "rapid"
     assert _pygtide._worker.table.mjd[-1] == 59002
     assert _pygtide._worker.table.ut1_utc[-1] == bulletin["UT1_UTC_A"][2].value
 
@@ -204,7 +208,7 @@ def test_mixed_tide_blocks(bulletin):
     times = Time([59004.25, 58997.25, 59000.5], format="mjd")
 
     tide = _tide(times, earth_orientation="predicted")
-    meta = tide.info.meta
+    meta = tide.metadata
 
     assert [block["earth_orientation_status"] for block in meta["blocks"]] == [
         "final",
@@ -243,11 +247,13 @@ def test_updated_predictions_reach_eterna(bulletin):
     assert _pygtide._worker is not worker
     for key in ("iers_a", "etpolut1.bin"):
         assert (
-            before.info.meta["inputs_sha256"][key]
-            != after.info.meta["inputs_sha256"][key]
+            before.metadata["inputs_sha256"][key]
+            != after.metadata["inputs_sha256"][key]
         )
-    assert np.max(np.abs(after.value - before.value)) > 1e-4
-    np.testing.assert_allclose(after.value, reference.value, atol=2e-7, rtol=0)
+    assert np.max(np.abs(after.quantity.value - before.quantity.value)) > 1e-4
+    np.testing.assert_allclose(
+        after.quantity.value, reference.quantity.value, atol=2e-7, rtol=0
+    )
 
 
 @pytest.mark.parametrize("model", [get_polar_motion, _tide, _ocean])
@@ -291,8 +297,8 @@ def test_installed_predictions(monkeypatch):
     assert status == ["IERS_A_PREDICTION"]
     for value, reference in zip((x, y), expected, strict=True):
         np.testing.assert_allclose(
-            value.value, reference.to_value(u.arcsec), atol=1e-12
+            value.quantity.value, reference.to_value(u.arcsec), atol=1e-12
         )
-    assert tide.info.meta["earth_orientation"]["status"] == "predicted"
-    assert np.isfinite(tide.value)
+    assert tide.metadata["earth_orientation"]["status"] == "predicted"
+    assert np.isfinite(tide.quantity.value)
     assert _pygtide._worker.table.ut1_utc[-1] == source["UT1_UTC_A"][-1].value

@@ -67,12 +67,14 @@ def test_ten_waves_across_a_leap_second(monkeypatch):
 
     result = ocean_loading(epochs, STATION)
 
-    np.testing.assert_allclose(result.to_value(u.uGal), expected, atol=2e-9, rtol=0)
+    np.testing.assert_allclose(
+        result.quantity.to_value(u.uGal), expected, atol=2e-9, rtol=0
+    )
     np.testing.assert_array_equal(epochs.delta_ut1_utc, 0.9)
-    assert result.info.meta["earth_orientation"]["source"] == "IERS B"
-    assert result.info.meta["constituents"] == STATION.constituents
-    assert result.info.meta["nodal"] == "FES"
-    json.dumps(result.info.meta, allow_nan=False)
+    assert result.metadata["earth_orientation"]["source"] == "IERS B"
+    assert result.metadata["constituents"] == STATION.constituents
+    assert result.metadata["nodal"] == "FES"
+    json.dumps(result.metadata, allow_nan=False)
 
 
 def test_solar_semidiurnal_sign_phase_and_time_order():
@@ -88,10 +90,10 @@ def test_solar_semidiurnal_sign_phase_and_time_order():
     values = ocean_loading(epochs, station)
     single = ocean_loading(epochs[1], station)
 
-    np.testing.assert_allclose(values.value, expected, atol=2e-10, rtol=0)
-    assert single.isscalar and single.unit == u.uGal
-    assert single.value == pytest.approx(expected[1], abs=2e-10)
-    assert values[0] == values[2]
+    np.testing.assert_allclose(values.quantity.value, expected, atol=2e-10, rtol=0)
+    assert single.quantity.isscalar and single.quantity.unit == u.uGal
+    assert single.quantity.value == pytest.approx(expected[1], abs=2e-10)
+    assert values.quantity[0] == values.quantity[2]
 
 
 def test_solar_semiannual_argument_at_j2000():
@@ -104,8 +106,8 @@ def test_solar_semiannual_argument_at_j2000():
 
     result = ocean_loading(epoch, ssa)
 
-    assert result.to_value(u.uGal) == pytest.approx(expected, abs=1e-10)
-    assert result.info.meta["constituents"] == ("SSA",)
+    assert result.quantity.to_value(u.uGal) == pytest.approx(expected, abs=1e-10)
+    assert result.metadata["constituents"] == ("SSA",)
 
 
 @pytest.mark.parametrize(
@@ -134,13 +136,15 @@ def test_admittance_against_independent_station_expansion(mode, expected, count)
 
     result = ocean_loading(epochs, STATION, admittance=mode)
 
-    np.testing.assert_allclose(result.to_value(u.uGal), expected, atol=4e-5, rtol=0)
+    np.testing.assert_allclose(
+        result.quantity.to_value(u.uGal), expected, atol=4e-5, rtol=0
+    )
     # Resolve the leap second more closely than the reference tolerance.
     np.testing.assert_allclose(
-        np.diff(result.value[1:4]), np.diff(expected[1:4]), atol=1e-6, rtol=0
+        np.diff(result.quantity.value[1:4]), np.diff(expected[1:4]), atol=1e-6, rtol=0
     )
     np.testing.assert_array_equal(epochs.delta_ut1_utc, 0.9)
-    meta = result.info.meta
+    meta = result.metadata
     assert meta["admittance"] == mode
     assert meta["line_count"] == count
     assert meta["potential_catalogue"] == "HW1995"
@@ -166,11 +170,14 @@ def test_short_expansion_preserves_explicit_long_periods():
     mixed = ocean_loading(epochs, STATION, admittance="short")
     supplied = ocean_loading(epochs, long_period)
 
-    assert short.info.meta["line_count"] == 263
-    assert short.info.meta["nodal"] == "explicit satellites"
-    np.testing.assert_allclose(mixed.value, short.value + supplied.value, atol=1e-13)
+    assert short.metadata["line_count"] == 263
+    assert short.metadata["nodal"] == "explicit satellites"
+    np.testing.assert_allclose(
+        mixed.quantity.value, short.quantity.value + supplied.quantity.value, atol=1e-13
+    )
     np.testing.assert_array_equal(
-        ocean_loading(epochs, STATION, admittance="off"), ocean_loading(epochs, STATION)
+        ocean_loading(epochs, STATION, admittance="off").quantity,
+        ocean_loading(epochs, STATION).quantity,
     )
 
 
@@ -208,10 +215,12 @@ def test_missing_and_zero_ssa_remain_distinct_through_blq(tmp_path):
         result = ocean_loading(epoch, restored, admittance="full")
         expected = ocean_loading(epoch, station, admittance="full")
 
-        assert result.isscalar
-        assert result.value == pytest.approx(expected.value, abs=1e-12)
-        assert result.info.meta["constituents"] == restored.constituents
-        results.append(result.value)
+        assert result.quantity.isscalar
+        assert result.quantity.value == pytest.approx(
+            expected.quantity.value, abs=1e-12
+        )
+        assert result.metadata["constituents"] == restored.constituents
+        results.append(result.quantity.value)
 
     assert abs(results[0] - results[1]) > 0.01
 
@@ -230,7 +239,9 @@ def test_admittance_order_blocks_and_single_long_period():
     expected = ocean_loading(epochs, station, admittance="full")
     actual = ocean_loading(epochs[order], reversed_station, admittance="full")
 
-    np.testing.assert_allclose(actual.value, expected.value[order], atol=1e-13, rtol=0)
+    np.testing.assert_allclose(
+        actual.quantity.value, expected.quantity.value[order], atol=1e-13, rtol=0
+    )
 
 
 def test_admittance_spline_reproduces_quadratics_and_holds_endpoints():
@@ -261,13 +272,13 @@ def test_register_as_one_correction_in_observation_units():
     data = pd.DataFrame({"g": 20.0, "c_tide": -1.0}, index=times)
     unit = u.nm / u.s**2
     rows = Readings(data, units={"g": unit, "c_tide": unit})
-    expected = ocean_loading(rows.time, STATION).to_value(unit)
+    expected = ocean_loading(rows.time, STATION).quantity.to_value(unit)
 
     rows.set_correction("c_ocean", ocean_loading, time="time", harmonics=STATION)
     rows.refresh_corrections("c_ocean")
 
     np.testing.assert_allclose(rows.data.g_result, 19 + expected)
-    assert rows.quantity("c_ocean").info.meta["point"] == "A"
+    assert rows.metadata("c_ocean")["point"] == "A"
 
 
 @pytest.mark.parametrize(

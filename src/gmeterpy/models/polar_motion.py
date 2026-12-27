@@ -8,6 +8,7 @@ from astropy.time import Time
 from astropy.utils import iers
 
 from gmeterpy.constants import omega
+from gmeterpy.models.measurement import Measurement
 
 from ._earth_orientation import select_earth_orientation
 
@@ -87,8 +88,8 @@ def get_polar_motion_auto(time, return_status=False):
 def get_polar_motion(time, return_status=False, *, earth_orientation="final"):
     """Interpolate IERS pole coordinates at UTC observation epochs.
 
-    Use the returned angles as the `xp` and `yp` arguments of
-    `polar_motion_correction`. Both coordinates use final IERS B values
+    Pass ``xp.quantity`` and ``yp.quantity`` to `polar_motion_correction`.
+    Both coordinates use final IERS B values
     wherever available. For recent observations, choose whether to allow
     rapid estimates or predictions from the installed IERS A file.
 
@@ -110,11 +111,11 @@ def get_polar_motion(time, return_status=False, *, earth_orientation="final"):
 
     Returns
     -------
-    xp, yp : astropy.units.Quantity
+    xp, yp : gmeterpy.models.Measurement
         Pole coordinates in arcseconds with the shape of `time`. Positive x
         points towards the Greenwich meridian and positive y towards 90°
-        west. Each quantity records the data release, coverage, input
-        checksums and least certain source used in `info.meta`.
+        west. Each measurement records the data release, coverage, input
+        checksums and least certain source used in `metadata`.
     status : list of str, optional
         Only returned when `return_status` is True. Each entry is
         ``'IERS_B'`` (final), ``'IERS_A'`` (rapid) or ``'IERS_A_PREDICTION'``
@@ -144,10 +145,10 @@ def get_polar_motion(time, return_status=False, *, earth_orientation="final"):
     >>> from gmeterpy.models.polar_motion import get_polar_motion
     >>> epochs = Time(["2020-06-01T12:00:00", "2020-06-02T00:00:00"], scale="utc")
     >>> xp, yp, status = get_polar_motion(epochs, return_status=True)
-    >>> xp.shape, str(yp.unit), status
+    >>> xp.quantity.shape, str(yp.quantity.unit), status
     ((2,), 'arcsec', ['IERS_B', 'IERS_B'])
     >>> xp, yp = get_polar_motion(epochs, earth_orientation="predicted")
-    >>> xp.info.meta["earth_orientation"]["status"]
+    >>> xp.metadata["earth_orientation"]["status"]
     'final'
     """
     if not isinstance(time, Time):
@@ -165,11 +166,11 @@ def get_polar_motion(time, return_status=False, *, earth_orientation="final"):
 
     xp = np.interp(time.mjd, table.mjd, table.x) * u.arcsec
     yp = np.interp(time.mjd, table.mjd, table.y) * u.arcsec
-    for angle in (xp, yp):
-        angle.info.meta = {
-            "earth_orientation": table.metadata,
-            "inputs_sha256": table.inputs_sha256,
-        }
+    metadata = {
+        "earth_orientation": table.metadata,
+        "inputs_sha256": table.inputs_sha256,
+    }
+    xp, yp = Measurement(xp, metadata), Measurement(yp, metadata)
 
     if return_status:
         labels = {
@@ -194,8 +195,8 @@ def polar_motion_correction(xp, yp, lat, lon, radius=6378136 * u.m, delta=1.164)
     ----------
     xp, yp : astropy.units.Quantity
         Terrestrial pole coordinates as angles in the IERS convention.
-        Use the values from `get_polar_motion` for the observation epochs,
-        or supply independently determined coordinates.
+        Pass the ``quantity`` fields of the measurements from
+        `get_polar_motion` or independently determined coordinates.
     lat : astropy.units.Quantity
         Geocentric station latitude, positive north, from -90 to 90 degrees.
         Convert geodetic latitude to geocentric latitude before calling.
