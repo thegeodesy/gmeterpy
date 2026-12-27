@@ -767,3 +767,36 @@ report can be saved and reopened the same way. It retains only the
 reported observations and sources and has no fitted history to edit.
 Two revisions of B still represent one acquisition and cannot be
 counted as separate visits.
+
+Inspect the hierarchy of a visit
+--------------------------------
+
+A fitted revision retains the contribution of every drop. Inspect those
+contributions by physical series, session or bearing. The gravity and
+UTC epoch in each group use the recorded drop weights divided by their
+sum within that group. This preserves the actual occupation shares even
+if the reduction used a different grouping for screening or averaging.
+
+.. doctest::
+
+    >>> diagnostics = check.diagnostics()
+    >>> len(diagnostics.membership), len(diagnostics.drops.table)
+    (4, 3)
+    >>> diagnostics.series.table.id.tolist()
+    [('morning', 1)]
+    >>> diagnostics.sessions.table[["recorded", "accepted"]].values.tolist()
+    [[4, 3]]
+    >>> diagnostics.bearings.table.id.tolist()
+    ['n']
+    >>> diagnostics.series.covariance().unit == u.uGal**2
+    True
+    >>> a = diagnostics.sessions.gravity
+    >>> a.covariance(diagnostics.drops.gravity).shape
+    (1, 3)
+
+The levels include groups with accepted drops. The membership table
+also retains excluded observations and fully rejected groups. Repeated
+timestamps are allowed. Match by drop ID. All four levels share the
+original sources, so combining a mean with its own drops as independent
+observations would reuse evidence. Transfer the occupation first if
+the physical heights differ.

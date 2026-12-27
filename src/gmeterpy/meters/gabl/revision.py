@@ -11,6 +11,7 @@ import pandas as pd
 
 import gmeterpy.units as u
 from gmeterpy.meters.gabl.calibration import CalibrationSchedule
+from gmeterpy.meters.gabl.diagnostics import GABLDiagnostics, diagnostics
 from gmeterpy.meters.gabl.identity import GABLAcquisition
 from gmeterpy.meters.gabl.replay import GABLReplay, replay
 from gmeterpy.meters.gabl.uncertainty import GABLEstimate, UncertaintyInputs
@@ -263,6 +264,38 @@ class GABLRevision:
         if self._contributions is None:
             return self._project.drop_contributions
         return self._contributions.copy()
+
+    def diagnostics(self) -> GABLDiagnostics:
+        """Inspect drop, series, session and bearing estimates without refitting.
+
+        Returns
+        -------
+        GABLDiagnostics
+            Detached quantities and membership at the recorded heights.
+            Within each group, weights are the original drop weights
+            divided by their sum. See `GABLLevel` for units and ordering.
+
+        Raises
+        ------
+        RuntimeError
+            If no fitted estimate was recorded.
+        ValueError
+            For missing grouping information, multiple bearings within
+            a session or a contributing group without positive weight.
+
+        Examples
+        --------
+        Inspect an archived revision with its original uncertainty sources.
+
+        .. code-block:: python
+
+            from gmeterpy.meters.gabl import GABLRevision
+
+            review = GABLRevision.load("visit.gabl").diagnostics()
+            print(review.sessions.table)
+            print(review.sessions.covariance(known_only=True))
+        """
+        return diagnostics(self)
 
     def estimate(self) -> GABLEstimate:
         """Return a detached copy of the conditional estimate and its budget.
