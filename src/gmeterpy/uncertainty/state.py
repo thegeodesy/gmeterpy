@@ -44,8 +44,13 @@ class SourceEffect:
     @classmethod
     def _capture(cls, source, matrix):
         response = matrix.tocsr(copy=True)
-        response.sum_duplicates()
-        response.sort_indices()
+        # Products often emit unsorted indices. Their order determines
+        # the floating-point summation order of a restored budget.
+        if (
+            not response.has_canonical_format
+            and not response.sorted_indices().has_canonical_format
+        ):
+            response.sum_duplicates()
         return cls(
             source.key,
             source.name,
@@ -100,8 +105,11 @@ class SourceEffect:
         matrix = sparse.csr_matrix(
             (values, columns, offsets), shape=(rows, self.width), copy=True
         )
-        if not matrix.has_canonical_format:
-            raise ValueError(f"Unordered or duplicate columns for {self.name}")
+        if (
+            not matrix.has_canonical_format
+            and not matrix.sorted_indices().has_canonical_format
+        ):
+            raise ValueError(f"Duplicate columns for {self.name}")
         return matrix
 
 
