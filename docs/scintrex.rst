@@ -425,3 +425,33 @@ a factor from its printed uncertainty creates an independent error.
 A unity factor with unknown uncertainty keeps the budget incomplete.
 Reserve exact unity for a justified assumption or an explicit sensitivity
 test. Never use a manufacturer's conversion constant as a residual factor.
+
+Estimate scales on a calibration line
+-------------------------------------
+
+Here the earlier synthetic morning traverse is a line observation with
+both marks occupied at the control height. Its drift-adjusted indicated
+interval is 11 µGal. This short interval illustrates the calculation.
+Use a well resolved, independently established span for field calibration.
+
+.. doctest::
+
+    >>> from gmeterpy.analysis import LineControl, fit_calibration_line
+    >>> standard = LineControl(start="A", end="B",
+    ...     gravity=Quantity(11.011*u.uGal, uncertainty=.01*u.uGal),
+    ...     height=20*u.cm, height_datum="mark", tide_system="unreduced",
+    ...     reference="Synthetic reference")
+    >>> line = RelativeSurvey([first], epoch="calibration")
+    >>> result = fit_calibration_line(line, standard,
+    ...     configurations={first.meter:"field"}, drift="linear")
+    >>> result.factors.nominal.value.round(6).tolist()
+    [1.001]
+    >>> result.dof
+    0
+
+Use repeated traverses with independent zeros to assess scatter. A
+single traverse per meter gives no between-traverse check. The reference
+is common to all estimated factors. Keep ``result.covariance()`` when
+comparing them. Issue records with ``result.certificate(...)`` only after
+reviewing the operating configuration and validity dates. Reserve
+separate traverses for validation.
