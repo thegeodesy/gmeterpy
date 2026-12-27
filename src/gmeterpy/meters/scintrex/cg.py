@@ -18,6 +18,16 @@ _CG6_HEADER = {
     "drift_start": "Drift Zero Time",
 }
 
+_CG6_LABELS = (
+    (
+        "Station Date Time CorrGrav Line StdDev StdErr RawGrav X Y SensorTemp "
+        "TideCorr TiltCorr TempCorr DriftCorr MeasurDur InstrHeight LatUser LonUser "
+        "ElevUser LatGPS LonGPS ElevGPS Corrections[drift-temp-na-tide-tilt]"
+    )
+    .casefold()
+    .split()
+)
+
 _CG6_COLUMNS = [
     "sid",
     "date",
@@ -156,11 +166,13 @@ class _ScintrexCGBase(RelativeReadings):
         data = []
         lines = []
         source_lines = []
-        with open(filename) as f:
+        with open(filename, encoding=self._encoding) as f:
             for line in f:
                 lines.append(line.rstrip("\n"))
+                if len(lines) == 1:
+                    line = line.removeprefix("\ufeff")
                 line = line.strip()
-                if not line or "Line" in line:
+                if not line or self._skip_line(line, len(lines), _header):
                     continue
                 if line.startswith("/"):
                     key, match = _parse_header(line, self._header_fields)
@@ -251,6 +263,12 @@ class ScintrexCG5(_ScintrexCGBase):
 
     _default_corrections: ClassVar[dict] = {"c_tide": ("c_tide", {})}
 
+    _encoding = None
+
+    @staticmethod
+    def _skip_line(line, number, header):
+        return "Line" in line
+
     _header_fields = _CG5_HEADER
 
     _data_columns = _CG5_COLUMNS
@@ -279,7 +297,18 @@ class ScintrexCG5(_ScintrexCGBase):
 
 
 class ScintrexCG6(_ScintrexCGBase):
-    """Read Scintrex CG-6 data file."""
+    """Read a 24-field Scintrex CG-6 station export.
+
+    The raw indication is field eight and the corrected gravity is field
+    four, both in mGal. A supplied station heading must match the export
+    order. Files without column labels use the same fixed order.
+
+    Raises
+    ------
+    ValueError
+        If the station layout or required drift header is missing or
+        inconsistent. The 32-field stream is unsupported.
+    """
 
     instrument_name = "ScintrexCG-6"
 
@@ -288,6 +317,37 @@ class ScintrexCG6(_ScintrexCGBase):
         "c_tilt": ("c_tilt", {}),
         "c_temp": ("c_temp", {}),
     }
+
+    _encoding = "utf-8"
+
+    @staticmethod
+    def _skip_line(line, number, header):
+        """Skip a verified heading and reject incompatible rows before conversion."""
+        error = f"Unsupported CG-6 layout at line {number}"
+        text = line.removeprefix("/").strip().casefold()
+        labels = text.split()
+        if labels == _CG6_LABELS:
+            return True
+        if line.startswith("/"):
+            if text.startswith("column headers") or (
+                ":" not in text
+                and (
+                    len(labels) >= len(_CG6_LABELS)
+                    or len(set(labels).intersection(_CG6_LABELS)) >= 2
+                )
+            ):
+                raise ValueError(f"{error}: expected the 24-column station export")
+            return False
+
+        if len(labels) != len(_CG6_COLUMNS):
+            raise ValueError(f"{error}: expected 24 fields, got {len(labels)}")
+        if not re.fullmatch(
+            r"\d{4}[-/]\d{1,2}[-/]\d{1,2}", labels[1]
+        ) or not re.fullmatch(r"\d{1,2}:\d{2}:\d{2}(?:\.\d+)?", labels[2]):
+            raise ValueError(f"{error}: expected station, date and time first")
+        if not {"drift", "drift_start"} <= header.keys():
+            raise ValueError(f"{error}: missing drift rate or drift zero time")
+        return False
 
     _header_fields = _CG6_HEADER
 
