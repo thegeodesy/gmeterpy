@@ -337,3 +337,30 @@ directory for each run to avoid replacing earlier outputs. The legacy
 robust model and the Python adjustment above have different weighting
 and parameter conventions. Check rank warnings before interpreting
 individual parameters.
+
+Assemble a survey
+-----------------
+
+Confirm that point names denote the same marks. Supply a separate
+continuity label after a reset or when the connection is unknown.
+Sharing a label within a meter asserts a common zero at the traverse
+origins. Retain the field evidence for that decision. Times are UTC.
+
+.. doctest::
+
+    >>> from gmeterpy.survey import RelativeTraverse, RelativeSurvey
+    >>> first = RelativeTraverse(confirmed, "morning", "unreduced", "Start of day")
+    >>> other = cg6.native.observations(loop="west", serial="009", utc_offset=0*u.h)
+    >>> marked = other.assign({other.ids[0]: "A"}, reason="Same mark")
+    >>> second = RelativeTraverse(marked, "morning", "vendor", "Start of day")
+    >>> survey = RelativeSurvey([first, second], epoch="winter")
+    >>> len(survey.meters), len(survey.setups), survey.points
+    (2, 4, ('A', 'B'))
+    >>> first.state == second.state
+    False
+    >>> survey[first.key].readings.ids == confirmed.ids
+    True
+
+The example groups two different tide conventions for inventory only.
+Inspect ``survey.table`` for original codes, scoped installations,
+corrections, clock offsets and exclusions before reconciling conventions.
