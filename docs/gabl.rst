@@ -170,3 +170,46 @@ Use ``initial_reason`` to distinguish a prior exclusion from a nonfinite or
 sigma rejection. A new pressure series may change the screening outcome.
 Reprocessing stops if a recorded edit would no longer change the decision.
 Review that observation again from the earlier solution.
+
+Branch a reduction in memory
+-----------------------------
+
+A snapshot keeps an independent copy of the occupation, decisions and
+uncertainty inputs. Start each trial from the intended parent. The
+original reduction stays available while you work on either branch.
+
+.. doctest::
+
+    >>> base = target.snapshot(inputs, reason="Reviewed morning occupation")
+    >>> omitted = base.revise_screening(reject=key, reason="Test first drop influence")
+    >>> sibling = base.reprocess(sigma=4, reason="Compare clipping limits")
+    >>> recovered = omitted.revise_screening(reinstate=key, reason="End test")
+    >>> recovered.parent is omitted and sibling.parent is base
+    True
+    >>> [item.accepted for item in recovered.history]
+    [4, 3, 4]
+    >>> recovered.decision_history.reason.tolist()
+    ['Test first drop influence', 'End test']
+    >>> delta = recovered.estimate().compare(base.estimate())
+    >>> float(delta.uncertainty_budget.std.value)
+    0.0
+
+Each record gives the reason, the gravity in µGal, the parent ID and
+changes in membership. Automatic changes appear in the records. The
+decision history lists explicit edits, including reversals. Use
+``base.project`` for a detached working copy. Changing that copy leaves
+all recorded reductions intact.
+
+For a pressure trial, start with the uncertain readings to preserve
+the sensor errors. Replacing an input supersedes its earlier error.
+Retargeting with the same profile retains its coefficient sources.
+Reassess the coefficients for a different survey and supply any error
+of a new target explicitly.
+
+.. doctest::
+
+    >>> check = base.revise_pressure(
+    ...     base.estimate().pressure + offset, reason="Assess barometer offset")
+    >>> delta = check.estimate().compare(base.estimate())
+    >>> round(float(delta.uncertainty_budget.std.value), 3)
+    0.06

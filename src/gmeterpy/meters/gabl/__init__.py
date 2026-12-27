@@ -4,6 +4,7 @@ from . import corrections
 from .comparison import GABLComparison
 from .core import GABLProject, GABLSet
 from .processing import OccupationResult, aggregate_drops, process_occupation
+from .revision import GABLRevision, RevisionRecord
 from .uncertainty import GABLEstimate, UncertaintyInputs
 from .workflow import process_project
 
@@ -11,8 +12,10 @@ __all__ = [
     "GABLComparison",
     "GABLEstimate",
     "GABLProject",
+    "GABLRevision",
     "GABLSet",
     "OccupationResult",
+    "RevisionRecord",
     "UncertaintyInputs",
     "aggregate_drops",
     "corrections",
