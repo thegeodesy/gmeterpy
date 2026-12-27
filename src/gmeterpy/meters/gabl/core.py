@@ -19,7 +19,7 @@ from gmeterpy.meters.freefall import (
     finite_speed_of_light_correction,
 )
 from gmeterpy.meters.freefall.fsol import LIGHT_SAMPLING
-from gmeterpy.meters.gabl import corrections, processing
+from gmeterpy.meters.gabl import _review, corrections, processing
 from gmeterpy.meters.gabl._height import HeightTransfer
 from gmeterpy.meters.gabl._pressure import ATMOSPHERE, revise_pressure
 from gmeterpy.meters.gabl._provenance import write_ocean_report
@@ -278,6 +278,7 @@ class GABLProject(Readings):
         self._set = None
         self._transfer = None
         self._pressure_revisions = {}
+        self._reviews = ()
         self._reduction = _ReductionSettings()
         self._needs_filter = False
         self._path = None
@@ -490,16 +491,18 @@ class GABLProject(Readings):
             fit_columns = [name for name in fit_columns if name in data]
         columns = [*fit_columns, *self.corrections, *result_columns]
         rows = data[columns].reset_index(names="time").copy()
-        if self._drops:
-            # Match by position within this project, even when epochs coincide.
-            self._check_drop_indices()
-            ids = self.inventory.id.iloc[self._data["_drop_index"]].to_numpy()
-        elif "nn" in rows:
-            ids = list(zip(rows.seance, rows.series, rows.nn, strict=True))
-        else:
-            ids = None
-        rows.insert(0, "id", ids)
+        rows.insert(0, "id", self._drop_ids())
         return rows
+
+    def _drop_ids(self):
+        if self._drops:
+            self._check_drop_indices()
+            return self.inventory.id.iloc[self._data["_drop_index"]].to_numpy()
+        if "nn" in self.data:
+            return list(
+                zip(self.data.seance, self.data.series, self.data.nn, strict=True)
+            )
+        return [None] * len(self.data)
 
     def fit_for(self, drop_id):
         """Retrieve an independent copy of a drop's stored trajectory fit.
@@ -899,6 +902,10 @@ class GABLProject(Readings):
                 edited._data.g_result
             )
             if rescreen:
+                if self._reviews:
+                    edited._data["accepted"] = _review.initial_flags(
+                        self.data, _review.positions(self._drop_ids()), self._reviews
+                    )
                 _clear_screening(edited._data)
 
             # A replaced model or reading has its own unassessed error.
@@ -988,6 +995,11 @@ class GABLProject(Readings):
                 project._fit_positions = self._fit_positions[indices.to_numpy()]
                 project._drops = [project._drops[i] for i in indices]
                 project._data = project.data.assign(_drop_index=np.arange(len(indices)))
+            if self._reviews:
+                keys = set(project._drop_ids())
+                project._reviews = tuple(
+                    edit for edit in self._reviews if edit.key in keys
+                )
 
         return projects
 
@@ -1045,6 +1057,10 @@ class GABLProject(Readings):
         self._check_drop_indices()
         by = [by] if isinstance(by, str) else list(by)
         data = processing._reviewed_drops(self._data, by)
+        if self._reviews:
+            positions = _review.positions(self._drop_ids())
+            if not self._needs_filter:
+                data["accepted"] = _review.initial_flags(data, positions, self._reviews)
         if reset:
             _clear_screening(data)
 
@@ -1053,6 +1069,8 @@ class GABLProject(Readings):
         newly_rejected = data.accepted & ~within_limits
         data["_sigma_rejected"] = data.get("_sigma_rejected", False) | newly_rejected
         data["accepted"] = data.accepted & within_limits
+        if self._reviews:
+            _review.apply(data, positions, self._reviews)
 
         self._data = data.sort_index(kind="stable")
         self._reduction = self._reduction._replace(sigma=sigma, reject_by=tuple(by))
@@ -1106,6 +1124,7 @@ class GABLProject(Readings):
             *self.corrections,
             "g_result",
             "accepted",
+            "_sigma_rejected",
         ]
         rows = self._data[[key for key in dict.fromkeys(keys) if key in self._data]]
         if self._transfer is not None:
@@ -1229,6 +1248,8 @@ class GABLProject(Readings):
         Automatic rejections are reconsidered. Drops excluded before
         screening stay excluded. Setting ``accepted=False`` again on an
         automatically rejected drop records no separate manual decision.
+        Explicit decisions made with `revise_screening` are replayed by ID.
+        A conflict with the new screening stops the reduction.
         As in `filter`, all finite values contribute to the clipping limits.
         The last `mean` choice to include or omit individual correction
         columns is retained. See `~gmeterpy.meters.gabl.process_occupation`
@@ -1285,6 +1306,81 @@ class GABLProject(Readings):
         self._needs_filter = False
         self._sync_acceptance()
         return self
+
+    @property
+    def drop_review(self) -> pd.DataFrame:
+        """Return a detached table of screening and operator decisions.
+
+        Each row has the original drop ID, UTC time, final acceptance and
+        dimensionless gravity weight. ``initial_accepted`` and ``initial_reason``
+        describe the selection before operator review (accepted, prior
+        exclusion, sigma or nonfinite). ``reason`` gives the current status.
+        Reversing a decision restores the original classification.
+        ``explanation`` retains the latest operator reason, empty if untouched.
+        A completed occupation and unique IDs are required.
+        """
+        return _review.review_table(self)
+
+    def revise_screening(self, *, reject=(), reinstate=(), reason: str) -> Self:
+        """Reject or reinstate named drops on a copy of a completed occupation.
+
+        Parameters
+        ----------
+        reject, reinstate : tuple or iterable of tuple, optional
+            Original ``(seance, series, nn)`` IDs from `drop_review`. Each
+            defaults to no changes. A drop can appear only once in a call
+            and its acceptance must change.
+        reason : str
+            Nonblank explanation for this review.
+
+        Returns
+        -------
+        GABLProject
+            Independent result with revised flags, group means, weights and
+            downward gravity in µGal. Call `estimate` to propagate uncertainty
+            with the new selection. The original remains unchanged.
+
+        Raises
+        ------
+        RuntimeError
+            If the occupation has not been processed.
+        ValueError
+            For stale data, missing or invalid IDs, redundant decisions,
+            nonfinite reinstatements, or a selection that cannot be reduced.
+
+        Notes
+        -----
+        Review follows screening at the original effective heights. No
+        trajectory fit or clipping limit is recalculated here. A later
+        `reprocess` repeats screening and applies the decisions in order.
+        If a decision becomes redundant, start from the earlier review
+        and reconsider the edit under the new settings.
+
+        Examples
+        --------
+        For a completed project, exclude a drop after inspecting its fit.
+
+        .. code-block:: python
+
+            rows = project.drop_review
+            key = rows.loc[rows.accepted, "id"].iloc[0]
+            trial = project.revise_screening(reject=key, reason="Vibration in residuals")
+            restored = trial.revise_screening(reinstate=key, reason="Check sensitivity")
+        """
+        if self.occupation is None:
+            raise RuntimeError("Process the GABL occupation before reviewing drops")
+        self._check_occupation_rows()
+        changes = _review.decisions(reject, reinstate, reason)
+        index = _review.positions(self._drop_ids())
+
+        result = self.copy()
+        _review.apply(result.data, index, changes)
+        result._reviews += changes
+        settings = result._reduction
+        result.mean(by=settings.mean_by, corrections=settings.mean_corrections)
+        result._set.proc()
+        result._sync_acceptance()
+        return result
 
     def revise_pressure(
         self, pressure=None, *, baro_factor=None, drop_ids=None

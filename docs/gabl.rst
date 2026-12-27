@@ -145,3 +145,28 @@ each solution as fixed. It assumes independent fits conditional on shared
 calibrations and supports zero-gradient trajectory fits. A nominal change
 of wavelength or counter frequency requires a new physical reduction.
 Two independently fitted projects cannot be paired with ``compare``.
+
+Review selected drops
+---------------------
+
+Inspect the fitted residuals before excluding a drop. The following
+sensitivity test temporarily removes one observation. A manual decision
+changes the selected rows after screening. It leaves the original fit and
+all unrelated decisions intact.
+
+.. doctest::
+
+    >>> key = target.drop_review.id.iloc[0]
+    >>> trial = target.revise_screening(reject=key, reason="Test first drop influence")
+    >>> trial.drop_review.reason.iloc[0]
+    'rejected'
+    >>> bool(trial.drop_review.weight.iloc[0] == 0)
+    True
+    >>> restored = trial.revise_screening(reinstate=key, reason="End sensitivity test")
+    >>> bool(restored.gravity == target.gravity)
+    True
+
+Use ``initial_reason`` to distinguish a prior exclusion from a nonfinite or
+sigma rejection. A new pressure series may change the screening outcome.
+Reprocessing stops if a recorded edit would no longer change the decision.
+Review that observation again from the earlier solution.
