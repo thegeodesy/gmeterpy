@@ -16,13 +16,8 @@ from gmeterpy.models.ocean_loading._admittance import (
 from gmeterpy.models.polar_motion import get_polar_motion_auto
 
 from . import corrections
-from .core import GABLProject
+from .core import GROUPS, GABLProject
 
-GROUPS = {
-    "series": ["azimuth", "seance", "series"],
-    "seance": ["azimuth", "seance"],
-    "azimuth": ["azimuth"],
-}
 _IERS = ("final", "rapid", "predicted")
 CHOICES = {
     "tide_model": ("prolet", "pygtide"),

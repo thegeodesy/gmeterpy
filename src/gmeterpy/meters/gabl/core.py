@@ -24,6 +24,12 @@ from gmeterpy.models.atmosphere import atmospheric_pressure_correction
 from gmeterpy.models.ocean_loading import ocean_loading
 from gmeterpy.models.polar_motion import polar_motion_correction
 
+GROUPS = {
+    "series": ["azimuth", "seance", "series"],
+    "seance": ["azimuth", "seance"],
+    "azimuth": ["azimuth"],
+}
+
 _formatters = {
     "doy": "{:.0f}".format,
     "year": "{:.0f}".format,
@@ -116,6 +122,12 @@ def _screen_gravity(values, sigma):
     if keep.any():
         keep[keep] = sigma_clip_mask(gravity[keep], sigma=sigma)
     return keep
+
+
+def _clear_screening(data):
+    """Reinstate only drops excluded by automatic screening."""
+    if "_sigma_rejected" in data:
+        data["accepted"] = data.accepted | data.pop("_sigma_rejected")
 
 
 def _check_station(data):
@@ -831,8 +843,7 @@ class GABLProject(Readings):
                 edited._data.g_result
             )
             if rescreen:
-                rejected = edited._data.pop("_sigma_rejected")
-                edited._data["accepted"] = edited._data.accepted | rejected
+                _clear_screening(edited._data)
 
         # Keep the grid while its column survives, including drop=False.
         self._prolet_samples = {
@@ -936,7 +947,13 @@ class GABLProject(Readings):
         limit before calculating new means.
         """
         if by is None:
-            by = ["azimuth", "seance", "series"]
+            by = GROUPS["series"]
+        self._screen(by, sigma)
+        self._sync_acceptance()
+        return self
+
+    def _screen(self, by, sigma):
+        """Screen a copy of the table, leaving the trajectory flags untouched."""
         if not np.isfinite(sigma) or sigma <= 0:
             raise ValueError("GABL sigma must be finite and positive")
 
@@ -949,10 +966,8 @@ class GABLProject(Readings):
         data["accepted"] = data.accepted & within_limits
 
         self._data = data.sort_index(kind="stable")
-        self._sync_acceptance()
         self._needs_filter = False
         self._set = None
-        return self
 
     def _reporting_data(self):
         """Express the active pole coordinates in the report's arcseconds."""
