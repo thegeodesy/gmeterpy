@@ -8,6 +8,7 @@ from .diagnostics import GABLDiagnostics, GABLLevel
 from .identity import GABLAcquisition
 from .pressure import PressureSeries
 from .processing import OccupationResult, aggregate_drops, process_occupation
+from .repeatability import DropRepeatability
 from .replay import GABLReplay
 from .revision import GABLRevision, RevisionRecord
 from .state import FittedDrop, GABLFittedState
@@ -17,6 +18,7 @@ from .workflow import process_project
 __all__ = [
     "CalibrationCertificate",
     "CalibrationSchedule",
+    "DropRepeatability",
     "FittedDrop",
     "GABLAcquisition",
     "GABLComparison",
