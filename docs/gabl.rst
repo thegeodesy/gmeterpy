@@ -420,3 +420,87 @@ The stored values of a custom correction remain inspectable. Replacing
 an input that requires the custom code raises an error. Register the
 original provider on a detached working copy before recomputing that
 correction. Save only completed occupations with retained trajectory fits.
+
+Check a result before continuing
+---------------------------------
+
+Suppose the two solutions will be compared at 1.3 m after the first drop
+is excluded from the second solution. A change of weights can expose
+unresolved errors that cancelled in the earlier difference. For this
+synthetic test, supply illustrative common standard uncertainties for
+the remaining terms. The pressure error is 0.2 mmHg and the coefficient
+error is 0.01 µGal/mmHg. The two counter issues share their reference.
+
+.. doctest::
+
+    >>> settings = replace(
+    ...     inputs, clock_scale=counter, laser_scale=Quantity(1., uncertainty=1e-10),
+    ...     barometer=offset,
+    ...     baro_factor=Quantity(0*u.uGal/u.cds.mmHg, uncertainty=0.01),
+    ...     corrections={"c_polar": Quantity(0*u.uGal, uncertainty=0.02),
+    ...                  "c_vac": Quantity(0*u.uGal, uncertainty=0.01)})
+    >>> level = target.transfer(height=1.3*u.m)
+    >>> initial = level.snapshot(settings)
+    >>> updated = initial.assign_calibrations(
+    ...     replace(counter, certificates=[new_issue]), replace_existing=True,
+    ...     reason="Use second issue")
+    >>> reviewed = updated.revise_screening(reject=key, reason="Check first drop")
+    >>> expected = reviewed.estimate().compare(initial.estimate())
+    >>> with TemporaryDirectory() as directory:
+    ...     path = Path(directory)
+    ...     initial.save(path / "baseline.gabl")
+    ...     reviewed.save(path / "reviewed.gabl")
+    ...     sources = SourceRegistry()
+    ...     new = GABLRevision.load(path / "reviewed.gabl", sources=sources)
+    ...     old = GABLRevision.load(path / "baseline.gabl", sources=sources)
+
+For use across sessions, save both files in a persistent directory.
+In the new session import ``GABLRevision`` and ``SourceRegistry`` as above
+and open the files in either order. Inspection reads the recorded result.
+Calling ``replay()`` explicitly repeats the occupation calculation on a
+detached copy. Check the reports before using the recalculated estimates.
+
+.. doctest::
+
+    >>> a, b = old.replay(), new.replay()
+    >>> a.differences, b.differences
+    ((), ())
+    >>> b.matches and b.revision_id == new.record.id
+    True
+    >>> delta = b.estimate.compare(a.estimate)
+    >>> bool(delta.gravity.nominal == expected.gravity.nominal)
+    True
+    >>> delta.uncertainty_budget.table().equals(expected.uncertainty_budget.table())
+    True
+    >>> cross = b.estimate.gravity.covariance(a.estimate.gravity)
+    >>> bool(cross == expected.after.gravity.covariance(expected.before.gravity))
+    True
+
+Replay sums the recorded signed corrections in the original order.
+Inspect ``b.retained_corrections`` for the terms held fixed. External
+pressure samples, when present, are aligned again. Screening, manual
+decisions, height transfer, group weights, certificate assignments and
+first-order propagation are repeated. The comparison uses exact equality,
+including signed responses to unresolved sources. Numerical libraries
+can affect the last digits. Inspect the named tables or estimate fields
+if ``differences`` is nonempty. Reproducing the result cannot validate
+the original fits or the physical models behind the saved corrections.
+
+To change the solution, create a child from the desired revision. Here
+we reinstate the drop and add an independent pressure offset. The first
+change recovers the result just before the exclusion. The second adds
+0.06 µGal of uncertainty to the difference.
+
+.. doctest::
+
+    >>> back = new.revise_screening(reinstate=new.record.removed, reason="End test")
+    >>> float(back.estimate().compare(new.parent.estimate()).uncertainty_budget.std.value)
+    0.0
+    >>> extra_offset = Quantity(0*u.cds.mmHg, uncertainty=0.2)
+    >>> child = back.revise_pressure(
+    ...     back.estimate().pressure + extra_offset, reason="New offset uncertainty")
+    >>> change = child.estimate().compare(back.estimate())
+    >>> round(float(change.uncertainty_budget.std.to_value(u.uGal)), 3)
+    0.06
+    >>> child.parent is back and back.parent is new
+    True

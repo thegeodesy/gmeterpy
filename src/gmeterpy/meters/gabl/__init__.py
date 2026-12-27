@@ -6,6 +6,7 @@ from .comparison import GABLComparison
 from .core import GABLProject, GABLSet
 from .pressure import PressureSeries
 from .processing import OccupationResult, aggregate_drops, process_occupation
+from .replay import GABLReplay
 from .revision import GABLRevision, RevisionRecord
 from .state import FittedDrop, GABLFittedState
 from .uncertainty import GABLEstimate, UncertaintyInputs
@@ -19,6 +20,7 @@ __all__ = [
     "GABLEstimate",
     "GABLFittedState",
     "GABLProject",
+    "GABLReplay",
     "GABLRevision",
     "GABLSet",
     "OccupationResult",
