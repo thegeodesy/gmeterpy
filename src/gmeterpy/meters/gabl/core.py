@@ -19,11 +19,13 @@ from gmeterpy.meters.freefall import (
 )
 from gmeterpy.meters.freefall.fsol import LIGHT_SAMPLING
 from gmeterpy.meters.gabl import corrections, processing
+from gmeterpy.meters.gabl._height import HeightTransfer
 from gmeterpy.meters.gabl._provenance import write_ocean_report
 from gmeterpy.meters.gabl.parser import load_from_path
 from gmeterpy.models.atmosphere import atmospheric_pressure_correction
 from gmeterpy.models.ocean_loading import ocean_loading
 from gmeterpy.models.polar_motion import polar_motion_correction
+from gmeterpy.models.vgrad import VerticalGravityProfile
 
 GROUPS = {
     "series": ["azimuth", "seance", "series"],
@@ -56,6 +58,7 @@ _units = {
     "z0": u.m,
     "drop_duration": u.s,
     "meter_height": u.m,
+    "h_eff": u.m,
     "aero_coeff": u.uGal / (u.cds.mmHg * 10e-6),
     "vac": u.cds.mmHg * 10e-6,
     "xp": u.arcsec,
@@ -269,6 +272,7 @@ class GABLProject(Readings):
 
         self._drops = drops
         self._set = None
+        self._transfer = None
         self._reduction = _ReductionSettings()
         self._needs_filter = False
         self._path = None
@@ -413,6 +417,12 @@ class GABLProject(Readings):
               gives ``g_result``, the corrected gravity in µGal.
             * ``accepted`` is the current inclusion flag. A correction change
               can invalidate screening. Call `filter` to screen again.
+            * After `transfer`, ``h_eff`` and ``reference_height_m`` give
+              source and target heights in metres. ``c_height`` is added
+              to ``g_before_transfer`` in µGal. ``extrapolated`` flags
+              unverified profile coverage at either end. For rejected
+              rows without a valid transfer, ``c_height`` and ``g_result``
+              are missing and the gravity weight remains zero.
 
         Raises
         ------
@@ -449,6 +459,8 @@ class GABLProject(Readings):
         ):
             raise RuntimeError("Load GABL drops and call proc_drops() first.")
 
+        if self._transfer is not None and self.occupation is not None:
+            self._check_occupation_rows()
         return self._result_rows()
 
     def _result_rows(self):
@@ -464,10 +476,15 @@ class GABLProject(Readings):
                 f"Correction names conflict with drop results: {sorted(conflicts)}"
             )
 
+        data = self._data
+        if self._transfer is not None:
+            data = self._reporting_data()
+            fit_columns.extend(["h_eff", "reference_height_m", "extrapolated"])
+            result_columns = ["g_before_transfer", "c_height", *result_columns]
         if not self._drops:
-            fit_columns = [name for name in fit_columns if name in self._data]
+            fit_columns = [name for name in fit_columns if name in data]
         columns = [*fit_columns, *self.corrections, *result_columns]
-        rows = self._data[columns].reset_index(names="time").copy()
+        rows = data[columns].reset_index(names="time").copy()
         if self._drops:
             # Match by position within this project, even when epochs coincide.
             self._check_drop_indices()
@@ -1017,7 +1034,16 @@ class GABLProject(Readings):
             unit = _units[key]
             if self.units.get(key, unit) != unit:
                 data[key] = self.quantity(key).to_value(unit)
+        if self._transfer is not None:
+            data = self._transfer.apply(self, data)
         return data
+
+    def _gravity_terms(self):
+        """Signed corrections in the order applied to fitted gravity."""
+        terms = list(self.corrections)
+        if self._transfer is not None:
+            terms.append("c_height")
+        return terms
 
     def _drop_decisions(self):
         """Retain the drop identities, grouping and gravity terms used in the mean."""
@@ -1028,13 +1054,19 @@ class GABLProject(Readings):
             "series",
             "nn",
             *self._set._data.index.names,
+            "station",
+            "height_datum",
+            "h_eff",
             "g",
             "err",
             *self.corrections,
             "g_result",
             "accepted",
         ]
-        return self._data[[key for key in dict.fromkeys(keys) if key in self._data]]
+        rows = self._data[[key for key in dict.fromkeys(keys) if key in self._data]]
+        if self._transfer is not None:
+            rows = rows.assign(h_eff=self._transfer.heights(self))
+        return rows
 
     def _check_occupation_rows(self):
         """Allow a row permutation while guarding against stale occupation weights."""
@@ -1083,9 +1115,10 @@ class GABLProject(Readings):
         if self._needs_filter:
             raise RuntimeError("Corrected gravity changed. Run filter() again first.")
 
-        corrs = self.corrections if corrections else ()
+        corrs = self._gravity_terms() if corrections else ()
         self._set = GABLSet(
-            processing.aggregate_drops(self._reporting_data(), by, corrs)
+            processing.aggregate_drops(self._reporting_data(), by, corrs),
+            transfer=self._transfer,
         )
         self._set._decisions = self._drop_decisions().copy()
         self._reduction = self._reduction._replace(
@@ -1146,6 +1179,8 @@ class GABLProject(Readings):
         values at the UTC drop epochs without refitting trajectories,
         evaluating models or writing files. Summaries and reports express
         pressure in mmHg, preserving the input unit in the drop table.
+        On a transferred project, screening uses gravity at the original
+        effective heights. The saved profile is applied before averaging.
 
         Automatic rejections are reconsidered. Drops excluded before
         screening stay excluded. Setting ``accepted=False`` again on an
@@ -1206,6 +1241,111 @@ class GABLProject(Readings):
         self._needs_filter = False
         self._sync_acceptance()
         return self
+
+    def transfer(
+        self,
+        *,
+        height: u.Quantity,
+        profile: VerticalGravityProfile | None = None,
+        height_datum: str | None = None,
+        allow_extrapolation: bool = False,
+    ) -> Self:
+        """Reduce a copy of the reviewed occupation to one reference height.
+
+        Parameters
+        ----------
+        height : astropy.units.Quantity
+            Finite scalar length above the local datum, positive upwards.
+        profile : VerticalGravityProfile, optional
+            Independent vertical survey of the same station. Required on
+            the first transfer. Omit to reuse the previous profile.
+        height_datum : str, optional
+            Origin of the measured setup heights. Must match the profile.
+            Defaults to the prior transfer datum or ``meta["height_datum"]``.
+            Supply it explicitly if neither is available.
+        allow_extrapolation : bool, optional
+            By default the observed interval must cover the target and
+            every accepted effective height. True permits unknown or
+            insufficient coverage and flags affected rows in `drop_contributions`.
+
+        Returns
+        -------
+        GABLProject
+            An independent project with recomputed group means, standard
+            errors, weights and occupation gravity at `reference_height`.
+            The original project and its fits are unchanged.
+
+        Raises
+        ------
+        RuntimeError
+            If the occupation has not been processed.
+        TypeError
+            If the profile, scalar length or extrapolation option is invalid.
+        ValueError
+            If station, datum, units or coverage are inconsistent, values
+            are nonfinite, rows changed or the new means cannot be combined.
+
+        Notes
+        -----
+        The input table `data` retains gravity at the original effective
+        heights. For each reviewed drop, add ``p(height) - p(h_eff)`` in
+        µGal to downward-positive gravity before averaging. A new transfer
+        always starts from these original rows. `reprocess` repeats screening
+        there before applying the transfer once. Station elevation and the
+        ellipsoidal height used by tide models are unaffected. The reported
+        standard error describes scatter and excludes profile uncertainty.
+
+        Examples
+        --------
+        >>> import pandas as pd
+        >>> from astropy import units as u
+        >>> from gmeterpy.meters.gabl import GABLProject
+        >>> from gmeterpy.models import VerticalGravityProfile
+        >>> drops = pd.DataFrame(
+        ...     dict(station="A", seance="N", azimuth="n", series=1, nn=[1, 2],
+        ...          doy=1, year=2025, g=[980000001., 980000003.], accepted=True,
+        ...          xp=0., yp=0., pres=750., temp=20., h_eff=0.5, v0=0.45),
+        ...     index=pd.date_range("2025-01-01", periods=2, freq="10s"),
+        ... )
+        >>> original = GABLProject(data=drops).reprocess()
+        >>> profile = VerticalGravityProfile(
+        ...     [0, -300], station="A", height_datum="mark", height_range=(0, 1))
+        >>> result = original.transfer(height=100*u.cm, profile=profile, height_datum="mark")
+        >>> result.correction_summary.to_dict()
+        {'g': 980000002.0, 'c_height': -150.0}
+        >>> bool(result.transfer(height=50*u.cm).gravity == original.gravity)
+        True
+        """
+        if self.occupation is None:
+            raise RuntimeError("Process the occupation before transferring gravity.")
+        self._check_occupation_rows()
+        transfer = HeightTransfer.bind(
+            self, height, profile, height_datum, allow_extrapolation
+        )
+        result = self.copy()
+        result._transfer = transfer
+        settings = result._reduction
+        result.mean(by=settings.mean_by, corrections=settings.mean_corrections)
+        result._set.proc()
+        return result
+
+    @property
+    def reference_height(self) -> u.Quantity | None:
+        """Target height in metres above the local datum, or None before transfer."""
+        return None if self._transfer is None else self._transfer.target_m * u.m
+
+    @property
+    def height_profile(self) -> VerticalGravityProfile | None:
+        """Profile used for the current transfer, or None at the original heights."""
+        return None if self._transfer is None else self._transfer.profile
+
+    @property
+    def gravity(self) -> u.Quantity | None:
+        """Downward occupation gravity in µGal, or None before processing."""
+        if self.occupation is None:
+            return None
+        self._check_occupation_rows()
+        return self.occupation.final.g_result.item() * u.uGal
 
     @property
     def group_means(self):
@@ -1351,12 +1491,12 @@ class GABLProject(Readings):
 
         accepted = rows.loc[rows.accepted.astype(bool)]
         total = accepted.g
-        for name in self.corrections:
+        for name in self._gravity_terms():
             total = total + accepted[name]
         if not np.array_equal(total, accepted.g_result):
             raise ValueError("GABL gravity and corrections do not sum to g_result.")
 
-        terms = accepted[["g", *self.corrections]]
+        terms = accepted[["g", *self._gravity_terms()]]
         weighted = terms.mul(accepted.weight, axis="index")
         return weighted.sum(skipna=False).rename("contribution_uGal")
 
@@ -1468,6 +1608,9 @@ class GABLProject(Readings):
         Notes
         -----
         The tables give pressure in mmHg and pole coordinates in arcseconds.
+        For a height transfer, ``h_eff`` retains the original geometry
+        and ``reference_height_m`` identifies the target. The JSON report
+        records the station, local datum, polynomial and coverage.
         Use separate directories when comparing solutions. Averaging by
         azimuth alone leaves any earlier ``seances.txt`` untouched.
 
@@ -1496,7 +1639,8 @@ class GABLProject(Readings):
         processing._check_counts(self._set._data, *counts)
         processing._check_counts(self._set._final, *counts)
         data = data.reset_index(drop=True)
-        corrs = sorted(self.corrections.keys())
+        corrs = sorted(self._gravity_terms())
+        reference = ["reference_height_m"] if self._transfer is not None else []
 
         cols = [
             "seance",
@@ -1509,6 +1653,8 @@ class GABLProject(Readings):
             "g",
             "err",
             *corrs,
+            *(["g_before_transfer", "extrapolated"] if reference else []),
+            *reference,
             "g_result",
             "xp",
             "yp",
@@ -1543,6 +1689,7 @@ class GABLProject(Readings):
                 "pres",
                 "temp",
                 "h_eff",
+                *reference,
                 "v0",
                 "set",
                 "accepted",
@@ -1568,6 +1715,7 @@ class GABLProject(Readings):
             "pres",
             "temp",
             "h_eff",
+            *reference,
             "v0",
             "set",
             "accepted",
@@ -1613,9 +1761,12 @@ class GABLProject(Readings):
 
 
 class GABLSet:
-    def __init__(self, data):
+    def __init__(self, data, *, transfer=None):
         self._decisions = None
         self._data = data
+        self._transfer = transfer
+        if transfer is not None:
+            self._data["reference_height_m"] = transfer.target_m
         self._seances = None
         self._azimuths = None
         self._directions = None
@@ -1650,6 +1801,16 @@ class GABLSet:
             than two accepted drops or an invalid gravity or standard error.
         """
         result = processing.process_occupation(self._data)
+        if self._transfer is not None:
+            for table in (
+                result.seances,
+                result.azimuths,
+                result.directions,
+                result.final,
+            ):
+                if table is not None:
+                    table["reference_height_m"] = self._transfer.target_m
+            result.final["height_datum"] = self._transfer.profile.height_datum
         self._seances = result.seances
         self._azimuths = result.azimuths
         self._directions = result.directions

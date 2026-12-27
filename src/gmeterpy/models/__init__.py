@@ -8,9 +8,14 @@ from .polar_motion import (
     polar_motion_correction,
 )
 from .tides import solid_earth_tide
-from .vgrad import polynomial_vgg_correction, polynomial_vgg_correction_uncertainty
+from .vgrad import (
+    VerticalGravityProfile,
+    polynomial_vgg_correction,
+    polynomial_vgg_correction_uncertainty,
+)
 
 __all__ = [
+    "VerticalGravityProfile",
     "atmospheric_pressure_correction",
     "get_polar_motion",
     "get_polar_motion_auto",

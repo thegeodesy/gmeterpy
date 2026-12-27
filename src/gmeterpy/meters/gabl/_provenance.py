@@ -85,6 +85,17 @@ def write_ocean_report(project):
         **_source(project, "c_ocean"),
     }
 
+    if project.height_profile is not None:
+        profile = project.height_profile
+        report["height_transfer"] = {
+            "station": profile.station,
+            "height_datum": profile.height_datum,
+            "reference_height_m": project._transfer.target_m,
+            "profile_range_m": profile.height_range,
+            "coefficients_uGal_ascending_powers_of_m": profile.coefficients,
+            "allow_extrapolation": project._transfer.allow_extrapolation,
+        }
+
     files = ["drops.txt", "set.txt", "azimuths.txt", "final.txt"]
     if project._set._seances is not None:
         files.append("seances.txt")

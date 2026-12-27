@@ -12,6 +12,7 @@ from astropy import units as u
 from gmeterpy.io import read_prolet
 from gmeterpy.meters.freefall import FreeFallDrop
 from gmeterpy.meters.gabl import GABLProject, corrections
+from gmeterpy.models import VerticalGravityProfile
 from gmeterpy.models.ocean_loading import OceanLoadingHarmonics
 
 START = datetime(2025, 1, 1, 12)
@@ -82,6 +83,32 @@ def apply_tide_corrections(project):
     solid, ocean = tidal_effects((grid - START).total_seconds())
     project.set_correction("c_tide", pd.Series(-solid, index=grid))
     project.set_correction("c_ocean", pd.Series(-ocean, index=grid))
+
+
+def test_transfer_preserves_fit_ids_and_effective_heights():
+    project, _, _ = make_occupation(we_shift=0)
+    project.data["station"] = "A"
+    apply_tide_corrections(project)
+    project.reprocess()
+    profile = VerticalGravityProfile(
+        [0, -310], station="A", height_datum="mark", height_range=(0, 1.5)
+    )
+
+    solution = project.transfer(height=1.3 * u.m, profile=profile, height_datum="mark")
+    rows = solution.drop_results
+    pd.testing.assert_series_equal(rows.id, project.drop_results.id)
+    pd.testing.assert_series_equal(rows.accepted, project.drop_results.accepted)
+    np.testing.assert_array_equal(rows.h_eff, project.data.h_eff)
+    np.testing.assert_allclose(
+        rows.c_height, -310 * (1.3 - rows.h_eff), rtol=0, atol=1e-13
+    )
+    assert solution.fit_for(rows.id.iloc[0]).results["g0"] == rows.g.iloc[0]
+    assert abs(
+        solution.correction_summary.sum() - solution.gravity.value
+    ) <= 8 * np.spacing(GRAVITY)
+    solution.data["h_eff"] += 0.01
+    with pytest.raises(ValueError, match="Recalculate"):
+        _ = solution.drop_results
 
 
 def test_filter_includes_prior_rejections_in_limits():
