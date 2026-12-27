@@ -140,3 +140,69 @@ def test_correlated_vector_selection_and_unit_conversion():
 def test_invalid_uncertainty_specifications(kw):
     with pytest.raises(ValueError):
         Quantity([0.0, 1.0] * u.m, **kw)
+
+
+def test_signed_responses_are_detached_through_fitting():
+    from scipy import sparse
+
+    from gmeterpy.uncertainty import Source, propagate
+
+    scale = Source("calibration", True)
+    datum = Source("origin", False)
+    columns = sparse.csr_matrix([[1.0, 2.0], [-2.0, 3.0]])
+    readings = Quantity.from_responses(
+        [10, 15] * u.mm, {scale: columns, datum: [[1], [1]]}
+    )
+
+    columns.data[:] = 0
+    detached = readings.responses
+    detached[scale].data[:] = 0
+    detached.clear()
+    fitted = readings.with_nominal([1.1, 1.4] * u.cm)
+    change = propagate(3 * u.mm, (fitted, [[-1, 0]]), (readings, [[0, 1]]))
+
+    np.testing.assert_array_equal(readings.nominal.to_value(u.mm), [10, 15])
+    np.testing.assert_allclose(
+        fitted.nominal.to_value(u.mm), [11, 14], atol=1e-14, rtol=0
+    )
+    assert set(change.responses) == {scale, datum}
+    np.testing.assert_array_equal(change.responses[scale].toarray(), [[-3, 1]])
+    assert not change.uncertainty.missing
+    assert change.covariance(change).to_value(u.mm**2) == 10
+
+
+def test_invalid_linearizations_fail_even_for_exact_inputs():
+    from gmeterpy.uncertainty import Source, propagate
+
+    exact = Quantity.exact(1 * u.m)
+    for invalid in ([[1, 2]], [[1], [2]], [[np.nan]], [1]):
+        with pytest.raises(ValueError):
+            propagate(1 * u.m, (exact, invalid))
+    with pytest.raises(TypeError):
+        propagate(1 * u.m, (exact, [[1j]]))
+    with pytest.raises(ValueError, match="shape"):
+        exact.with_nominal([2] * u.m)
+
+    first = Source("first", True)
+    renamed = Source("second", True, first.key)
+    with pytest.raises(ValueError, match="Duplicate"):
+        Quantity.from_responses(0 * u.m, {first: [[1]], renamed: [[2]]})
+    with pytest.raises(ValueError, match="identity"):
+        Source("first", False, (first.key, "wrong"))
+
+
+def test_missing_or_malformed_sparse_responses_are_rejected():
+    from scipy import sparse
+
+    from gmeterpy.uncertainty import Source, propagate
+
+    masked = np.ma.array([[1.0, 42.0]], mask=[[False, True]])
+    broken = sparse.csr_matrix([[1.0, 0.0]])
+    broken.indices[0] = 9
+    x = Quantity([1, 2] * u.m, uncertainty=1)
+
+    for matrix in (masked, sparse.csr_array([1.0, 2.0]), broken):
+        with pytest.raises(ValueError):
+            propagate(1 * u.m, (x, matrix))
+        with pytest.raises(ValueError):
+            Quantity.from_responses(1 * u.m, {Source("error", True): matrix})

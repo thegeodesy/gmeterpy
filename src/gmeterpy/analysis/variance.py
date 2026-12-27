@@ -302,7 +302,7 @@ def variance_design(values, matrix, components, *, fixed=None):
 
 def _remove(fixed, component, indices):
     """Require whole, separate source responses when selecting a term."""
-    for source, effect in component._effects.items():
+    for source, effect in component.responses.items():
         if not effect.count_nonzero():
             continue
         full = fixed.pop(source, None)
@@ -377,7 +377,7 @@ def scintrex_variances(problem, *, terms=("reading", "installation")):
     if not isinstance(problem, RelativeDesign) or not problem.traverses:
         raise ValueError("Bind individual Scintrex observations first")
     n = len(problem.table)
-    fixed = dict(problem.values._effects)
+    fixed = problem.values.responses
     shapes = {}
     first = 0
     for item in problem.traverses:

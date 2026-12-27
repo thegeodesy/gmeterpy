@@ -11,8 +11,7 @@ import pandas as pd
 from astropy import units as u
 from scipy import sparse
 
-from gmeterpy.uncertainty import Quantity
-from gmeterpy.uncertainty.quantity import _combine
+from gmeterpy.uncertainty import Quantity, propagate
 
 from .differences import _directed_differences, _GravitySeries
 
@@ -222,7 +221,7 @@ def _closures(fit):
     transform = means[later] - means[earlier]
     levels = data.groupby("point").observed_ugal.transform("first")
     y = (data.observed_ugal - levels).to_numpy()
-    raw = _combine((transform @ y) * u.uGal, (fit.values, transform))
+    raw = propagate((transform @ y) * u.uGal, (fit.values, transform))
     adjusted = raw
     if fit.drift_rate is not None:
         adjusted = raw - fit.drift_rate * (intervals * u.h)
@@ -232,7 +231,7 @@ def _closures(fit):
     table["return_std_ugal"] = _standard_errors(adjusted)
     closures = None
     if len(basis):
-        closures = _combine(
+        closures = propagate(
             basis @ raw.nominal.value * u.uGal, (raw, sparse.csr_matrix(basis))
         )
     return LoopClosures(fit, raw, adjusted, closures, table, basis)

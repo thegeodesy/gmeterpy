@@ -1,7 +1,7 @@
 """Sparse first-order sensitivities and covariance, in the stated units."""
 
 from dataclasses import dataclass, field
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import numpy as np
 import pandas as pd
@@ -10,10 +10,49 @@ from scipy import sparse
 
 
 @dataclass(frozen=True)
-class _Source:
+class Source:
+    """Identify one scalar source or an ordered basis of independent errors.
+
+    Parameters
+    ----------
+    name : str
+        Nonempty label for reports. Equal labels do not imply shared errors.
+    known : bool
+        True for standardized errors, False for unresolved derivatives.
+    key : UUID or tuple, optional
+        Fresh UUID by default. Reuse a key only for the same ordered basis.
+        A scoped key is (collection UUID, name) with an optional Boolean
+        flag distinguishing two roles of the same name.
+
+    Raises
+    ------
+    ValueError
+        If the label, status or source identity is invalid.
+    """
+
     name: str
     known: bool
-    key: object = field(default_factory=uuid4)
+    key: UUID | tuple = field(default_factory=uuid4)
+
+    def __post_init__(self):
+        if not (
+            isinstance(self.key, UUID)
+            or (
+                isinstance(self.key, tuple)
+                and len(self.key) in (2, 3)
+                and isinstance(self.key[0], UUID)
+                and isinstance(self.key[1], str)
+                and self.key[1] == self.name
+                and (len(self.key) == 2 or isinstance(self.key[2], bool))
+            )
+        ):
+            raise ValueError("Invalid source identity")
+        if (
+            not isinstance(self.name, str)
+            or not self.name.strip()
+            or not isinstance(self.known, bool)
+        ):
+            raise ValueError("Invalid source definition")
 
 
 def _values(value, unit):
@@ -54,11 +93,72 @@ def _check_sources(quantities):
                 raise ValueError(f"Conflicting definition for source {source.name}")
 
 
-def _combine(nominal, *paths):
-    """Compose Jacobians, adding all signed paths from a source before squaring."""
+def _nominal(value):
+    if not isinstance(value, u.Quantity) or value.ndim > 1 or not value.size:
+        raise ValueError("Expected a scalar or nonempty vector with units")
+    _values(value, value.unit)
+    return value
+
+
+def _matrix(value, rows, columns=None):
+    if isinstance(value, u.Quantity) or np.iscomplexobj(value):
+        raise TypeError("Expected a real numerical response matrix")
+    if np.any(getattr(value, "mask", False)):
+        raise ValueError("Expected unmasked responses")
+    if np.ndim(value) != 2:
+        raise ValueError("Expected a two-dimensional response matrix")
+    matrix = sparse.csr_matrix(value, dtype=float, copy=True)
+    matrix.check_format(full_check=True)
+    if (
+        matrix.shape[0] != rows
+        or not matrix.shape[1]
+        or (columns is not None and matrix.shape[1] != columns)
+        or not np.isfinite(matrix.data).all()
+    ):
+        raise ValueError("Invalid dimensions or nonfinite response matrix")
+    return matrix
+
+
+def propagate(nominal, *paths):
+    """Propagate signed input responses through a fixed linearization.
+
+    Parameters
+    ----------
+    nominal : astropy.units.Quantity
+        Scalar or vector result evaluated at the nominal inputs.
+    *paths : pairs of Quantity and matrix
+        Each numerical Jacobian has shape (output size, input size), in
+        output units per input unit. Repeated inputs are allowed. Supply
+        dense arrays or real sparse matrices in observation order.
+
+    Returns
+    -------
+    Quantity
+        First-order result with the original source identities. Signed
+        paths from one source add before covariance is evaluated.
+
+    Raises
+    ------
+    TypeError, ValueError
+        For invalid dimensions, nonfinite entries or conflicting sources.
+
+    Examples
+    --------
+    >>> from astropy import units as u
+    >>> from gmeterpy.uncertainty import Quantity, propagate
+    >>> x = Quantity([1, 4] * u.m, uncertainty=[3, 4])
+    >>> change = propagate(3 * u.m, (x, [[-1, 1]]))
+    >>> float(change.uncertainty.std.value)
+    5.0
+    """
+    nominal = _nominal(nominal)
+    if any(not isinstance(q, Quantity) for q, _ in paths):
+        raise TypeError("Each path requires a Quantity")
     _check_sources(quantity for quantity, _ in paths)
+
     effects = {}
     for quantity, derivative in paths:
+        derivative = _matrix(derivative, nominal.size, quantity._value.size)
         for source, matrix in quantity._effects.items():
             response = derivative @ matrix
             if source in effects:
@@ -145,7 +245,7 @@ class Quantity:
             diagonal = np.broadcast_to(std, values.shape).reshape(-1)
             matrix = sparse.diags(diagonal, format="csr")
 
-        effects = {_Source(name, known): matrix} if matrix.nnz else {}
+        effects = {Source(name, known): matrix} if matrix.nnz else {}
         object.__setattr__(self, "_value", values * unit)
         object.__setattr__(self, "_effects", effects)
 
@@ -161,6 +261,82 @@ class Quantity:
         object.__setattr__(obj, "_value", value.copy())
         object.__setattr__(obj, "_effects", effects)
         return obj
+
+    @property
+    def responses(self):
+        """Detached signed responses keyed by source in budget order.
+
+        Each CSR matrix has one row per output in its nominal unit.
+        Columns index the original source basis, including unresolved
+        directions. Mutating the returned mapping or matrices is safe.
+        """
+        return {s: matrix.copy() for s, matrix in self._effects.items()}
+
+    @classmethod
+    def from_responses(cls, nominal, responses):
+        """Construct a measurement in an explicitly identified error basis.
+
+        Parameters
+        ----------
+        nominal : astropy.units.Quantity
+            Finite scalar or nonempty vector with its physical unit.
+        responses : mapping of Source to matrix
+            Signed responses in the nominal unit. Each dense or sparse
+            matrix has one row per value and one column per independent
+            source direction. Known responses include standard uncertainty.
+            For unknown sources give the unscaled derivatives.
+
+        Returns
+        -------
+        Quantity
+            Detached measurement retaining the order and identity of
+            every source. An empty mapping declares an exact value.
+
+        Raises
+        ------
+        TypeError, ValueError
+            For missing units, invalid matrices or repeated identities.
+        """
+        nominal = _nominal(nominal)
+        effects = {}
+        keys = set()
+        for source, response in responses.items():
+            if not isinstance(source, Source):
+                raise TypeError("Expected a Source")
+            if source.key in keys:
+                raise ValueError("Duplicate uncertainty source")
+            keys.add(source.key)
+            matrix = _matrix(response, nominal.size)
+            if (
+                not matrix.has_canonical_format
+                and not matrix.sorted_indices().has_canonical_format
+            ):
+                matrix.sum_duplicates()
+            effects[source] = matrix
+        return cls._from(nominal, effects)
+
+    def with_nominal(self, value):
+        """Replace the estimate after a fit without changing its error model.
+
+        Parameters
+        ----------
+        value : astropy.units.Quantity
+            Finite replacement with the same shape and compatible units.
+
+        Returns
+        -------
+        Quantity
+            New estimate in the original unit with unchanged signed responses.
+
+        Raises
+        ------
+        ValueError
+            If the shape or physical dimension changes.
+        """
+        value = _nominal(value).to(self._value.unit)
+        if value.shape != self._value.shape:
+            raise ValueError("Replacement must have the original shape")
+        return self._from(value, self._effects)
 
     @classmethod
     def stack(cls, quantities):
@@ -274,7 +450,7 @@ class Quantity:
             if np.any(y.value == 0):
                 raise ZeroDivisionError("Cannot divide by a zero nominal value")
             result, dx, dy = x / y, 1 / y.value, -x.value / y.value**2
-        return _combine(
+        return propagate(
             result,
             _elementwise(self, dx, result.size),
             _elementwise(other, dy, result.size),
@@ -319,7 +495,7 @@ class Quantity:
     def mean(self):
         """Arithmetic mean retaining the covariance induced by shared inputs."""
         weights = np.full((1, self._value.size), 1 / self._value.size)
-        return _combine(self._value.mean(), (self, sparse.csr_matrix(weights)))
+        return propagate(self._value.mean(), (self, sparse.csr_matrix(weights)))
 
     def covariance(self, other, *, known_only: bool = False):
         """Return the cross-covariance from common sources.

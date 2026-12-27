@@ -20,8 +20,7 @@ from gmeterpy.meters.gabl.calibration import CalibrationSchedule, assignment_tab
 from gmeterpy.meters.gabl.comparison import GABLComparison
 from gmeterpy.meters.gabl.corrections import _vacuum
 from gmeterpy.models.atmosphere import normal_pressure
-from gmeterpy.uncertainty import Quantity, UncertaintyBudget
-from gmeterpy.uncertainty.quantity import _combine, _Source
+from gmeterpy.uncertainty import Quantity, Source, UncertaintyBudget, propagate
 
 _SPEED = u.m / u.s
 _ACCEL = u.m / u.s**2
@@ -210,10 +209,12 @@ def _error(value, unit, name, *, nominal=0, scope=None, size=None):
     if value is None:
         # One fitted collection can own several unresolved inputs. Give
         # each input a stable role within its collection across revisions.
-        source = _Source(name, False, scope)
+        source = Source(name, False, scope)
         n = 1 if size is None else size
         base = nominal if size is None else np.full(size, nominal)
-        value = Quantity._from(base * unit, {source: sparse.eye(n, format="csr")})
+        value = Quantity.from_responses(
+            base * unit, {source: sparse.eye(n, format="csr")}
+        )
     elif not isinstance(value, Quantity):
         value = Quantity.exact(value)
     value = value.to(unit)
@@ -303,14 +304,14 @@ def _trajectory_errors(project, rows, inputs):
     root = _fit_factors(fits, selected)
     n = len(fits)
     columns = (2 * inputs.positions[:, None] + np.arange(2)).ravel()
-    source = _Source("trajectory fits", True, inputs.scope)
+    source = Source("trajectory fits", True, inputs.scope)
 
     def component(i, unit):
         matrix = sparse.csr_matrix(
             (root[:, i, :].ravel(), columns, np.arange(0, 2 * n + 1, 2)),
             shape=(n, 2 * inputs.count),
         )
-        return Quantity._from(np.zeros(n) * unit, {source: matrix})
+        return Quantity.from_responses(np.zeros(n) * unit, {source: matrix})
 
     if project._fit_gradient != 0:
         raise ValueError("Scale propagation requires a zero-gradient GABL fit")
@@ -340,7 +341,7 @@ def _differentiate(function, arguments, errors, unit):
         args[i] = args[i] + 1j * step * args[i].unit
         derivative = function(*args).to_value(unit).imag / step
         terms.append((error, sparse.diags(derivative, format="csr")))
-    return _combine(np.zeros(len(arguments[0])) * unit, *terms)
+    return propagate(np.zeros(len(arguments[0])) * unit, *terms)
 
 
 def _geometry(project, arguments, errors):
@@ -370,13 +371,13 @@ def _geometry(project, arguments, errors):
         raise ValueError("Expected effective heights from the original fitted series")
     derivative_v = -sparse.diags(ratio) @ average
     derivative_g = sparse.diags(0.5 * ratio**2) @ average
-    series = _combine(
+    series = propagate(
         np.zeros(len(keys)) * u.m,
         (dv, derivative_v),
         (dg, derivative_g),
         (distance, -average),
     )
-    return _combine(np.zeros(n) * u.m, (series, membership))
+    return propagate(np.zeros(n) * u.m, (series, membership))
 
 
 def _height_error(project, inputs, rows, geometry):
@@ -427,7 +428,7 @@ def _height_error(project, inputs, rows, geometry):
         size=len(powers),
     )
     design = target**powers - source[:, None] ** powers
-    return result + _combine(
+    return result + propagate(
         np.zeros(len(rows)) * u.uGal, (errors, sparse.csr_matrix(design))
     )
 
@@ -454,7 +455,7 @@ def _project_estimate(project, rows, drop_errors, inputs):
     """Project errors only, keeping the production order of nominal arithmetic."""
     accepted = rows.accepted.to_numpy(dtype=bool)
     active = rows.loc[accepted]
-    drops = Quantity._from(active.g_result.to_numpy() * u.uGal, drop_errors._effects)
+    drops = drop_errors.with_nominal(active.g_result.to_numpy() * u.uGal)
     means = project.group_means
     means = means.loc[means.accepted > 0]
     keys = project._reporting_data().loc[accepted, list(means.index.names)].copy()
@@ -468,9 +469,9 @@ def _project_estimate(project, rows, drop_errors, inputs):
         (1 / counts[positions], (positions, np.arange(len(active)))),
         shape=(len(means), len(active)),
     )
-    groups = _combine(means.g_result.to_numpy() * u.uGal, (drops, average))
+    groups = propagate(means.g_result.to_numpy() * u.uGal, (drops, average))
     weights = sparse.csr_matrix(active.weight.to_numpy()[None, :])
-    gravity = _combine(project.gravity, (drops, weights))
+    gravity = propagate(project.gravity, (drops, weights))
 
     return GABLEstimate(
         gravity=gravity,
