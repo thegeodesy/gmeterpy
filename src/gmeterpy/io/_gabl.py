@@ -38,29 +38,31 @@ from gmeterpy.models import Measurement, VerticalGravityProfile
 from gmeterpy.models.ocean_loading import OceanLoadingDiagnostic, OceanLoadingHarmonics
 from gmeterpy.uncertainty import Quantity, QuantityState, SourceEffect, SourceRegistry
 
-_VERSION = 3
+from ._units import read_unit, unit_record
+
+_VERSION = 4
+# Fixed wire identifiers also cover the original versions 1–3.
+# An internal class rename must not change the archive vocabulary.
 _RECORDS = {
-    cls.__name__: cls
-    for cls in (
-        FittedDrop,
-        GABLFittedState,
-        HeightTransfer,
-        VerticalGravityProfile,
-        OceanLoadingHarmonics,
-        OceanLoadingDiagnostic,
-        SourceEffect,
-        QuantityState,
-        GABLEstimate,
-        UncertaintyInputs,
-        RepeatabilityModel,
-        CalibrationCertificate,
-        CalibrationSchedule,
-        Decision,
-        RevisionRecord,
-        _Reading,
-        _Alignment,
-    )
+    "FittedDrop": FittedDrop,
+    "GABLFittedState": GABLFittedState,
+    "HeightTransfer": HeightTransfer,
+    "VerticalGravityProfile": VerticalGravityProfile,
+    "OceanLoadingHarmonics": OceanLoadingHarmonics,
+    "OceanLoadingDiagnostic": OceanLoadingDiagnostic,
+    "SourceEffect": SourceEffect,
+    "QuantityState": QuantityState,
+    "GABLEstimate": GABLEstimate,
+    "UncertaintyInputs": UncertaintyInputs,
+    "RepeatabilityModel": RepeatabilityModel,
+    "CalibrationCertificate": CalibrationCertificate,
+    "CalibrationSchedule": CalibrationSchedule,
+    "Decision": Decision,
+    "RevisionRecord": RevisionRecord,
+    "_Reading": _Reading,
+    "_Alignment": _Alignment,
 }
+_RECORD_NAMES = {cls: code for code, cls in _RECORDS.items()}
 # Only plain numeric, Boolean and date/time buffers are stored as raw bytes.
 _DTYPES = {
     np.dtype(prefix + name).str
@@ -92,17 +94,11 @@ def _digest(data):
 
 
 @lru_cache(maxsize=128)
-def _unit(name):
+def _legacy_unit(name):
+    """Interpret display strings only when opening archives from versions 1–3."""
     extra = [unit for key, unit in vars(u).items() if key.endswith("Eotvos")]
     with u.add_enabled_units([u.cds.mmHg, *extra]):
         return u.Unit(name)
-
-
-def _unit_name(unit):
-    name = str(unit)
-    if _unit(name) != unit:
-        raise ValueError(f"Cannot preserve GABL unit {name}")
-    return name
 
 
 class _Writer:
@@ -162,17 +158,12 @@ class _Writer:
             if value in self.certificates:
                 return ["issue", self.certificates[value]]
             self.certificates[value] = len(self.certificates)
-        if isinstance(value, (u.Quantity, Measurement)):
-            quantity = value.quantity if isinstance(value, Measurement) else value
-            metadata = value.metadata if isinstance(value, Measurement) else None
-            return [
-                "physical",
-                _unit_name(quantity.unit),
-                self._array(quantity),
-                self.pack(metadata),
-            ]
+        if isinstance(value, Measurement):
+            return ["measurement", self.pack(value.quantity), self.pack(value.metadata)]
+        if isinstance(value, u.Quantity):
+            return ["physical", unit_record(value.unit), self._array(value)]
         if isinstance(value, u.UnitBase):
-            return ["unit", _unit_name(value)]
+            return ["unit", unit_record(value)]
         if isinstance(value, np.ndarray):
             return self._array(value)
         if isinstance(value, np.datetime64):
@@ -233,9 +224,9 @@ class _Writer:
             ]
         if isinstance(value, OccupationResult):
             return ["occupation", self.pack(tuple(value))]
-        if type(value) in _RECORDS.values():
+        if type(value) in _RECORD_NAMES:
             record = {f.name: getattr(value, f.name) for f in fields(value)}
-            return ["record", type(value).__name__, self.pack(record)]
+            return ["record", _RECORD_NAMES[type(value)], self.pack(record)]
         if isinstance(value, dict):
             return ["mapping", [[self.pack(k), self.pack(v)] for k, v in value.items()]]
         if isinstance(value, (tuple, list)):
@@ -321,13 +312,22 @@ class _Reader:
             case "instant":
                 return self.unpack(args[0])[()]
             case "unit":
-                return _unit(args[0])
+                (unit,) = args
+                return read_unit(unit) if self.version >= 4 else _legacy_unit(unit)
             case "physical":
+                if self.version >= 4:
+                    unit, data = args
+                    return u.Quantity(self.unpack(data), read_unit(unit), dtype=None)
                 unit, data, meta = args
-                quantity = u.Quantity(self.unpack(data), _unit(unit), dtype=None)
-                if meta is not None:
-                    return Measurement(quantity, self.unpack(meta))
-                return quantity
+                quantity = u.Quantity(self.unpack(data), _legacy_unit(unit), dtype=None)
+                return (
+                    quantity
+                    if meta is None
+                    else Measurement(quantity, self.unpack(meta))
+                )
+            case "measurement" if self.version >= 4:
+                physical, metadata = args
+                return Measurement(self.unpack(physical), self.unpack(metadata))
             case "array":
                 return self._array(*args)
             case "objects":
@@ -471,7 +471,7 @@ def load(path, kind, *, sources=None):
             if manifest["format"] != "gmeterpy.gabl" or manifest["kind"] != kind:
                 raise ValueError(f"Expected a GABL {kind} archive")
             version = manifest["version"]
-            if type(version) is not int or version not in (1, 2, _VERSION):
+            if type(version) is not int or version not in (1, 2, 3, _VERSION):
                 raise ValueError("Unsupported GABL archive version")
             reader = _Reader(
                 archive, SourceRegistry() if sources is None else sources, version

@@ -9,8 +9,9 @@ import pandas as pd
 import pytest
 
 import gmeterpy.units as u
+from gmeterpy.io import _gabl
 from gmeterpy.meters.freefall import FreeFallDrop
-from gmeterpy.meters.gabl import GABLFittedState, GABLProject, GABLSet, _archive
+from gmeterpy.meters.gabl import GABLFittedState, GABLProject, GABLSet
 from gmeterpy.models import Measurement, VerticalGravityProfile
 
 
@@ -110,7 +111,7 @@ def test_failed_overwrite_protects_the_last_result(
         raise OSError("interrupted write")
 
     with monkeypatch.context() as patch:
-        patch.setattr(_archive.os, "replace", fail)
+        patch.setattr(_gabl.os, "replace", fail)
         with pytest.raises(OSError, match="interrupted"):
             state.save(path, overwrite=True)
 
@@ -178,3 +179,63 @@ def test_supplied_measurement_keeps_its_source_through_inspection(
     np.testing.assert_allclose(loaded.data.c_bias, 2.0)
     supplied.metadata["source"]["station"] = "other"
     assert loaded.column_metadata["c_bias"]["source"]["station"] == "A"
+
+
+def test_version_three_measurement_import(tmp_path):
+    # A scalar from the original four-field physical record. The wire unit
+    # is the historical spelling, independent of the installed formatter.
+    data = np.asarray(-0.31, dtype="<f8").tobytes()
+    key = hashlib.sha256(data).hexdigest()
+    manifest = {
+        "format": "gmeterpy.gabl",
+        "version": 3,
+        "kind": "sample",
+        "state": [
+            "physical",
+            "uGal / mmHg",
+            ["array", "<f8", [], key],
+            ["mapping", [["station", "A"]]],
+        ],
+    }
+    raw = json.dumps(manifest).encode()
+    path = tmp_path / "previous.gabl"
+    with zipfile.ZipFile(path, "w") as archive:
+        archive.writestr("manifest.json", raw)
+        archive.writestr("manifest.sha256", hashlib.sha256(raw).hexdigest())
+        archive.writestr("arrays/" + key, data)
+
+    measured = _gabl.load(path, "sample")
+    assert measured.quantity == -0.31 * u.uGal / u.cds.mmHg
+    assert measured.metadata == {"station": "A"}
+
+    _gabl.save(path, "sample", measured, overwrite=True)
+    with zipfile.ZipFile(path) as archive:
+        current = json.loads(archive.read("manifest.json"))
+    assert current["version"] == 4
+    kind, physical, metadata = current["state"]
+    assert kind == "measurement"
+    assert metadata == manifest["state"][3]
+    assert physical == [
+        "physical",
+        {"scale": 1.0, "powers": [["mmHg", -1], ["uGal", 1]]},
+        ["array", "<f8", [], key],
+    ]
+
+
+def test_current_archive_rejects_malformed_provenance(tmp_path):
+    path = tmp_path / "measured.gabl"
+    measured = Measurement(2.0 * u.uGal, {"source": "sensor"})
+    _gabl.save(path, "sample", measured, overwrite=False)
+    with zipfile.ZipFile(path) as archive:
+        files = {name: archive.read(name) for name in archive.namelist()}
+    manifest = json.loads(files["manifest.json"])
+    manifest["state"][2] = ["list", []]
+    raw = json.dumps(manifest).encode()
+    files["manifest.json"] = raw
+    files["manifest.sha256"] = hashlib.sha256(raw).hexdigest().encode()
+    with zipfile.ZipFile(path, "w") as archive:
+        for name, value in files.items():
+            archive.writestr(name, value)
+
+    with pytest.raises(ValueError, match="Invalid"):
+        _gabl.load(path, "sample")

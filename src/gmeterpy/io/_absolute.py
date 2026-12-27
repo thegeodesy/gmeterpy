@@ -3,9 +3,10 @@
 from dataclasses import fields
 
 from gmeterpy.analysis import AbsoluteOccupation
-from gmeterpy.meters.gabl import _archive
 from gmeterpy.meters.gabl._resume import restore_revision, revision_state
 from gmeterpy.uncertainty import Quantity
+
+from . import _gabl
 
 _DECLARATIONS = ("point", "instrument", "tide_system", "correction_basis")
 _REPORT_FIELDS = tuple(f.name for f in fields(AbsoluteOccupation) if f.init)
@@ -20,13 +21,13 @@ def save_occupation(visit, path, overwrite):
             "declarations": {key: getattr(visit, key) for key in _DECLARATIONS},
             "revision": revision_state(visit.revision),
         }
-    _archive.save(path, "absolute", state, overwrite=overwrite)
+    _gabl.save(path, "absolute", state, overwrite=overwrite)
 
 
 def load_occupation(path, sources):
     """Read inside the caller's transaction, never executing a predictor."""
     try:
-        state = _archive.load(path, "absolute", sources=sources)
+        state = _gabl.load(path, "absolute", sources=sources)
         if set(state) == {"report"}:
             report = state["report"]
             if set(report) != set(_REPORT_FIELDS) or not isinstance(

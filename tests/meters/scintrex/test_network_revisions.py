@@ -263,3 +263,52 @@ def test_reduce_an_independent_state_after_shift(prepared):
     replayed = NetworkRevision.replay([a, b], trial.recipe())
     assert_allclose(replayed.compare(root).table.change_ugal, 0, atol=1e-9)
     assert_allclose(replayed.fit.parameter("shift", jump).nominal.value, 8, atol=1e-9)
+
+
+def test_version_one_recipe_keeps_the_original_unit_tokens():
+    # Independent 2 µGal errors give the same signed diagonal basis on
+    # every platform. The input digest uses the original v1 spelling.
+    adjacent_block = replace(
+        adjacent(), gravity=Quantity([17, -40] * u.uGal, uncertainty=2.0)
+    )
+    saved = (
+        '{"epoch":"day","format":"gmeterpy.relative-network/1",'
+        '"inputs":"cd3c0f27c35a8f48831fd995ee03139d8d93e210eadde5bd607657d18ac78a41",'
+        '"steps":[{"accept":[],"drift":"linear","omit":[],"reason":"external",'
+        '"reduced":[],"reference":"A","reject":[],"shifts":[],"weighting":"covariance"}]}'
+    )
+
+    replay = NetworkRevision.replay([], saved, ties=[external(), adjacent_block])
+
+    assert json.loads(replay.recipe()) == {
+        **json.loads(saved),
+        "format": "gmeterpy.relative-network/2",
+    }
+
+
+def test_previous_recipe_with_scaled_unit_uses_its_original_digest(
+    prepared, monkeypatch
+):
+    from gmeterpy.io import _network
+
+    raw = prepared("AABBA", [0, 1, 13, 14, 3])
+    scaled = replace(raw.levels, height=raw.levels.height.to(u.Unit(100 * u.cm)))
+    inputs = [replace(raw, levels=scaled)]
+    root = NetworkRevision.start(inputs, model=MODEL, epoch="day", reason="full")
+    current = json.loads(root.recipe())
+
+    # Recreate the old display-dependent digest independently of the reader.
+    with monkeypatch.context() as patch:
+        patch.setattr(_network, "unit_record", str)
+        old = json.loads(root.recipe())
+    old["format"] = "gmeterpy.relative-network/1"
+    assert old["inputs"] != current["inputs"]
+
+    replay = NetworkRevision.replay(inputs, json.dumps(old))
+
+    assert json.loads(replay.recipe()) == current
+    assert_array_equal(replay.fit.covariance(), root.fit.covariance())
+    with pytest.raises(ValueError, match="shared sources"):
+        NetworkRevision.replay(inputs, json.dumps({**current, "inputs": old["inputs"]}))
+    with pytest.raises(ValueError, match="Inconsistent"):
+        NetworkRevision.replay(inputs, json.dumps({**old, "unknown": 42}))
