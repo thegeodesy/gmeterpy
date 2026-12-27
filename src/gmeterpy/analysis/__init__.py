@@ -7,6 +7,7 @@ from .consistency import OccupationConsistency
 from .descriptive import rms
 from .diagnostics import NetworkDiagnostics
 from .differences import OccupationDifferences
+from .installations import InstallationStudy, installation_repeatability
 from .interpolation import interpolate
 from .loop_differences import LoopClosures, LoopTies
 from .loop_revision import LoopComparison, LoopRevision
@@ -42,6 +43,7 @@ __all__ = [
     "AbsoluteOccupation",
     "AdjustmentResults",
     "CalibrationLineFit",
+    "InstallationStudy",
     "InstrumentShift",
     "LevelledTraverse",
     "LineControl",
@@ -76,6 +78,7 @@ __all__ = [
     "fit_gravity",
     "fit_relative_loop",
     "fit_vertical_survey",
+    "installation_repeatability",
     "interpolate",
     "rms",
     "sigma_clip_mask",

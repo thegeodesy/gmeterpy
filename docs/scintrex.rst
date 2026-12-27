@@ -689,3 +689,33 @@ error have different meanings. Review the actual time gaps and
 ``noise.dates.omit_ugal`` before pooling days. Consecutive differences
 share readings. The reported scatter assumes a stable level within
 each run. Even a quiet run gives no information on reinstalling the meter.
+
+Check repeat installations
+--------------------------
+
+Form differences between installations at the same point, then remove
+the effects allowed by the model. Each meter in the earlier example
+has one return to A. A free slope consumes that check.
+
+.. doctest::
+
+    >>> from gmeterpy.analysis import installation_repeatability
+    >>> repeats = installation_repeatability(design)
+    >>> check = repeats[first.meter, "field"]
+    >>> check.returns.delta_ugal.round(5).tolist()
+    [3.0]
+    >>> check.closures is None
+    True
+    >>> constant = replace(by_setup, drift="none").bind([left, right], epoch="winter")
+    >>> check = installation_repeatability(constant)[first.meter, "field"]
+    >>> check.closures.nominal.value.round(5).tolist()
+    [3.0]
+    >>> round(check.variance_ugal2, 5)
+    3.5
+
+The last result assumes a constant meter zero. The 3 µGal discrepancy
+contributes 9 µGal², of which the assumed reading errors predict 2 µGal².
+Two independent installation offsets would share the remaining 7 µGal².
+Here the simulated drift already explains the discrepancy. Use the signed
+estimate to investigate a model before attributing extra variance to
+installations. Keep the full covariance of overlapping closures.
