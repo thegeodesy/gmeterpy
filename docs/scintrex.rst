@@ -338,6 +338,18 @@ robust model and the Python adjustment above have different weighting
 and parameter conventions. Check rank warnings before interpreting
 individual parameters.
 
+The table API for the same estimator uses ``RelativeReadings`` from
+``gmeterpy.survey`` and ``fit_reading_table`` from ``gmeterpy.analysis``.
+For an existing converted file with station names assigned, call
+``fit_reading_table(readings, drift_args={"drift_order": 1})``. A table
+from ``scx2`` needs a ``name`` column before fitting. The command supplies
+it from the station codes unless given an external station file.
+
+Import ``GravityValues`` and ``Ties`` from ``gmeterpy.survey`` for station
+gravity tables and reduced differences. Use ``gmeterpy.analysis.tie_closures``
+for cycles of averaged ties. Keep the original observations for a
+visit-by-visit return check.
+
 Assemble a survey
 -----------------
 

@@ -8,8 +8,8 @@ import pandas as pd
 from matplotlib import rc_context
 
 from gmeterpy.cli import loop, scx2
-from gmeterpy.core.relative import RelativeReadings, Ties
 from gmeterpy.meters.scintrex import ScintrexCG5
+from gmeterpy.survey import RelativeReadings, Ties
 
 
 def test_scx2_to_loop(export_file, tmp_path, monkeypatch):

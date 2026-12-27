@@ -7,7 +7,8 @@ import statsmodels.api as sm
 
 from gmeterpy.analysis import AdjustmentResults
 from gmeterpy.analysis.dmatrices import dmvstack
-from gmeterpy.core import GravityValues, Network, Ties
+from gmeterpy.core import Network
+from gmeterpy.survey import GravityValues, Ties
 
 
 def test_stack_preserves_observation_order_and_independent_weight_blocks():
@@ -65,3 +66,18 @@ def test_chi2_uses_the_central_interval_and_squared_scale(confidence):
     assert statistic == pytest.approx(0.5)
     assert lower == pytest.approx(-2 * np.log(1 - tail))
     assert upper == pytest.approx(-2 * np.log(tail))
+
+
+def test_supplied_equations_preserve_the_model_options():
+    class ExternalModel:
+        def dmatrices(self, *, scale):
+            return (
+                pd.DataFrame({"A": [1.0, 1.0]}),
+                np.diag([1.0, 3.0]),
+                np.array([[1.0], [3.0]]) * scale,
+            )
+
+    solution = Network().add_data(ExternalModel(), scale=2.0).adjust()
+
+    # The weighted mean of 2 and 6 with weights 1 and 3 is 5.
+    assert solution.params["A"] == pytest.approx(5.0)

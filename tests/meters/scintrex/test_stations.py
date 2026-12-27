@@ -6,8 +6,7 @@ import pytest
 from astropy import units as u
 from numpy.testing import assert_allclose
 
-from gmeterpy.core import RelativeReadings
-from gmeterpy.survey import RelativeObservations
+from gmeterpy.survey import RelativeObservations, RelativeReadings
 
 
 def survey(read, rows):
