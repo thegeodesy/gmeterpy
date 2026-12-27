@@ -202,7 +202,7 @@ def _project(gravity, groups, normalized):
     centers[projection.indices] = np.repeat(offsets, sizes)
     means = offsets + projection @ (values - centers)
     effects = {}
-    for source, matrix in gravity._effects.items():
+    for source, matrix in gravity.responses.items():
         projected = (projection @ matrix).tolil()
         # A shared unknown must cancel exactly between unequal groups.
         # Preserve the direct product for all varying response columns.
@@ -220,7 +220,7 @@ def _project(gravity, groups, normalized):
                 if np.all(entries == entries[0]):
                     projected[i, columns[col]] = entries[0]
         effects[source] = projected.tocsr()
-    return Quantity._from(means * u.uGal, effects)
+    return Quantity.from_responses(means * u.uGal, effects)
 
 
 def _aggregate(drops, all_rows, keys):

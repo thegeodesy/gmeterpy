@@ -343,14 +343,14 @@ class AbsoluteOccupation:
         """
         from gmeterpy.io._absolute import load_occupation
 
-        with _registry(sources)._transaction() as staged:
+        with _registry(sources).transaction() as staged:
             return load_occupation(path, staged)
 
 
 def _comparison_gravity(estimate):
     """A normalized mean transmits a constant error with exactly unit gain."""
-    effects = estimate.gravity._effects.copy()
-    for source, response in estimate.drop_gravity._effects.items():
+    effects = estimate.gravity.responses
+    for source, response in estimate.drop_gravity.responses.items():
         # Keep the archived projection of every varying column. A tiny
         # residual on an unknown input must never be rounded away.
         n = response.shape[0]
@@ -366,7 +366,7 @@ def _comparison_gravity(estimate):
                 fixed = effects[source].tolil()
                 fixed[0, index] = values[0]
                 effects[source] = fixed.tocsr()
-    return Quantity._from(estimate.gravity.nominal, effects)
+    return Quantity.from_responses(estimate.gravity.nominal, effects)
 
 
 def _check_visit_match(label, old, new):
@@ -501,7 +501,7 @@ class Occupations(_GravitySeries, Mapping[str, AbsoluteOccupation]):
 
         if not isinstance(paths, Mapping):
             raise TypeError("Supply a mapping of visit IDs to files")
-        with _registry(sources)._transaction() as staged:
+        with _registry(sources).transaction() as staged:
             return cls(
                 {key: load_occupation(path, staged) for key, path in paths.items()}
             )

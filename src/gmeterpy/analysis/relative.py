@@ -12,8 +12,7 @@ from scipy import sparse
 
 from gmeterpy.models import VerticalGravityProfile
 from gmeterpy.survey import RelativeObservations
-from gmeterpy.uncertainty import Quantity
-from gmeterpy.uncertainty.quantity import _combine
+from gmeterpy.uncertainty import Quantity, propagate
 
 from .loop_differences import _closures, _ties
 
@@ -151,9 +150,7 @@ class LoopAdjustment:
             )
         errors = self.values - predicted
         # Use the centred solution for the nominal values as in the table.
-        return Quantity._from(
-            self._table.residual_ugal.to_numpy() * u.uGal, errors._effects
-        )
+        return errors.with_nominal(self._table.residual_ugal.to_numpy() * u.uGal)
 
     def covariance(self):
         """Return the full parameter covariance at the adopted variance scale.
@@ -410,12 +407,14 @@ def _fit_indications(
     gain, beta, predicted, residual, leverage = _solve(observed, design, precision)
     levels = beta[: len(points)] + observed[0]
 
-    indications = _combine(
+    indications = propagate(
         levels * u.uGal, (values, sparse.csr_matrix(gain[: len(points)]))
     )
     rate = None
     if drift == "linear":
-        rate = _combine(beta[-1] * u.uGal / u.h, (values, sparse.csr_matrix(gain[-1:])))
+        rate = propagate(
+            beta[-1] * u.uGal / u.h, (values, sparse.csr_matrix(gain[-1:]))
+        )
 
     data["weight"] = precision**2
     data["observed_ugal"] = observed

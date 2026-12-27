@@ -9,8 +9,7 @@ import pandas as pd
 from scipy import sparse
 from scipy.stats import chi2
 
-from gmeterpy.uncertainty import Quantity
-from gmeterpy.uncertainty.quantity import _combine
+from gmeterpy.uncertainty import Quantity, propagate
 
 from .differences import OccupationDifferences
 
@@ -123,7 +122,7 @@ def consistency(visits, reference):
         origin = visits[reference].gravity
         rhs = np.linalg.solve(root, -cross[:, labels.index(reference)] / scale)
         weights = np.linalg.solve(root.T, rhs) / scale
-        change = _combine(weights @ delta.nominal, (delta, sparse.csr_matrix(weights)))
+        change = propagate(weights @ delta.nominal, (delta, sparse.csr_matrix(weights)))
         fitted = origin + change
         residuals = (visits.gravity - origin) - change
         by_name = dict(zip(names, weights, strict=True))

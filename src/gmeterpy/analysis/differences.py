@@ -167,9 +167,10 @@ def _source_table(before, after):
     """Compare the same signed source columns at the two endpoints."""
     change = after - before
     rows = []
-    for source, delta in change._effects.items():
-        first = before._effects.get(source)
-        last = after._effects.get(source)
+    start, end = before.responses, after.responses
+    for source, delta in change.responses.items():
+        first = start.get(source)
+        last = end.get(source)
         shared = (
             first is not None
             and last is not None

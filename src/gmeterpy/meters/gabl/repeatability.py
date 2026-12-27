@@ -29,7 +29,7 @@ def _moments(gravity):
     n = len(values)
     observed = np.var(values, ddof=1)
     modeled = 0.0
-    for matrix in delta._effects.values():
+    for matrix in delta.responses.values():
         # tr(C) - sum(C)/n, with C = S S^T. Avoid forming a dense n by n matrix.
         sums = np.asarray(matrix.sum(axis=0)).ravel()
         modeled += matrix.multiply(matrix).sum() - sums @ sums / n

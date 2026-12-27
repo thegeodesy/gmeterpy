@@ -8,8 +8,7 @@ from astropy.time import Time
 from scipy import sparse
 
 import gmeterpy.units as u
-from gmeterpy.uncertainty import Quantity
-from gmeterpy.uncertainty.quantity import _combine
+from gmeterpy.uncertainty import Quantity, propagate
 
 _DAY_NS = 86_400_000_000_000
 
@@ -200,7 +199,7 @@ class PressureSeries:
         )
         weights.sum_duplicates()
         nominal = self.pressure.nominal
-        result = _combine(
+        result = propagate(
             (weights @ nominal.value) * nominal.unit, (self.pressure, weights)
         )
         alignment = _Alignment(self, target, left, right, fraction, gap, limit)

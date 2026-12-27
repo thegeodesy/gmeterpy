@@ -9,8 +9,7 @@ from scipy import sparse
 
 import gmeterpy.units as u
 from gmeterpy.meters.gabl._pressure import FACTOR, PRESSURE
-from gmeterpy.uncertainty import Quantity
-from gmeterpy.uncertainty.quantity import _combine
+from gmeterpy.uncertainty import Quantity, propagate
 
 _PARAMETERS = {
     "laser_scale": (1, u.one),
@@ -213,7 +212,7 @@ class CalibrationSchedule:
             column = sparse.csr_matrix((indices == index).astype(float)[:, None])
             paths.append((self.certificates[index].value, column))
         nominal, unit = _PARAMETERS[self.parameter]
-        values = _combine(np.full(len(ids), nominal) * unit, *paths)
+        values = propagate(np.full(len(ids), nominal) * unit, *paths)
         assignments = tuple(
             (key, epoch, self.certificates[i])
             for key, epoch, i in zip(ids, times, indices, strict=True)

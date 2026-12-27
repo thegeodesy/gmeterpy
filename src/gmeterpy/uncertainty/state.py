@@ -8,7 +8,7 @@ import numpy as np
 from astropy import units as u
 from scipy import sparse
 
-from .quantity import Quantity, _Source
+from .quantity import Quantity, Source
 
 
 @dataclass(frozen=True, eq=False)
@@ -63,25 +63,8 @@ class SourceEffect:
 
     def _matrix(self, rows):
         """Check the structure before passing external arrays to SciPy."""
-        if not (
-            isinstance(self.key, UUID)
-            or (
-                isinstance(self.key, tuple)
-                and len(self.key) in (2, 3)
-                and isinstance(self.key[0], UUID)
-                and isinstance(self.key[1], str)
-                and self.key[1] == self.name
-                and (len(self.key) == 2 or isinstance(self.key[2], bool))
-            )
-        ):
-            raise ValueError("Invalid source identity")
-        if (
-            not isinstance(self.name, str)
-            or not self.name.strip()
-            or not isinstance(self.known, bool)
-            or type(self.width) is not int
-            or self.width < 1
-        ):
+        Source(self.name, self.known, self.key)
+        if type(self.width) is not int or self.width < 1:
             raise ValueError("Invalid source definition")
         values, columns, offsets = self.data, self.indices, self.indptr
         if (
@@ -132,11 +115,19 @@ class SourceRegistry:
             raise ValueError(f"Conflicting definition for source {effect.name}")
 
     @contextmanager
-    def _transaction(self):
+    def transaction(self):
+        """Stage a group of restores and commit only on normal exit.
+
+        Yields
+        ------
+        SourceRegistry
+            Isolated registry with the current definitions. Pass it to
+            each restore. Exceptions propagate and discard the entire group.
+        """
         staged = SourceRegistry()
         staged._definitions = self._definitions.copy()
         yield staged
-        self._definitions = staged._definitions
+        self._definitions = staged._definitions.copy()
 
 
 @dataclass(frozen=True, eq=False)
@@ -237,7 +228,7 @@ class QuantityState:
             raise ValueError("Expected a finite scalar or vector with units")
         responses = {}
         keys = set()
-        with sources._transaction() as staged:
+        with sources.transaction() as staged:
             for effect in self.effects:
                 if not isinstance(effect, SourceEffect):
                     raise TypeError("Expected a SourceEffect")
@@ -246,6 +237,6 @@ class QuantityState:
                     raise ValueError("Duplicate uncertainty source")
                 keys.add(effect.key)
                 staged._register(effect)
-                source = _Source(effect.name, effect.known, effect.key)
+                source = Source(effect.name, effect.known, effect.key)
                 responses[source] = matrix
             return Quantity._from(value, responses)

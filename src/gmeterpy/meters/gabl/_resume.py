@@ -254,7 +254,7 @@ def load_revision(path, sources):
     if not isinstance(sources, SourceRegistry):
         raise TypeError("Expected a SourceRegistry")
     try:
-        with sources._transaction() as staged:
+        with sources.transaction() as staged:
             return restore_revision(_gabl.load(path, "revision", sources=staged))
     except (KeyError, IndexError, AttributeError, TypeError, OverflowError) as exc:
         raise ValueError("Invalid GABL revision history") from exc

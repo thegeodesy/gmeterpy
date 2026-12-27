@@ -7,8 +7,7 @@ import numpy as np
 from scipy import sparse
 
 import gmeterpy.units as u
-from gmeterpy.uncertainty import Quantity
-from gmeterpy.uncertainty.quantity import _Source
+from gmeterpy.uncertainty import Quantity, Source
 
 from .repeatability import DropRepeatability, SeriesRepeatability
 
@@ -160,7 +159,7 @@ def errors(model, inputs, rows):
     effects = {}
 
     def add(name, values, positions):
-        source = _Source(name, True, (inputs.scope, name))
+        source = Source(name, True, (inputs.scope, name))
         effects[source] = sparse.csr_matrix(
             (values, (np.arange(n), positions)), shape=(n, inputs.count)
         )
@@ -172,4 +171,4 @@ def errors(model, inputs, rows):
             np.full(n, np.sqrt(model.series_variance)),
             series_column,
         )
-    return Quantity._from(np.zeros(n) * u.uGal, effects)
+    return Quantity.from_responses(np.zeros(n) * u.uGal, effects)

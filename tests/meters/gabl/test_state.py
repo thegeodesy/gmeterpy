@@ -137,7 +137,7 @@ def test_sparse_responses_keep_their_accumulation_order(fitted_project):
     state = QuantityState.capture(gravity)
     restored = state.restore()
 
-    for effect, original in zip(state.effects, gravity._effects.values(), strict=True):
+    for effect, original in zip(state.effects, gravity.responses.values(), strict=True):
         np.testing.assert_array_equal(effect.indices, original.indices)
         np.testing.assert_array_equal(effect.data, original.data)
     assert restored.uncertainty.known_std == gravity.uncertainty.known_std
