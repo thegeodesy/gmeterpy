@@ -1,7 +1,11 @@
 """Check GABL scatter against pairwise contrasts and direct projections."""
 
+import json
+import subprocess
+import sys
 from dataclasses import replace
 from itertools import combinations
+from pathlib import Path
 
 import numpy as np
 import pytest
@@ -290,3 +294,54 @@ def test_assignment_provenance_and_explicit_removal(layered_revision):
     assert (
         removed.estimate().gravity - rev.estimate().gravity
     ).uncertainty.std.value == 0
+
+
+def test_consistency_of_archived_scenarios_offline(repeated_campaign, tmp_path):
+    visits = repeated_campaign
+    study = series_repeatability(visits)
+    paths = []
+    saved = visits
+    for label, visit in visits.items():
+        trial = visit.revision.with_repeatability(study, reason="Empirical trial")
+        saved = saved.with_revision(label, trial)
+        path = tmp_path / label
+        saved[label].save(path)
+        paths.append(path)
+
+    # Direct covariance increments from independent drop and series errors.
+    noise = np.array(
+        [result.occupation_variance.value for result in study.drops.values()]
+    )
+    common = np.array(
+        [
+            study.variance.value * (result.table.weight**2).sum()
+            for result in study.drops.values()
+        ]
+    )
+    expected = []
+    values = visits.gravity.nominal.value
+    centered = values - values[0]
+    for component in (np.zeros(3), noise, noise + common):
+        c = visits.covariance().value + np.diag(component)
+        root = np.linalg.cholesky(c)
+        design = np.linalg.solve(root, np.ones((3, 1)))
+        rhs = np.linalg.solve(root, centered)
+        expected.append(np.linalg.lstsq(design, rhs, rcond=None)[1].item())
+
+    client = Path(__file__).with_name("consistency_client.py").resolve()
+    results = []
+    for order in (paths, paths[::-1]):
+        completed = subprocess.run(
+            [sys.executable, client, *order],
+            cwd=tmp_path,
+            check=True,
+            stdout=subprocess.PIPE,
+            text=True,
+            timeout=90,
+        )
+        result = json.loads(completed.stdout)
+        # Full observations include a large shared zero. Contrast whitening
+        # removes it before solving and is better conditioned than full QR.
+        np.testing.assert_allclose(result[:3], expected, rtol=1e-9, atol=1e-12)
+        results.append(result)
+    np.testing.assert_allclose(results[0], results[1], rtol=1e-13, atol=1e-13)

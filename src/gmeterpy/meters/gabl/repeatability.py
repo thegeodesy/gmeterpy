@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from math import fsum
 from typing import TYPE_CHECKING
 
 import numpy as np
@@ -237,6 +238,11 @@ def _sessions(drops):
                 yield label, session, level, ix, result._table.mean_ugal2.to_numpy()[ix]
 
 
+def _pool(rows):
+    """Keep inferred scales reproducible when the file order changes."""
+    return fsum(rows.excess_ugal2 * rows.dof) / int(rows.dof.sum())
+
+
 @dataclass(frozen=True, eq=False)
 class SeriesRepeatability:
     """Unexplained variation of series means within sessions.
@@ -274,7 +280,7 @@ class SeriesRepeatability:
     @property
     def excess(self) -> u.Quantity:
         """Return the signed pooled excess, retaining negative estimates."""
-        return np.average(self._table.excess_ugal2, weights=self._table.dof) * u.uGal**2
+        return _pool(self._table) * u.uGal**2
 
     @property
     def variance(self) -> u.Quantity:
@@ -380,7 +386,7 @@ def series_repeatability(visits: Occupations) -> SeriesRepeatability:
         raise ValueError("Need a session with at least two contributing series")
     table = pd.DataFrame(records)
     table["omit_ugal2"] = [
-        np.average(rest.excess_ugal2, weights=rest.dof) if len(rest) else np.nan
+        _pool(rest) if len(rest) else np.nan
         for rest in (table.drop(i) for i in table.index)
     ]
     return SeriesRepeatability(drops, table)
