@@ -220,7 +220,13 @@ class GABLRevision:
         return self._child(project, self._inputs, "reprocess", reason)
 
     def revise_pressure(
-        self, pressure=None, *, baro_factor=None, drop_ids=None, reason: str
+        self,
+        pressure=None,
+        *,
+        baro_factor=None,
+        drop_ids=None,
+        max_gap=None,
+        reason: str,
     ) -> GABLRevision:
         """Return a child with new pressure readings or barometric coefficient.
 
@@ -233,6 +239,10 @@ class GABLRevision:
             are exact. Omitted inputs preserve their existing sources.
         drop_ids : sequence of tuple, optional
             Vector input order, defaulting to this revision's drop order.
+        max_gap : astropy.units.Quantity, optional
+            Pass ``pressure`` as an external PressureSeries and give a
+            positive maximum gap for interpolation at the drop epochs.
+            In that case omit ``drop_ids``.
         reason : str
             Nonblank explanation of the change.
 
@@ -242,7 +252,7 @@ class GABLRevision:
             Reprocessed reduction following `GABLProject.revise_pressure`.
         """
         project = self._project.revise_pressure(
-            pressure, baro_factor=baro_factor, drop_ids=drop_ids
+            pressure, baro_factor=baro_factor, drop_ids=drop_ids, max_gap=max_gap
         )
         inputs = self._inputs
         if inputs is not None:

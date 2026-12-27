@@ -6,6 +6,7 @@ import numpy as np
 import pandas as pd
 
 import gmeterpy.units as u
+from gmeterpy.meters.gabl.pressure import PressureSeries, _Alignment
 from gmeterpy.models.atmosphere import atmospheric_pressure_correction
 from gmeterpy.uncertainty import Quantity
 
@@ -32,10 +33,13 @@ def drop_order(drop_ids, current, *, subset=False):
 class _Reading:
     values: Quantity
     ids: tuple
+    alignment: _Alignment | None = None
 
     def aligned(self, project, column, current):
         """Check that later observation edits did not detach a calibration."""
         order = drop_order(self.ids, current, subset=True)
+        if self.alignment is not None:
+            self.alignment.check(project.time, order)
         values = self.values[order]
         observed = project.quantity(column).to_value(values.nominal.unit)
         if not np.array_equal(observed, values.nominal.value):
@@ -59,7 +63,7 @@ def _reading(value, unit, ids, order):
     return _Reading(value, ids)
 
 
-def revise_pressure(project, pressure, baro_factor, drop_ids):
+def revise_pressure(project, pressure, baro_factor, drop_ids, max_gap):
     """Replace both inputs in one correction edit, then repeat screening."""
     if project.occupation is None or not project._drops:
         raise RuntimeError("Process a fitted occupation before revising pressure")
@@ -73,9 +77,17 @@ def revise_pressure(project, pressure, baro_factor, drop_ids):
     ids = tuple(project.drop_results.id)
     if len(set(ids)) != len(ids) or None in ids:
         raise ValueError("Expected unique GABL drop IDs")
+    external = isinstance(pressure, PressureSeries)
+    if external and drop_ids is not None:
+        raise ValueError("PressureSeries uses observation epochs. Omit drop_ids.")
+    if not external and max_gap is not None:
+        raise ValueError("max_gap requires a PressureSeries")
     order = None if drop_ids is None else drop_order(drop_ids, ids)
     updates = {}
-    if pressure is not None:
+    if external:
+        values, alignment = pressure._align(project.time, max_gap)
+        updates["pres"] = _Reading(values, ids, alignment)
+    elif pressure is not None:
         updates["pres"] = _reading(pressure, PRESSURE, ids, order)
         if np.any(updates["pres"].values.nominal.value <= 0):
             raise ValueError("Expected positive absolute pressure")
