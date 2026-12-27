@@ -7,14 +7,17 @@ from .core import GABLProject, GABLSet
 from .pressure import PressureSeries
 from .processing import OccupationResult, aggregate_drops, process_occupation
 from .revision import GABLRevision, RevisionRecord
+from .state import FittedDrop, GABLFittedState
 from .uncertainty import GABLEstimate, UncertaintyInputs
 from .workflow import process_project
 
 __all__ = [
     "CalibrationCertificate",
     "CalibrationSchedule",
+    "FittedDrop",
     "GABLComparison",
     "GABLEstimate",
+    "GABLFittedState",
     "GABLProject",
     "GABLRevision",
     "GABLSet",

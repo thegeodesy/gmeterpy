@@ -838,6 +838,30 @@ def test_large_initial_trim_keeps_the_correct_crossings(tmp_path, short_session,
     assert project.occupation.final.accepted.item() == 3
     assert np.isfinite(project.occupation.final.err.item())
 
+    tide.unlink()
+    (series / "SingleDrop001").unlink()
+    state = project.fitted_state()
+    fit = state.fit_for(state.inventory.id.iloc[0])
+    assert state.inventory.source.iloc[0].endswith("SingleDrop001")
+    assert state.settings["before"] == 3000 and state.settings["after"] == 10
+    assert state.settings["model"] == model
+    assert state.corrections["c_polar"]["kind"] == "iers"
+    assert state.corrections["c_dop"]["constants"]["schema"] == expected
+    assert (
+        state.corrections["c_tide"]["value"].attrs
+        == project.corrections["c_tide"][0].attrs
+    )
+    assert fit.time_offset == time[3000]
+    np.testing.assert_array_equal(fit.time, first.model.time)
+    np.testing.assert_array_equal(fit.distance, first.model.distance)
+    np.testing.assert_array_equal(fit.residuals, first.stats_results.resid)
+    np.testing.assert_array_equal(fit.covariance, first.stats_results.cov_params())
+    if model == "RLM":
+        assert fit.history["iteration"] == first.stats_results.fit_history["iteration"]
+        np.testing.assert_array_equal(fit.weights, first.stats_results.weights)
+    else:
+        assert fit.history is fit.weights is None
+
 
 @pytest.mark.parametrize(
     ("options", "message"),
