@@ -96,3 +96,33 @@ def test_earlier_archive_does_not_invent_provenance(tmp_path, fitted_project):
         old.acquisition.overlap(fitted_project.acquisition)
     old.save(path, overwrite=True)
     assert GABLRevision.load(path).acquisition.id is None
+
+
+def test_previous_archive_has_no_empirical_variances(tmp_path, layered_revision):
+    path = tmp_path / "legacy"
+    layered_revision.save(path)
+    with zipfile.ZipFile(path) as archive:
+        files = {name: archive.read(name) for name in archive.namelist()}
+    manifest = json.loads(files["manifest.json"])
+    manifest["version"] = 2
+
+    def remove_field(value):
+        if not isinstance(value, list):
+            return
+        if value[:2] == ["record", "UncertaintyInputs"]:
+            items = value[2][1]
+            items[:] = [entry for entry in items if entry[0] != "repeatability"]
+        for item in value:
+            remove_field(item)
+
+    remove_field(manifest["state"])
+    raw = json.dumps(manifest).encode()
+    files["manifest.json"] = raw
+    files["manifest.sha256"] = hashlib.sha256(raw).hexdigest().encode()
+    with zipfile.ZipFile(path, "w") as archive:
+        for name, value in files.items():
+            archive.writestr(name, value)
+
+    old = GABLRevision.load(path)
+    assert old.inputs.repeatability is None
+    assert old.replay().matches

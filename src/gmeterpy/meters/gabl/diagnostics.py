@@ -81,6 +81,8 @@ class GABLDiagnostics:
     reference_height : astropy.units.Quantity or None
         Reporting height above the local datum in metres. None indicates
         values at the original effective heights.
+    repeatability_assigned : bool
+        True for a solution with empirical variance components.
 
     Notes
     -----
@@ -96,6 +98,7 @@ class GABLDiagnostics:
     sessions: GABLLevel
     bearings: GABLLevel
     _membership: pd.DataFrame = field(repr=False)
+    repeatability_assigned: bool = False
 
     def drop_repeatability(self) -> DropRepeatability:
         """Estimate unexplained drop variance within each physical series.
@@ -111,7 +114,8 @@ class GABLDiagnostics:
         ------
         ValueError
             If a contributing series has fewer than two accepted drops
-            or a within-series contrast has unresolved uncertainty.
+            or a within-series contrast has unresolved uncertainty, or
+            repeatability is already assigned.
 
         Notes
         -----
@@ -134,6 +138,8 @@ class GABLDiagnostics:
             review = GABLRevision.load("visit.gabl").diagnostics()
             print(review.drop_repeatability().pooled)
         """
+        if self.repeatability_assigned:
+            raise ValueError("Repeatability already assigned. Use the physical budget.")
         return drop_repeatability(self)
 
     @property
@@ -253,4 +259,5 @@ def diagnostics(revision):
         _aggregate(drops, rows, "session"),
         _aggregate(drops, rows, "bearing"),
         membership,
+        revision._inputs is not None and revision._inputs.repeatability is not None,
     )

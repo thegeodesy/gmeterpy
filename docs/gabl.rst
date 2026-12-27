@@ -860,3 +860,41 @@ midnight. Bins include the lower boundary. The descriptive correlations
 use departures from each group mean. Short groups can induce negative
 correlations and pairs share measurements. Inspect the time pattern
 before relying on an independent error model.
+
+Apply an empirical uncertainty scenario
+---------------------------------------
+
+Choose a model explicitly. A drop-only trial adds independent errors
+with each series' estimated variance. The pooled trial uses the same
+drop errors and adds a separate offset shared by the drops in each
+series. The estimated scales are treated as fixed. Check that no
+other assigned term already represents this scatter.
+
+.. doctest::
+
+    >>> baseline_a = repeated["A"].revision
+    >>> drop_trial = baseline_a.with_repeatability(
+    ...     study.drops["A"], reason="Independent excess drop noise")
+    >>> full_trial = baseline_a.with_repeatability(
+    ...     study, reason="Independent drop noise and series offsets")
+    >>> full_trial.drop_contributions.equals(baseline_a.drop_contributions)
+    True
+    >>> bool(full_trial.gravity == drop_trial.gravity == baseline_a.gravity)
+    True
+    >>> only_series = full_trial.estimate().gravity - drop_trial.estimate().gravity
+    >>> bool(only_series.uncertainty.std.value > 0)
+    True
+    >>> augmented = repeated
+    >>> for name, visit in repeated.items():
+    ...     trial = visit.revision.with_repeatability(study, reason="Test both components")
+    ...     augmented = augmented.with_revision(name, trial)
+    >>> augmented.changes_from(repeated).nominal.value.tolist()
+    [0.0, 0.0, 0.0]
+
+The propagated uncertainty changes while the original statistical
+error stays separate. An exclusion on the trial keeps the assigned
+variances and source identities. A series with no accepted drops when
+the assessment was made has no estimated variance. For a new estimate
+or to restore such a series, revise the physical parent first and
+repeat the analysis. Archives written in version 3 retain the assignments.
+Versions 1 and 2 remain readable with no empirical components.

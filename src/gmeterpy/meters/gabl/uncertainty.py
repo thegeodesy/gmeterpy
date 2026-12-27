@@ -14,6 +14,7 @@ from gmeterpy.meters.freefall import finite_speed_of_light_correction
 from gmeterpy.meters.freefall.effective_height import (
     free_fall_effective_measurement_height,
 )
+from gmeterpy.meters.gabl import _repeatability
 from gmeterpy.meters.gabl._pressure import FACTOR, PRESSURE, drop_order, pressure_inputs
 from gmeterpy.meters.gabl.calibration import CalibrationSchedule, assignment_table
 from gmeterpy.meters.gabl.comparison import GABLComparison
@@ -66,6 +67,9 @@ class UncertaintyInputs:
         in µGal² for correlated coefficients. The intercept cancels.
     reference : str, optional
         Calibration certificate, model reference or scenario description.
+    repeatability : RepeatabilityModel, optional
+        Fixed, additional drop and series variance components assigned
+        by `GABLRevision.with_repeatability`. Absent by default.
 
     Notes
     -----
@@ -95,6 +99,7 @@ class UncertaintyInputs:
     target_error: Quantity | None = None
     profile_errors: Quantity | None = None
     reference: str = ""
+    repeatability: _repeatability.RepeatabilityModel | None = None
 
 
 @dataclass(frozen=True)
@@ -569,6 +574,10 @@ def estimate(project, settings):
     inputs = _Inputs(project, settings, rows)
     arguments, errors = _trajectory_errors(project, rows, inputs)
     corrected = _physical_terms(project, inputs, arguments, errors)
+    if settings.repeatability is not None:
+        corrected = corrected + _repeatability.errors(
+            settings.repeatability, inputs, rows
+        )
 
     # Exclude only after computing the series geometry from all trajectories.
     accepted = rows.accepted.to_numpy(dtype=bool)

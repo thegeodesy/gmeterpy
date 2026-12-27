@@ -26,6 +26,7 @@ import gmeterpy.units as u
 from gmeterpy import __version__
 from gmeterpy.meters.gabl._height import HeightTransfer
 from gmeterpy.meters.gabl._pressure import _Reading
+from gmeterpy.meters.gabl._repeatability import RepeatabilityModel
 from gmeterpy.meters.gabl._review import Decision
 from gmeterpy.meters.gabl.calibration import CalibrationCertificate, CalibrationSchedule
 from gmeterpy.meters.gabl.pressure import PressureSeries, _Alignment
@@ -37,7 +38,7 @@ from gmeterpy.models import VerticalGravityProfile
 from gmeterpy.models.ocean_loading import OceanLoadingDiagnostic, OceanLoadingHarmonics
 from gmeterpy.uncertainty import Quantity, QuantityState, SourceEffect, SourceRegistry
 
-_VERSION = 2
+_VERSION = 3
 _RECORDS = {
     cls.__name__: cls
     for cls in (
@@ -51,6 +52,7 @@ _RECORDS = {
         QuantityState,
         GABLEstimate,
         UncertaintyInputs,
+        RepeatabilityModel,
         CalibrationCertificate,
         CalibrationSchedule,
         Decision,
@@ -383,6 +385,10 @@ class _Reader:
             case "record":
                 cls = _RECORDS[args[0]]
                 values = self.unpack(args[1])
+                if self.version < 3 and cls is UncertaintyInputs:
+                    if "repeatability" in values:
+                        raise ValueError("Unexpected repeatability in legacy inputs")
+                    values["repeatability"] = None
                 if self.version == 1 and cls is FittedDrop:
                     # Earlier files lack the crossings outside the fit window.
                     values["observation_id"] = None
@@ -462,7 +468,7 @@ def load(path, kind, *, sources=None):
             if manifest["format"] != "gmeterpy.gabl" or manifest["kind"] != kind:
                 raise ValueError(f"Expected a GABL {kind} archive")
             version = manifest["version"]
-            if type(version) is not int or version not in (1, _VERSION):
+            if type(version) is not int or version not in (1, 2, _VERSION):
                 raise ValueError("Unsupported GABL archive version")
             reader = _Reader(
                 archive, SourceRegistry() if sources is None else sources, version
