@@ -317,6 +317,19 @@ def _remove(fixed, component, indices):
             raise ValueError("Cannot split a shared variance source")
 
 
+def _variance_terms(terms):
+    options = {"reading", "installation", "reading_multiplier", "serial_multiplier"}
+    terms = tuple(terms)
+    if (
+        not terms
+        or not set(terms) <= options
+        or len(set(terms)) != len(terms)
+        or {"reading", "reading_multiplier"} <= set(terms)
+    ):
+        raise ValueError("Select distinct, non-overlapping variance terms")
+    return terms
+
+
 def scintrex_variances(problem, *, terms=("reading", "installation")):
     """Select covariance contributions in a bound Scintrex design.
 
@@ -360,15 +373,7 @@ def scintrex_variances(problem, *, terms=("reading", "installation")):
     Use ``scintrex_variances(design).unresolved`` to inspect the
     selection in the Scintrex guide before attempting a variance fit.
     """
-    options = {"reading", "installation", "reading_multiplier", "serial_multiplier"}
-    terms = tuple(terms)
-    if (
-        not terms
-        or not set(terms) <= options
-        or len(set(terms)) != len(terms)
-        or {"reading", "reading_multiplier"} <= set(terms)
-    ):
-        raise ValueError("Select distinct, non-overlapping variance terms")
+    terms = _variance_terms(terms)
     if not isinstance(problem, RelativeDesign) or not problem.traverses:
         raise ValueError("Bind individual Scintrex observations first")
     n = len(problem.table)

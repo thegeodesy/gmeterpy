@@ -821,3 +821,64 @@ profile. A point on the boundary suppresses local standard errors.
 The candidate ``result.covariance()`` conditions on the fitted values.
 Keep the physical fit for comparison and test the model on independent
 visits before adopting a noise record.
+
+Review influence and detectable errors
+--------------------------------------
+
+Use the original two-meter fit and inspect the B minus A difference.
+Inject a common +9 µGal error in every indication at B. A fitted
+station level can absorb the entire shift.
+
+.. doctest::
+
+    >>> from gmeterpy.analysis import network_reliability
+    >>> review = network_reliability(baseline.fit, ("A", "B"), alpha=.05, power=.8)
+    >>> checks = review.table
+    >>> affected = checks.loc[checks.point == "B", "id"]
+    >>> common = review.bias(affected, 9*u.uGal)
+    >>> common.observable, round(float(common.tie_change.value), 5)
+    (False, 9.0)
+    >>> bool(np.max(np.abs(common.residual_change.value)) < 1e-10)
+    True
+    >>> one = review.bias(affected.iloc[0], 9*u.uGal)
+    >>> one.observable, bool(np.isfinite(one.detectable.value))
+    (True, True)
+
+Inspect ``influence`` for signed sensitivity, ``redundancy`` for the
+fraction of squared input error visible in the working metric, and
+``detectable_ugal`` for the size detectable at the requested power.
+The row tests assume a known full Gaussian covariance and control the
+family error across all active readings and reduced ties by Bonferroni.
+A group passed to ``bias`` is a separate prespecified test. Searching
+many groups needs its own multiplicity treatment. A residual test
+cannot establish that gravity at the point changed.
+
+Compare a trial with fitted weights
+-----------------------------------
+
+Estimate additional installation variances with the independent
+reading errors retained. Refit after each new selection. The parent
+keeps its original model, measurements and uncertainty sources.
+
+.. doctest::
+
+    >>> empirical = replace(model, weighting="reml", reml_terms=("installation",))
+    >>> trial = baseline.revise(model=empirical, reason="Study installation effects")
+    >>> trial.fit.problem.variance_fit.converged
+    True
+    >>> trial.fit.conditional_covariance().shape
+    (5, 5)
+    >>> restored = NetworkRevision.replay([right, left], trial.recipe())
+    >>> bool(np.allclose(restored.compare(baseline).table.change_ugal,
+    ...                  trial.compare(baseline).table.change_ugal, atol=1e-9, rtol=0))
+    True
+
+The working covariance conditions on the fitted components.
+``trial.fit.covariance()`` propagates the original sources through
+the new fixed weights. Paired changes use those same shared sources.
+Neither calculation includes uncertainty from estimating the weights.
+Inspect the profile and the effect of selection before interpreting
+such a trial. The global probability and calibrated detection limits
+remain unavailable for empirical weights. If a selection leaves components
+confounded, convergence fails or the candidate covariance is singular,
+the trial stops and the previous revision remains available.

@@ -2,9 +2,10 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime
 from numbers import Integral, Real
+from typing import TYPE_CHECKING
 
 import numpy as np
 import pandas as pd
@@ -19,6 +20,9 @@ from .differences import _directed_differences, _GravitySeries
 from .loop_differences import _standard_errors
 from .meter_comparison import _check_levels, _reading_noise
 from .reduced import _append_ties, _validate_blocks
+
+if TYPE_CHECKING:
+    from .reml import REMLFit
 
 
 @dataclass(frozen=True, slots=True)
@@ -75,7 +79,7 @@ class RelativeGravityModel:
     drift : {'linear','none'}
         A separate rate per traverse in elapsed UTC hours from its
         original origin, or no drift.
-    weighting : {'reading','covariance','equal','setup'}, optional
+    weighting : {'reading','covariance','equal','setup','reml'}, optional
         Default to inverse independent reading variances at nominal
         scales. Use 'covariance' for fixed positive definite full input
         covariance, 'equal' for unit weights per reading or 'setup'
@@ -83,6 +87,12 @@ class RelativeGravityModel:
         Choose 'setup' only for comparable installations, including
         across meters. All choices propagate shared effects separately
         and keep missing uncertainty unresolved.
+    reml_terms : sequence of str, optional
+        Use only with 'reml' weighting to request an empirical trial
+        on the active observations. Specify the contributions accepted
+        by ``scintrex_variances``. Each revision re-estimates the
+        selected coefficients. Only the weights change. Propagated
+        uncertainty still uses the original sources at fixed weights.
     setup_weights : iterable of (tuple, float), optional
         Override specific totals in 'setup' mode. Each key is (model,
         serial, loop, one-based setup). Use finite positive dimensionless
@@ -105,6 +115,7 @@ class RelativeGravityModel:
     weighting: str = "reading"
     shifts: tuple[InstrumentShift, ...] = ()
     setup_weights: tuple = ()
+    reml_terms: tuple[str, ...] = ()
 
     def __post_init__(self):
         object.__setattr__(self, "reference", _label(self.reference, "reference"))
@@ -112,9 +123,18 @@ class RelativeGravityModel:
             "reading",
             "equal",
             "setup",
+            "reml",
             "covariance",
         ):
             raise ValueError("Invalid network drift or weighting")
+        terms = tuple(self.reml_terms)
+        if self.weighting == "reml":
+            from .variance import _variance_terms
+
+            _variance_terms(terms)
+        elif terms:
+            raise ValueError("Specify reml_terms only with reml weighting")
+        object.__setattr__(self, "reml_terms", terms)
         overrides = {}
         for key, total in self.setup_weights:
             if (
@@ -181,7 +201,7 @@ class RelativeGravityModel:
             by_key = {item.traverse.key: item for item in items}
             items = tuple(by_key[t.key] for t in survey.traverses)
         if blocks:
-            if self.weighting != "covariance":
+            if self.weighting not in ("covariance", "reml"):
                 raise ValueError("Use covariance weighting for reduced ties")
             blocks = _validate_blocks(items, blocks, epoch)
         elif not items:
@@ -358,6 +378,8 @@ class RelativeDesign:
     Columns in ``labels`` are point gravities, state zeros, drift
     increments over one hour and step amplitudes, all in µGal.
     ``values`` contains the indications in observation order.
+    After an empirical adjustment, ``fit.problem.variance_fit``
+    retains the estimated weights and their limitations.
     """
 
     model: RelativeGravityModel
@@ -374,6 +396,7 @@ class RelativeDesign:
     _variances: np.ndarray = field(repr=False)
     tie_blocks: tuple
     epoch: str
+    variance_fit: REMLFit | None = field(default=None, repr=False)
 
     @property
     def matrix(self):
@@ -423,14 +446,19 @@ class RelativeDesign:
         -------
         numpy.ndarray
             Fresh (n, n) array in ``table`` order. Units are µGal²
-            for 'reading' and 'covariance', dimensionless for 'equal'
+            for 'reading', 'reml' and 'covariance', dimensionless for 'equal'
             and 'setup'. The latter two describe relative weights only.
 
         Raises
         ------
         ValueError
-            If a requested uncertainty source is unresolved.
+            If an uncertainty source is unresolved or empirical
+            weights have yet to be estimated.
         """
+        if self.model.weighting == "reml":
+            if self.variance_fit is None:
+                raise ValueError("Estimate trial weights by adjustment first")
+            return self.variance_fit.covariance().value
         if self.model.weighting == "covariance":
             return self.values.covariance(self.values).value
         if self.model.weighting in ("reading", "setup"):
@@ -461,7 +489,10 @@ class RelativeDesign:
         if "noise_record" in rows:
             out["noise_record"] = rows.noise_record
             out["noise_reference"] = rows.noise_reference
-        if mode != "covariance":
+        if mode == "reml":
+            out["reml_terms"] = [self.model.reml_terms] * len(rows)
+            out["estimated"] = self.variance_fit is not None
+        elif mode != "covariance":
             out["installation"] = [
                 (*t, k) for t, k in zip(rows.traverse, rows.setup, strict=True)
             ]
@@ -471,12 +502,44 @@ class RelativeDesign:
         return out
 
     def adjust(self):
-        """Solve the fixed-weight equations, raising NetworkRankError for deficient geometry."""
+        """Solve the network, estimating trial weights only when explicitly requested.
+
+        Returns
+        -------
+        RelativeNetworkFit
+            Fit with fixed weights or a conditional empirical trial.
+
+        Raises
+        ------
+        NetworkRankError
+            For deficient mean-model geometry.
+        ValueError
+            For unresolved variance components, failed convergence
+            or a singular working covariance.
+        """
         if self.rank != len(self.labels):
             raise NetworkRankError(self)
         weights = self.model.weighting
+        if weights == "reml" and self.variance_fit is None:
+            from .reml import fit_reml
+            from .variance import scintrex_variances
+
+            study = scintrex_variances(self, terms=self.model.reml_terms)
+            result = fit_reml(study)
+            if not result.converged:
+                raise ValueError(f"REML trial failed. {result.message}")
+            return replace(self, variance_fit=result).adjust()
         cov = self.working_covariance()
-        gain = projection(self._matrix, cov)
+        try:
+            gain = projection(self._matrix, cov)
+        except ValueError as error:
+            if weights != "reml":
+                raise
+            raise ValueError(
+                "REML converged on the contrasts but the full network cannot "
+                f"use the fitted weights. {error}. Review the components or "
+                "select another weighting."
+            ) from error
 
         # Remove large offsets before solving. These are numerical constants,
         # so sensitivities still use the gain on the original observations.
@@ -580,6 +643,28 @@ class RelativeNetworkFit:
     def gravity(self):
         """Point gravities in µGal in ``problem.points`` order including the datum."""
         return Quantity.stack(self.parameter("gravity", p) for p in self.problem.points)
+
+    def conditional_covariance(self):
+        """Evaluate parameter covariance under the trial variance model.
+
+        Returns
+        -------
+        astropy.units.Quantity
+            Matrix in µGal² in parameter order, including one-hour drift
+            increments. Conditions on the REML estimates as fixed and
+            ignores their estimation uncertainty. ``covariance()`` uses
+            the original measurement sources under the same weights.
+
+        Raises
+        ------
+        ValueError
+            If the fit has no empirical weighting trial.
+        """
+        if self.problem.variance_fit is None:
+            raise ValueError("Requires a REML trial")
+        cov = self.problem.working_covariance()
+        gain = projection(self.problem.matrix, cov)
+        return (gain @ cov @ gain.T) * u.uGal**2
 
     def diagnostics(self):
         """Review raw observations and residuals by installation and meter.

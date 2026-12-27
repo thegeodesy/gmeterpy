@@ -31,6 +31,7 @@ from .reading_noise import ReadingNoise, estimate_reading_noise
 from .reduced import RelativeTieBlock
 from .rejection import sigma_clip_mask, tau_outlier_test
 from .relative import LoopAdjustment, LoopRankError, fit_relative_loop
+from .reliability import NetworkBias, NetworkReliability, network_reliability
 from .reml import REMLFit, fit_reml, reml_objective
 from .variance import VarianceDesign, scintrex_variances, variance_design
 from .vertical import (
@@ -57,9 +58,11 @@ __all__ = [
     "LoopTies",
     "MeterComparison",
     "MeterConsistency",
+    "NetworkBias",
     "NetworkComparison",
     "NetworkDiagnostics",
     "NetworkRankError",
+    "NetworkReliability",
     "NetworkRevision",
     "NetworkTies",
     "OccupationConsistency",
@@ -85,6 +88,7 @@ __all__ = [
     "fit_vertical_survey",
     "installation_repeatability",
     "interpolate",
+    "network_reliability",
     "reml_objective",
     "rms",
     "scintrex_variances",
