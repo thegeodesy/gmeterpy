@@ -1,4 +1,4 @@
-"""Independent in-memory GABL reductions with a shared history."""
+"""Independent GABL reductions with a shared history."""
 
 from __future__ import annotations
 
@@ -15,6 +15,7 @@ from gmeterpy.meters.gabl.uncertainty import GABLEstimate, UncertaintyInputs
 
 if TYPE_CHECKING:
     from gmeterpy.meters.gabl.core import GABLProject
+    from gmeterpy.uncertainty import SourceRegistry
 
 
 @dataclass(frozen=True, slots=True)
@@ -99,6 +100,74 @@ class GABLRevision:
             removed,
         )
         return cls(record, parent, project, inputs, result)
+
+    def save(self, path, *, overwrite: bool = False) -> None:
+        """Save this fitted reduction and its ancestors for continued work.
+
+        Parameters
+        ----------
+        path : str or path-like
+            Standalone GABL revision file in an existing directory.
+            It contains the full path from the initial reduction to
+            this revision, including selections, reasons, pressure
+            readings, calibration sources and conditional estimates.
+        overwrite : bool, optional
+            Replace the destination after a successful write, False by
+            default. Save sibling trials to separate files.
+
+        Raises
+        ------
+        RuntimeError
+            If this is a table-only reduction without fitted trajectories.
+        TypeError, ValueError
+            For unsupported metadata or inconsistent fitted records.
+        FileExistsError, OSError
+            If the file exists without permission to replace it or
+            writing fails.
+
+        Notes
+        -----
+        The file preserves the retained crossing windows and evaluated
+        corrections. Custom provider code stays outside the archive.
+        A change requiring an unavailable provider raises ValueError.
+        Check permissions before sharing observations or station metadata.
+        """
+        from ._resume import save_revision
+
+        save_revision(self, path, overwrite)
+
+    @classmethod
+    def load(cls, path, *, sources: SourceRegistry | None = None) -> GABLRevision:
+        """Reopen a revision and its history without repeating the reduction.
+
+        Parameters
+        ----------
+        path : str or path-like
+            Revision file written by `save`. Use files from trusted sources.
+        sources : SourceRegistry, optional
+            Share a registry across files for early detection of conflicting
+            uncertainty definitions. By default validate this file alone.
+
+        Returns
+        -------
+        GABLRevision
+            Saved reduction with the original revision and observation
+            identities. Inspect stored results, compare independently
+            loaded trials or make another child. The retained fit exposes
+            coefficients, residuals, standard errors, covariance and
+            robust diagnostics without a live regression solver.
+
+        Raises
+        ------
+        OSError
+            If the file cannot be read.
+        TypeError, ValueError
+            For damaged or incompatible files, invalid history or
+            inconsistent source definitions.
+        """
+        from ._resume import load_revision
+
+        return load_revision(path, sources)
 
     @property
     def history(self) -> tuple[RevisionRecord, ...]:

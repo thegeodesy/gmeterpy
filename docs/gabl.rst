@@ -380,3 +380,43 @@ SHA-256 checksums protect against accidental damage. Use files from
 trusted sources and check permission to share their contents. Opening
 a fitted state reads stored observations and results only. The state
 excludes the revision history and the full uncertainty assessment.
+
+Continue from a saved revision
+------------------------------
+
+Use ``revision.save`` when you need to continue processing. Each file
+includes the selected revision and its ancestors, sharing the retained
+trajectory data once. Save sibling trials separately. A common source
+registry checks definitions across files, in either loading order.
+
+.. doctest::
+
+    >>> from gmeterpy.meters.gabl import GABLRevision
+    >>> with TemporaryDirectory() as directory:
+    ...     original_path = Path(directory) / "baseline.gabl"
+    ...     updated_path = Path(directory) / "trial.gabl"
+    ...     first.save(original_path)
+    ...     second.save(updated_path)
+    ...     registry = SourceRegistry()
+    ...     trial = GABLRevision.load(updated_path, sources=registry)
+    ...     original = GABLRevision.load(original_path, sources=registry)
+    >>> trial.parent.record.id == original.record.id
+    True
+    >>> difference = trial.estimate().compare(original.estimate())
+    >>> bool(difference.uncertainty_budget.std == change.uncertainty_budget.std)
+    True
+    >>> excluded = trial.revise_screening(reject=key, reason="Inspect motion")
+    >>> restored = excluded.revise_screening(reinstate=key, reason="Motion ruled out")
+    >>> restored.estimate().compare(trial.estimate()).uncertainty_budget.std.value.item()
+    0.0
+
+Opening a revision reads the stored assessment. Review decisions, shared
+calibrations, external pressure observations and profile errors remain
+available. Use ``trial.project.fit_for(key)`` for residuals and fit covariance.
+Saved fits retain the numerical diagnostics used by the reduction.
+Solver-specific methods that require a live regression are unavailable.
+
+The stored values of a custom correction remain inspectable. Replacing
+an input that requires the custom code raises an error. Register the
+original provider on a detached working copy before recomputing that
+correction. Save only completed occupations with retained trajectory fits.

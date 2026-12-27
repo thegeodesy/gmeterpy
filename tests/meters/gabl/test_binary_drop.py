@@ -19,6 +19,7 @@ from gmeterpy.io import read_blq
 from gmeterpy.meters.freefall import FreeFallDrop
 from gmeterpy.meters.gabl import (
     GABLProject,
+    GABLRevision,
     corrections,
     parser,
     process_project,
@@ -877,6 +878,52 @@ def test_large_initial_trim_keeps_the_correct_crossings(tmp_path, short_session,
     if model == "RLM":
         assert saved.history["iteration"] == fit.history["iteration"]
         np.testing.assert_array_equal(saved.weights, fit.weights)
+
+
+@pytest.mark.parametrize("model", ["OLS", "RLM"])
+def test_resume_trimmed_native_fits_after_moving_inputs(tmp_path, short_session, model):
+    series, tide = short_session
+    project = process_project(
+        tmp_path,
+        tide=tide,
+        prolet_ocean="replay",
+        polar_model="iers",
+        ellipsoidal_height=280,
+        tdb=20,
+        tda=10,
+        drop_model=model,
+    )
+    original = project.snapshot()
+    path = tmp_path / "original.gabl"
+    original.save(path)
+    tide.unlink()
+    (series / "SingleDrop001").unlink()
+
+    restored = GABLRevision.load(path)
+    working = restored.project
+    key = working.inventory.id.iloc[0]
+    fit = working.fit_for(key)
+    initial = project.fit_for(key)
+    pd.testing.assert_frame_equal(
+        working.inventory, project.inventory, check_exact=True
+    )
+    np.testing.assert_array_equal(fit.stats_results.resid, initial.stats_results.resid)
+    if model == "RLM":
+        np.testing.assert_array_equal(
+            fit.stats_results.weights, initial.stats_results.weights
+        )
+    assert working.fitted_state().settings == project.fitted_state().settings
+    assert working.quantity("c_dop").info.meta == project.quantity("c_dop").info.meta
+    assert (
+        working.corrections["c_tide"][0].attrs == project.corrections["c_tide"][0].attrs
+    )
+    updated = restored.revise_pressure(751 * u.cds.mmHg, reason="Replacement")
+    expected = original.revise_pressure(751 * u.cds.mmHg, reason="Replacement")
+    assert updated.gravity == expected.gravity
+    assert (
+        updated.estimate().compare(expected.estimate()).uncertainty_budget.std.value
+        == 0
+    )
 
 
 @pytest.mark.parametrize(

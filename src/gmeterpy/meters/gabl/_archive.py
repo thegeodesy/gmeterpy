@@ -20,14 +20,22 @@ from uuid import UUID
 
 import numpy as np
 import pandas as pd
+from astropy.time import Time
 
 import gmeterpy.units as u
 from gmeterpy import __version__
 from gmeterpy.meters.gabl._height import HeightTransfer
+from gmeterpy.meters.gabl._pressure import _Reading
+from gmeterpy.meters.gabl._review import Decision
+from gmeterpy.meters.gabl.calibration import CalibrationCertificate, CalibrationSchedule
+from gmeterpy.meters.gabl.pressure import PressureSeries, _Alignment
 from gmeterpy.meters.gabl.processing import OccupationResult
+from gmeterpy.meters.gabl.revision import RevisionRecord
 from gmeterpy.meters.gabl.state import FittedDrop, GABLFittedState
+from gmeterpy.meters.gabl.uncertainty import GABLEstimate, UncertaintyInputs
 from gmeterpy.models import VerticalGravityProfile
 from gmeterpy.models.ocean_loading import OceanLoadingDiagnostic, OceanLoadingHarmonics
+from gmeterpy.uncertainty import Quantity, QuantityState, SourceEffect, SourceRegistry
 
 _VERSION = 1
 _RECORDS = {
@@ -39,6 +47,16 @@ _RECORDS = {
         VerticalGravityProfile,
         OceanLoadingHarmonics,
         OceanLoadingDiagnostic,
+        SourceEffect,
+        QuantityState,
+        GABLEstimate,
+        UncertaintyInputs,
+        CalibrationCertificate,
+        CalibrationSchedule,
+        Decision,
+        RevisionRecord,
+        _Reading,
+        _Alignment,
     )
 }
 # Only plain numeric, Boolean and date/time buffers are stored as raw bytes.
@@ -89,6 +107,7 @@ class _Writer:
     def __init__(self, archive):
         self.archive = archive
         self.blocks = set()
+        self.certificates = {}
 
     def _array(self, array):
         if np.any(getattr(array, "mask", False)):
@@ -119,6 +138,28 @@ class _Writer:
             return ["na"]
         if value is pd.NaT:
             return ["nat"]
+        if isinstance(value, Quantity):
+            return ["uncertain", self.pack(QuantityState.capture(value))]
+        if isinstance(value, PressureSeries):
+            # Keep the two-part Julian date. A single float loses close
+            # samples and a UTC datetime cannot represent a leap second.
+            time = value.time
+            return [
+                "pressure",
+                self.pack(time.jd1),
+                self.pack(time.jd2),
+                time.scale,
+                time.format,
+                time.precision,
+                self.pack(value.pressure),
+                self.pack(value.sample_ids),
+                value.reference,
+            ]
+        if isinstance(value, CalibrationCertificate):
+            # Each applied certificate is also referenced once per drop.
+            if value in self.certificates:
+                return ["issue", self.certificates[value]]
+            self.certificates[value] = len(self.certificates)
         if isinstance(value, u.Quantity):
             return [
                 "physical",
@@ -140,6 +181,13 @@ class _Writer:
             return ["complex", self.pack(value.real), self.pack(value.imag)]
         if isinstance(value, UUID):
             return ["uuid", value.hex]
+        if isinstance(value, pd.Timestamp):
+            return [
+                "epoch",
+                value.isoformat(),
+                value.unit,
+                str(value.tz) if value.tz else None,
+            ]
         if isinstance(value, datetime):
             return ["timestamp", value.isoformat()]
         if isinstance(value, pd.RangeIndex):
@@ -195,9 +243,11 @@ class _Writer:
 
 
 class _Reader:
-    def __init__(self, archive):
+    def __init__(self, archive, sources):
         self.archive = archive
         self.blocks = set()
+        self.sources = sources
+        self.certificates = []
 
     def _array(self, dtype, shape, digest):
         if (
@@ -225,6 +275,28 @@ class _Reader:
             raise ValueError("Unknown GABL value")
         kind, *args = item
         match kind:
+            case "uncertain":
+                record = self.unpack(args[0])
+                if not isinstance(record, QuantityState):
+                    raise ValueError("Invalid uncertainty record")
+                return record.restore(self.sources)
+            case "pressure":
+                first, second, scale, fmt, precision, pressure, ids, reference = args
+                time = Time(
+                    self.unpack(first), self.unpack(second), format="jd", scale=scale
+                )
+                time.format = fmt
+                time.precision = precision
+                return PressureSeries(
+                    time,
+                    self.unpack(pressure),
+                    sample_ids=self.unpack(ids),
+                    reference=reference,
+                )
+            case "issue":
+                if type(args[0]) is not int or args[0] < 0:
+                    raise ValueError("Invalid certificate index")
+                return self.certificates[args[0]]
             case "na":
                 return pd.NA
             case "nat":
@@ -237,6 +309,10 @@ class _Reader:
                 return UUID(hex=args[0])
             case "timestamp":
                 return pd.Timestamp(args[0])
+            case "epoch":
+                iso, resolution, zone = args
+                epoch = pd.Timestamp(iso).as_unit(resolution)
+                return epoch if zone is None else epoch.tz_convert(zone)
             case "instant":
                 return self.unpack(args[0])[()]
             case "unit":
@@ -315,7 +391,10 @@ class _Reader:
                     profile = cls(**values)
                     object.__setattr__(profile, "_source_id", key)
                     return profile
-                return cls(**values)
+                record = cls(**values)
+                if cls is CalibrationCertificate:
+                    self.certificates.append(record)
+                return record
             case "mapping":
                 data = {self.unpack(key): self.unpack(value) for key, value in args[0]}
                 if len(data) != len(args[0]):
@@ -365,7 +444,7 @@ def save(path, kind, value, *, overwrite):
         temporary.unlink(missing_ok=True)
 
 
-def load(path, kind):
+def load(path, kind, *, sources=None):
     """Read a self-contained result without extracting archive members."""
     try:
         with zipfile.ZipFile(path) as archive:
@@ -380,7 +459,7 @@ def load(path, kind):
                 raise ValueError(f"Expected a GABL {kind} archive")
             if manifest["version"] != _VERSION:
                 raise ValueError("Unsupported GABL archive version")
-            reader = _Reader(archive)
+            reader = _Reader(archive, SourceRegistry() if sources is None else sources)
             state = reader.unpack(manifest["state"])
             if names != reader.blocks | {"manifest.json", "manifest.sha256"}:
                 raise ValueError("Unexpected GABL archive members")
