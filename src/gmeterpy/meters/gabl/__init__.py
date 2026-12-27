@@ -4,6 +4,7 @@ from . import corrections
 from .calibration import CalibrationCertificate, CalibrationSchedule
 from .comparison import GABLComparison
 from .core import GABLProject, GABLSet
+from .diagnostics import GABLDiagnostics, GABLLevel
 from .identity import GABLAcquisition
 from .pressure import PressureSeries
 from .processing import OccupationResult, aggregate_drops, process_occupation
@@ -19,8 +20,10 @@ __all__ = [
     "FittedDrop",
     "GABLAcquisition",
     "GABLComparison",
+    "GABLDiagnostics",
     "GABLEstimate",
     "GABLFittedState",
+    "GABLLevel",
     "GABLProject",
     "GABLReplay",
     "GABLRevision",
