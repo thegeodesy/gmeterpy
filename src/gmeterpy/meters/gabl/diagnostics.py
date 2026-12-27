@@ -12,6 +12,8 @@ from scipy import sparse
 import gmeterpy.units as u
 from gmeterpy.uncertainty import Quantity
 
+from .repeatability import DropRepeatability, drop_repeatability
+
 
 @dataclass(frozen=True, eq=False)
 class GABLLevel:
@@ -94,6 +96,45 @@ class GABLDiagnostics:
     sessions: GABLLevel
     bearings: GABLLevel
     _membership: pd.DataFrame = field(repr=False)
+
+    def drop_repeatability(self) -> DropRepeatability:
+        """Estimate unexplained drop variance within each physical series.
+
+        Returns
+        -------
+        DropRepeatability
+            Observed and predicted sample variances, signed excess and
+            the projected contribution of independent excess errors.
+            Values are conditional on the recorded selection and weights.
+
+        Raises
+        ------
+        ValueError
+            If a contributing series has fewer than two accepted drops
+            or a within-series contrast has unresolved uncertainty.
+
+        Notes
+        -----
+        Assume constant underlying gravity within each series. With
+        covariance C for n accepted drops, the expected sample variance
+        is (trace(C) − sum(C)/n)/(n − 1). Subtract this from observed
+        scatter before proposing additional noise. A shared offset
+        cancels even if its magnitude is unknown. The historical
+        statistical error stays separate. Clipping can suppress observed
+        scatter. This calculation holds the mask and weights fixed and
+        does not correct for selection or estimate the uncertainty of
+        the fitted variances.
+
+        Examples
+        --------
+        .. code-block:: python
+
+            from gmeterpy.meters.gabl import GABLRevision
+
+            review = GABLRevision.load("visit.gabl").diagnostics()
+            print(review.drop_repeatability().pooled)
+        """
+        return drop_repeatability(self)
 
     @property
     def membership(self) -> pd.DataFrame:

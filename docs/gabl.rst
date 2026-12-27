@@ -800,3 +800,29 @@ timestamps are allowed. Match by drop ID. All four levels share the
 original sources, so combining a mean with its own drops as independent
 observations would reuse evidence. Transfer the occupation first if
 the physical heights differ.
+
+Check excess scatter among drops
+--------------------------------
+
+If the underlying gravity is constant within each series, compare the
+sample variance of its accepted drops with the variance predicted by
+the recorded sources. Shared offsets cancel. An unresolved source
+that changes a contrast prevents a complete assessment.
+
+.. doctest::
+
+    >>> noise = b.diagnostics().drop_repeatability()
+    >>> int(noise.pooled.dof)
+    3
+    >>> bool(noise.table.excess_ugal2.iloc[0] > 0)
+    True
+    >>> noise.occupation_variance.unit == u.uGal**2
+    True
+
+The signed excess is observed minus modeled variance in µGal². Keep
+negative values for diagnosis. To project a candidate independent noise
+component, take the positive part for each series and sum the variances
+times squared drop weights. The result is conditional on the observed
+selection and weights. Trends, outliers and correlations can also
+produce scatter. This calculation leaves the budget and the separately
+reported statistical error unchanged.
