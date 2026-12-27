@@ -1,10 +1,55 @@
 """Polynomial fits to vertical gravity observations."""
 
 from string import ascii_lowercase
+from typing import NamedTuple
 
 import numpy as np
 import pandas as pd
-from statsmodels.api import WLS
+from statsmodels.regression.linear_model import WLS, RegressionResultsWrapper
+
+
+class FloatingGravityFit(NamedTuple):
+    """Expanded run observations and their polynomial gravity fit."""
+
+    observations: pd.DataFrame
+    results: RegressionResultsWrapper
+
+    @property
+    def polynomial(self):
+        """Return gravity in µGal as a polynomial in metres with zero intercept."""
+        terms = self.results.params.iloc[self.observations.ci.nunique() :]
+        return np.poly1d(np.append(terms.to_numpy()[::-1], 0.0), variable="h")
+
+    def plot(self, station="", *, h_ref=0.710, ax=None):
+        """Draw the fitted profile and observed runs after removing a linear slope.
+
+        Parameters
+        ----------
+        station : str, optional
+            Station label, empty by default.
+        h_ref : float, optional
+            Reference height in metres for the standard uncertainty of
+            gravity differences. Defaults to 0.710 m.
+        ax : matplotlib.axes.Axes, optional
+            Destination axes. By default create a separate figure.
+
+        Returns
+        -------
+        matplotlib.axes.Axes
+            Observations without run offsets and a fitted curve in µGal
+            against height in metres. Dashed lines show one standard
+            uncertainty of the fitted difference from ``h_ref``, treating
+            heights as exact. This is the fixed 0–1.4 m display used by
+            ``vgfit``. Only interpret predictions within the measured range.
+
+        Notes
+        -----
+        The removed slope joins the lowest observation to 1 m on the
+        fitted curve. If these heights coincide, use its derivative there.
+        """
+        from ._vgrad_plot import plot_profile
+
+        return plot_profile(self, station, h_ref, ax)
 
 
 def fit_floating_gravity(data, deg=2, **kwargs):
@@ -24,14 +69,24 @@ def fit_floating_gravity(data, deg=2, **kwargs):
 
     Returns
     -------
-    observations : pandas.DataFrame
-        Each run starts from a nominal zero at its reference height.
-        Columns are relative gravity ``g`` in µGal, height ``h`` in metres
-        and run identifier ``ci``. Rows sort by run, then decreasing gravity.
-    results : statsmodels.regression.linear_model.RegressionResultsWrapper
-        Run offsets followed by the coefficients of increasing powers
-        of height in metres. Use only the last ``deg`` coefficients to
-        predict a gravity difference within the profile.
+    FloatingGravityFit
+        ``observations`` contains relative gravity ``g`` in µGal, height
+        ``h`` in metres and run identifier ``ci``. Each run includes a
+        nominal zero at the reference height. Rows sort by run, then
+        decreasing gravity. The fitted ``results`` give run offsets
+        followed by increasing powers of height in metres.
+
+    Examples
+    --------
+    >>> from gmeterpy.analysis import fit_floating_gravity
+    >>> import pandas as pd
+    >>> data = pd.DataFrame({"level_1": [0, 0], "level_2": [500, 1000],
+    ...                      "delta_g": [-150., -300.], "runn": [1, 1]})
+    >>> fit = fit_floating_gravity(data, deg=1)
+    >>> round(float(fit.polynomial(0.5)), 6)
+    -150.0
+    >>> fit.plot("A").get_ylabel()
+    'Height (m)'
     """
 
     # transform data
@@ -65,7 +120,7 @@ def fit_floating_gravity(data, deg=2, **kwargs):
     # fit
     results = WLS(endog, exog, **kwargs).fit()
 
-    return df, results
+    return FloatingGravityFit(df, results)
 
 
 def fit_gravity(data, deg=2, **kwargs):

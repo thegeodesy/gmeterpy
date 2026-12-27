@@ -152,3 +152,44 @@ def test_no_independent_information_from_a_closed_triangle():
     )
     with pytest.raises(ValueError, match="positive definite"):
         fit(ties, degree=1)
+
+
+def test_floating_plot_shows_one_standard_uncertainty_without_changing_data():
+    from matplotlib.figure import Figure
+
+    fit = fit_floating_gravity(sochi())
+    rows = fit.observations.copy()
+    left, right = Figure().subplots(1, 2)
+
+    assert fit.plot("Sochi", ax=left, h_ref=0.8) is left
+
+    assert not right.lines
+    curve, lower, upper = left.lines[-3:]
+    heights = curve.get_ydata()
+    design = np.column_stack([heights - 0.8, heights**2 - 0.8**2])
+    cov = fit.results.cov_params().to_numpy()[-2:, -2:]
+    expected = np.sqrt(np.sum((design @ cov) * design, axis=1))
+    # Allow for subtraction of nearby plotted coordinates in µGal.
+    assert_allclose(upper.get_xdata() - curve.get_xdata(), expected, atol=1e-12)
+    assert_allclose(curve.get_xdata() - lower.get_xdata(), expected, atol=1e-12)
+    pd.testing.assert_frame_equal(fit.observations, rows, check_exact=True)
+
+
+def test_vgfit_outputs(tmp_path, monkeypatch):
+    import sys
+
+    from gmeterpy.cli import vgfit
+
+    path = tmp_path / "values.csv"
+    sochi().to_csv(path, index=False)
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(sys, "argv", ["vgfit", "-i", str(path), "-n", "Sochi"])
+    original_format = pd.options.display.float_format
+
+    vgfit.main()
+
+    assert pd.options.display.float_format is original_format
+    assert (tmp_path / "Sochi_all.png").read_bytes().startswith(b"\x89PNG")
+    report = (tmp_path / "vg_Sochi_fit_all.txt").read_text()
+    assert "Sochi" in report
+    assert "Prediction table" in report

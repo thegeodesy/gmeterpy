@@ -10,7 +10,6 @@ from gmeterpy.models.vgrad import (
     polynomial_vgg_correction,
     polynomial_vgg_correction_uncertainty,
 )
-from gmeterpy.plotting.vgfit import plot_fit
 
 
 def main():
@@ -41,27 +40,12 @@ def main():
 
     data = pd.read_csv(args.input)
 
-    df, res = fit_floating_gravity(data, deg=args.degree)
-    params = res.params.iloc[-args.degree :]
-    cov_params = res.cov_params().iloc[-args.degree :, -args.degree :]
-
-    df["resid"] = res.resid
-
-    gp = np.poly1d(np.concatenate([params.values[::-1], np.zeros(1)]), variable="h")
-
-    make_plot = True
-    make_report = True
-
+    fit = fit_floating_gravity(data, deg=args.degree)
     station = args.name
-
-    if make_plot:
-        fig = plot_fit(df, gp, cov_params, station)
-        plot_file = station + "_all.png"
-        fig.savefig(plot_file)
-
-    if make_report:
-        report_file = "vg_" + station + "_fit_all.txt"
-        generate_report(report_file, data, res, gp, station)
+    fit.plot(station).figure.savefig(station + "_all.png")
+    generate_report(
+        "vg_" + station + "_fit_all.txt", data, fit.results, fit.polynomial, station
+    )
 
 
 def generate_report(report_file, data, res, gp, station):
@@ -84,8 +68,8 @@ def generate_report(report_file, data, res, gp, station):
     Notes
     -----
     The report lists differences from lower to higher control levels,
-    mean gradients and their standard uncertainties. Generating the fit
-    summary sets the pandas display format to two decimal places.
+    mean gradients and their standard uncertainties. The fit summary
+    uses two decimal places.
     """
 
     h_control = np.array(
@@ -108,8 +92,8 @@ def generate_report(report_file, data, res, gp, station):
         if hasattr(res, "ssr"):
             f.write(f"Sum of squared residuals: {res.ssr}\n\n")
 
-        pd.options.display.float_format = "{:.2f}".format
-        f.write(res.summary2(alpha=0.05).tables[1].to_string() + "\n\n")
+        summary = res.summary2(alpha=0.05).tables[1]
+        f.write(summary.to_string(float_format="{:.2f}".format) + "\n\n")
 
         f.write("Covariance matrix\n")
         f.write(res.cov_params().to_string(float_format="{:.6f}".format) + "\n\n")

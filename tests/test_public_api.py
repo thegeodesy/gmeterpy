@@ -38,7 +38,8 @@ assert callable(gm.meters.gabl.corrections.ocean_loading)
 assert callable(gm.meters.gabl.process_project)
 assert "gmeterpy.cli.gabl" not in sys.modules
 assert "gmeterpy.models.tides._pygtide" not in sys.modules
-assert "gmeterpy.plotting.absolute" not in sys.modules
+assert "plotting" not in dir(gm)
+assert "matplotlib.pyplot" not in sys.modules
 """
     subprocess.run([sys.executable, "-c", script], cwd=tmp_path, check=True)
 
@@ -50,6 +51,7 @@ assert "gmeterpy.plotting.absolute" not in sys.modules
         "corrections",
         "data",
         "meters.tsoft",
+        "plotting",
         "stats",
     ],
 )
@@ -96,6 +98,11 @@ def test_fit_and_evaluate_vertical_profile():
             "from gmeterpy.survey import Readings\n"
             "assert gm.survey.Readings is Readings",
             ["survey.stations", "survey.relative", "meters", "models", "analysis"],
+        ),
+        (
+            "assert callable(gm.analysis.FloatingGravityFit.plot)\n"
+            "assert callable(gm.analysis.RelativeReadingsResults.plot_processing)",
+            ["analysis._reading_plots", "analysis._vgrad_plot", "meters", "models"],
         ),
         (
             "assert callable(gm.analysis.TableNetwork)",

@@ -345,6 +345,13 @@ For an existing converted file with station names assigned, call
 from ``scx2`` needs a ``name`` column before fitting. The command supplies
 it from the station codes unless given an external station file.
 
+Call ``fit.plot_processing(original)`` on the result of
+``fit_reading_table`` to draw the six loop panels with the original
+readings and retained intervals. Save the returned figure with
+``figure.savefig("loop.png")``. For vertical ties,
+``fit_floating_gravity(rows).plot("Sochi")`` returns the axes of the
+profile used by ``vgfit``. Both methods leave the input tables unchanged.
+
 Import ``GravityValues`` and ``Ties`` from ``gmeterpy.survey`` for station
 gravity tables and reduced differences. Use ``gmeterpy.analysis.tie_closures``
 for cycles of averaged ties. Keep the original observations for a

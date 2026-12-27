@@ -4,7 +4,6 @@ import argparse
 import configparser
 import os
 
-import matplotlib.pylab as plt
 import numpy as np
 import pandas as pd
 
@@ -12,7 +11,6 @@ from gmeterpy.analysis import fit_reading_table, interpolate
 from gmeterpy.io import read_prolet
 from gmeterpy.models.atmosphere import atmospheric_pressure_correction
 from gmeterpy.models.tides.tamura import tide
-from gmeterpy.plotting.relative import plot_loop_processing
 from gmeterpy.survey import RelativeReadings
 
 
@@ -163,8 +161,11 @@ def main():
                 readings.data.loc[readings.data.name == name, "c_tide"] = c_tide
         if args.plot_tide_diff:
             diff = readings.data.c_tide - old
-            (diff - diff.mean()).plot()
-            plt.savefig("tide_diff" + suffix + ".png", dpi=600, format="png")
+            from matplotlib.figure import Figure
+
+            figure = Figure()
+            (diff - diff.mean()).plot(ax=figure.subplots())
+            figure.savefig("tide_diff" + suffix + ".png", dpi=600, format="png")
 
     readings.set_correction("c_tide", "c_tide")
 
@@ -183,7 +184,6 @@ def main():
             / 1000
         ).round(4)
         readings.set_correction("c_atm", "c_atm")
-        readings.data.c_atm.plot()
 
     loop = readings.copy().truncate(by="setup", before=args.tb, after=args.ta)
 
@@ -209,5 +209,5 @@ def main():
     if not ties._data.empty:
         ties.to_file(fname="ties" + suffix + ".txt")
 
-    plot_loop_processing(readings, adj)
-    plt.savefig("plot" + suffix + ".png", dpi=600, format="png")
+    figure = adj.plot_processing(readings)
+    figure.savefig("plot" + suffix + ".png", dpi=600, format="png")

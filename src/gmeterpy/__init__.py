@@ -14,7 +14,6 @@ __all__ = [
     "io",
     "meters",
     "models",
-    "plotting",
     "survey",
     "uncertainty",
     "units",
