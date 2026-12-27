@@ -578,3 +578,36 @@ An Astropy gravity value alone leaves its uncertainty unknown. Supply a
 gMeterPy quantity to preserve a budget or shared calibration. The reported
 statistical error remains separate. A summary cannot supply missing fit
 diagnostics or establish whether another report used the same raw data.
+
+Collect separate visits
+-----------------------
+
+Assemble visits after transferring them to a common height. The mapping
+order determines the order of the gravity vector. Each label identifies
+one visit, even when another visit uses the same local drop numbers.
+
+.. doctest::
+
+    >>> from gmeterpy.analysis import Occupations
+    >>> visits = Occupations({"A": visit_a, "B": visit_b})
+    >>> visits.table.index.tolist()
+    ['A', 'B']
+    >>> visits.table.height_m.tolist()
+    [1.3, 1.3]
+    >>> bool(visits.gravity[0].nominal == initial.gravity)
+    True
+    >>> visits["A"].revision.drop_review.equals(initial.drop_review)
+    True
+    >>> visits.table.loc["B", "missing"]
+    ()
+
+The collection checks the station, physical mark, local height datum,
+reporting height, tide convention and correction basis. It refuses a
+repeated acquisition or overlap in supplied observation IDs, even for
+excluded observations. Give external reports stable acquisition IDs
+and include globally scoped observation IDs where available. Keep two
+reductions of the same drops in the revision comparison workflow.
+
+For incomplete visits, ``known_std_ugal`` gives the subtotal for evaluated
+sources. ``std_ugal`` remains missing until all contributing sources
+are assessed. Matching instrument labels alone never create covariance.

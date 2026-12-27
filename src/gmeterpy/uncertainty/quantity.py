@@ -163,6 +163,74 @@ class Quantity:
         return obj
 
     @classmethod
+    def stack(cls, quantities):
+        """Collect related scalar measurements without losing shared sources.
+
+        Parameters
+        ----------
+        quantities : iterable of Quantity
+            One or more scalars of compatible physical dimensions.
+
+        Returns
+        -------
+        Quantity
+            Vector of shape (n,) in input order and in the first scalar's
+            unit. Each row retains its signed responses, including unknown
+            terms, in the original source basis.
+
+        Raises
+        ------
+        TypeError, ValueError
+            For non-quantities, an empty sequence, nonscalar values,
+            incompatible units or conflicting definitions of a source.
+
+        Notes
+        -----
+        Each source has one sparse row pointer per result. For a long
+        series of independent readings construct one vector quantity
+        directly, with a vector of standard uncertainties.
+
+        Examples
+        --------
+        >>> from astropy import units as u
+        >>> from gmeterpy import Quantity
+        >>> zero = Quantity(0*u.mm, uncertainty=0.5)
+        >>> values = Quantity.stack([zero + 1*u.mm, zero + 2*u.mm])
+        >>> float((values[1] - values[0]).uncertainty.std.value)
+        0.0
+        """
+        items = tuple(quantities)
+        if not items:
+            raise ValueError("Expected at least one quantity")
+        if any(not isinstance(item, cls) for item in items):
+            raise TypeError("Expected gmeterpy quantities")
+        if any(not item._value.isscalar for item in items):
+            raise ValueError("Expected scalar quantities")
+        _check_sources(items)
+
+        unit = items[0]._value.unit
+        rows = [item if item._value.unit == unit else item.to(unit) for item in items]
+        nominal = np.array([row._value.value for row in rows]) * unit
+        # Collect only populated source blocks. Each scalar contributes
+        # one row, retaining the original order within its sparse basis.
+        blocks = {}
+        for i, row in enumerate(rows):
+            for source, matrix in row._effects.items():
+                blocks.setdefault(source, []).append((i, matrix.tocsr()))
+        effects = {}
+        for source, parts in blocks.items():
+            counts = np.zeros(len(rows) + 1, dtype=np.int64)
+            for i, matrix in parts:
+                counts[i + 1] = matrix.nnz
+            data = np.concatenate([m.data for _, m in parts])
+            indices = np.concatenate([m.indices for _, m in parts])
+            effects[source] = sparse.csr_matrix(
+                (data, indices, counts.cumsum()),
+                shape=(len(rows), parts[0][1].shape[1]),
+            )
+        return cls._from(nominal, effects)
+
+    @classmethod
     def exact(cls, value):
         """Return a constant with explicitly zero uncertainty in the given unit."""
         if isinstance(value, u.UnitBase):
