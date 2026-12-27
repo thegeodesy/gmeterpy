@@ -213,3 +213,37 @@ of a new target explicitly.
     >>> delta = check.estimate().compare(base.estimate())
     >>> round(float(delta.uncertainty_budget.std.value), 3)
     0.06
+
+Align an external barometer
+---------------------------
+
+Supply time-tagged absolute pressures and a gap limit justified by the
+sampling and weather conditions. Here a synthetic pair of observations
+brackets all four drops. The same offset affects both readings.
+
+.. doctest::
+
+    >>> from gmeterpy.meters.gabl import PressureSeries
+    >>> times = project.time[[0, -1]]
+    >>> readings = Quantity([740., 743.]*u.cds.mmHg, uncertainty=0.1, name="sensor")
+    >>> barometer = PressureSeries(
+    ...     times, readings + offset, sample_ids=["start", "end"], reference="station A")
+    >>> external = base.revise_pressure(
+    ...     barometer, max_gap=3*u.min, reason="Check an independent barometer")
+    >>> trace = external.project.pressure_alignment
+    >>> trace.left_id.tolist()
+    ['start', 'start', 'start', 'end']
+    >>> np.testing.assert_allclose(trace.right_weight, [0., 1/3, 2/3, 0.])
+    >>> np.testing.assert_allclose(
+    ...     external.estimate().pressure.nominal.value, [740., 741., 742., 743.])
+
+Each interpolated pressure is a weighted sum of its bracketing samples.
+Two drops using a common sample share its error. The original sensor,
+sample IDs and epochs are available through ``external.project.pressure_series``.
+The external series replaces the native readings and their errors.
+
+Times are aligned in elapsed TAI seconds at nanosecond resolution.
+All drop epochs must be covered, even for excluded drops. A direct match
+takes the observed value regardless of adjacent gaps. The example assumes
+exact timestamps and linear variation between samples. Assess interpolation
+and timing errors separately if they matter for the occupation.

@@ -21,7 +21,7 @@ from gmeterpy.meters.freefall import (
 from gmeterpy.meters.freefall.fsol import LIGHT_SAMPLING
 from gmeterpy.meters.gabl import _review, corrections, processing
 from gmeterpy.meters.gabl._height import HeightTransfer
-from gmeterpy.meters.gabl._pressure import ATMOSPHERE, revise_pressure
+from gmeterpy.meters.gabl._pressure import ATMOSPHERE, drop_order, revise_pressure
 from gmeterpy.meters.gabl._provenance import write_ocean_report
 from gmeterpy.meters.gabl.parser import load_from_path
 from gmeterpy.meters.gabl.revision import GABLRevision
@@ -1082,6 +1082,9 @@ class GABLProject(Readings):
         """Express pole coordinates in arcseconds and pressure in mmHg."""
         # A reviewed drop table can also be supplied without a trajectory fit.
         self._check_drop_indices()
+        reading = self._pressure_revisions.get("pres")
+        if reading is not None and reading.alignment is not None:
+            reading.aligned(self, "pres", self._drop_ids())
         _check_station(self.data)
         _check_tide_sources(self.corrections, self.index, complete=True)
         data = self._data.copy(deep=False)
@@ -1383,14 +1386,42 @@ class GABLProject(Readings):
         result._sync_acceptance()
         return result
 
+    @property
+    def pressure_series(self):
+        """Original external PressureSeries, or None for per-drop inputs."""
+        reading = self._pressure_revisions.get("pres")
+        if reading is None or reading.alignment is None:
+            return None
+        return deepcopy(reading.alignment.series)
+
+    @property
+    def pressure_alignment(self) -> pd.DataFrame | None:
+        """Trace external pressure samples and weights in current drop order.
+
+        Returns
+        -------
+        pandas.DataFrame or None
+            One row per drop ID including exclusions, or None for per-drop
+            inputs. Left and right IDs index `pressure_series`. An exact
+            match uses the same sample twice with weights one and zero.
+            ``gap_s`` and ``max_gap_s`` give elapsed seconds.
+        """
+        reading = self._pressure_revisions.get("pres")
+        if reading is None or reading.alignment is None:
+            return None
+        ids = self._drop_ids()
+        reading.aligned(self, "pres", ids)
+        order = drop_order(reading.ids, ids, subset=True)
+        return reading.alignment.table(ids, order)
+
     def revise_pressure(
-        self, pressure=None, *, baro_factor=None, drop_ids=None
+        self, pressure=None, *, baro_factor=None, drop_ids=None, max_gap=None
     ) -> Self:
         """Reprocess a copy with revised pressure readings or barometer calibration.
 
         Parameters
         ----------
-        pressure : astropy.units.Quantity or gmeterpy.Quantity, optional
+        pressure : astropy.units.Quantity, gmeterpy.Quantity or PressureSeries, optional
             Positive absolute pressure, for example in hPa or mmHg. Give
             the replacement values including any offset. Omit to retain
             the current readings and their sources.
@@ -1402,6 +1433,11 @@ class GABLProject(Readings):
             IDs for vector inputs, one per drop including exclusions.
             By default vectors follow the current `drop_results` order.
             Each ID is ``(seance, series, nn)``. Scalars apply to all drops.
+            Omit for a PressureSeries, which uses the UTC epochs instead.
+        max_gap : astropy.units.Quantity, optional
+            Required only for a PressureSeries. Positive upper bound on
+            the elapsed interval between bracketing samples. All drops,
+            including exclusions, must be covered. See `pressure_alignment`.
 
         Returns
         -------
@@ -1450,7 +1486,7 @@ class GABLProject(Readings):
             change = revised.estimate().compare(before)
             print(change.gravity.nominal, change.uncertainty_budget.table())
         """
-        return revise_pressure(self, pressure, baro_factor, drop_ids)
+        return revise_pressure(self, pressure, baro_factor, drop_ids, max_gap)
 
     def transfer(
         self,
