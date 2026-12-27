@@ -72,6 +72,26 @@ def _check_pair(visits, start, end):
         raise ValueError("A difference requires two distinct visits")
 
 
+def _directed_differences(visits, pairs, gravity):
+    """Project a vector in visit order onto the requested directed pairs."""
+    labels = {label: i for i, label in enumerate(visits)}
+    if pairs is None:
+        pairs = combinations(visits, 2)
+    selected = []
+    for pair in pairs:
+        if not isinstance(pair, (tuple, list)) or len(pair) != 2:
+            raise ValueError("Supply (start, end) visit pairs")
+        start, end = pair
+        _check_pair(visits, start, end)
+        selected.append((start, end))
+    if not selected or len(set(selected)) != len(selected):
+        raise ValueError("Supply at least one pair and each directed pair only once")
+
+    first = [labels[a] for a, _ in selected]
+    last = [labels[b] for _, b in selected]
+    return tuple(selected), gravity[last] - gravity[first]
+
+
 class OccupationDifferences(_GravitySeries):
     """Gravity at each end visit minus gravity at the start visit.
 
@@ -104,25 +124,9 @@ class OccupationDifferences(_GravitySeries):
 
         if not isinstance(visits, Occupations):
             raise TypeError("Supply an Occupations collection")
-        labels = {label: i for i, label in enumerate(visits)}
-        if pairs is None:
-            pairs = combinations(visits, 2)
-        selected = []
-        for pair in pairs:
-            if not isinstance(pair, (tuple, list)) or len(pair) != 2:
-                raise ValueError("Supply (start, end) visit pairs")
-            start, end = pair
-            _check_pair(visits, start, end)
-            selected.append((start, end))
-        if not selected or len(set(selected)) != len(selected):
-            raise ValueError(
-                "Supply at least one pair and each directed pair only once"
-            )
-
-        self._pairs = tuple(selected)
-        first = [labels[a] for a, _ in selected]
-        last = [labels[b] for _, b in selected]
-        self._gravity = visits.gravity[last] - visits.gravity[first]
+        self._pairs, self._gravity = _directed_differences(
+            visits, pairs, visits.gravity
+        )
 
     @property
     def pairs(self) -> tuple[tuple[str, str], ...]:

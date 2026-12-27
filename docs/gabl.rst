@@ -666,3 +666,104 @@ An exactly constant response across the accepted drops passes through
 a normalized occupation mean unchanged. The comparison uses this identity
 to avoid rounding residuals for common errors. Varying coefficients retain
 their fitted projections. The recorded revision and replay are unchanged.
+
+Reopen three visits and review one drop
+------------------------------------------
+
+For this synthetic experiment, observe four new drops on each of three
+days. Use the same mark, vertical profile, laser and barometer as above.
+Each clock calibration combines the common frequency reference and a
+new independent scale error. Set up the meter afresh each day. These
+uncertainties illustrate the calculation and require separate evidence
+for a real comparison.
+
+.. doctest::
+
+    >>> def observe(day):
+    ...     noise = np.random.default_rng(100 + day)
+    ...     readings = []
+    ...     for i in range(4):
+    ...         g = 9.81 + (day + i)*1e-7
+    ...         z = 0.4*t + 0.5*g*t**2 + noise.normal(0, 1e-9, len(t))
+    ...         info = dict(
+    ...             station="A", seance="morning", azimuth="n", series=1, nn=i+1,
+    ...             time=datetime(2025, 1, day, 8, i), accepted=True, meter_height=1.,
+    ...             lat=48, lon=15, height=250, xp=0., yp=0., pres=740.+i,
+    ...             baro_factor=0.3, temp=20., vac=0.001, aero_coeff=5.)
+    ...         readings.append(FreeFallDrop(t, z, meta=info))
+    ...     meter = GABLProject(readings)
+    ...     meter.proc_drops(progress=False, light_sampling="est")
+    ...     reduced = meter.reprocess().transfer(
+    ...         height=1.3*u.m, profile=profile, height_datum="mark")
+    ...     daily = replace(settings,
+    ...         clock_scale=frequency + Quantity(0., uncertainty=3e-10, name="clock repeat"),
+    ...         setup_errors=Quantity(0*u.mm, uncertainty=1, name="daily setup"))
+    ...     return AbsoluteOccupation.from_gabl(reduced.snapshot(daily), **conditions)
+    >>> original = Occupations({name: observe(i) for i, name in enumerate("ABC", 1)})
+    >>> expected = original.differences()
+    >>> pairs = expected.pairs
+    >>> pairs
+    (('A', 'B'), ('A', 'C'), ('B', 'C'))
+
+Save each visit to its own file. Open all three in reverse order, then
+request the original directed pairs to compare the same rows. The
+absolute tolerance of 10⁻¹³ µGal² below allows for roundoff when summing
+the covariance contributions in a different order.
+
+.. doctest::
+
+    >>> with TemporaryDirectory() as directory:
+    ...     files = {name: Path(directory) / name for name in original}
+    ...     for name, visit in original.items():
+    ...         visit.save(files[name])
+    ...     opened = Occupations.from_files(dict(reversed(list(files.items()))))
+    >>> list(opened)
+    ['C', 'B', 'A']
+    >>> offline = opened.differences(pairs)
+    >>> np.testing.assert_array_equal(offline.gravity.nominal, expected.gravity.nominal)
+    >>> np.testing.assert_allclose(
+    ...     offline.covariance().value, expected.covariance().value, rtol=0, atol=1e-13)
+    >>> audit = opened.source_table("A", "B").set_index("source")
+    >>> bool(audit.loc["barometer offset", "cancels"])
+    True
+    >>> audit.loc["clock repeat", "shared"].tolist()
+    [False, False]
+
+The shared pressure offset cancels because the coefficient is the same
+on every drop. The two clock repeat errors have separate identities.
+The files contain the observations, fitted results and review history.
+No native directory, trajectory refit or online predictor is needed.
+Use a persistent directory to continue in another session. Open trusted
+files only and check permission before sharing observation data.
+
+Temporarily exclude the first drop in B. Holding A and C fixed, the
+change in B enters B minus A positively and C minus B negatively. The
+difference between C and A is unaffected. Compare the revisions using
+the original source identities so that unchanged errors cancel.
+
+.. doctest::
+
+    >>> b = opened["B"].revision
+    >>> first_drop = b.estimate().drop_ids[0]
+    >>> check = b.revise_screening(reject=first_drop, reason="Sensitivity test")
+    >>> revised = opened.with_revision("B", check)
+    >>> effects = revised.changes_from(opened, pairs)
+    >>> shift_b = (revised["B"].gravity - opened["B"].gravity).nominal.value
+    >>> bool(shift_b != 0)
+    True
+    >>> np.testing.assert_array_equal(effects.nominal.value, [shift_b, 0, -shift_b])
+    >>> (effects.uncertainty.std.value > 0).tolist()
+    [True, False, True]
+    >>> restored = check.revise_screening(reinstate=first_drop, reason="End test")
+    >>> residual = revised.with_revision("B", restored).changes_from(opened, pairs)
+    >>> residual.nominal.value.tolist()
+    [0.0, 0.0, 0.0]
+    >>> residual.uncertainty.std.value.tolist()
+    [0.0, 0.0, 0.0]
+
+Use ``revised["B"].save(path)`` to retain this trial separately and
+``AbsoluteOccupation.load(path)`` to read a single visit. A supplied
+report can be saved and reopened the same way. It retains only the
+reported observations and sources and has no fitted history to edit.
+Two revisions of B still represent one acquisition and cannot be
+counted as separate visits.
