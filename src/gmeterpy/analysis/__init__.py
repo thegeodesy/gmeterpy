@@ -6,6 +6,7 @@ _EXPORTS = {
     "AbsoluteOccupation": "occupations",
     "AdjustmentResults": "adjustment",
     "CalibrationLineFit": "calibration_line",
+    "FloatingGravityFit": "vgrad",
     "InstallationStudy": "installations",
     "InstrumentShift": "network",
     "LevelledTraverse": "vertical",

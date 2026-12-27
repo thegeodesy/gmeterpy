@@ -1964,7 +1964,7 @@ class GABLProject(Readings):
             for name, figure in project.plot_residuals():
                 figure.savefig(f"{name}.png")
         """
-        from gmeterpy.plotting.absolute import plot_residuals
+        from matplotlib.figure import Figure
 
         if by is None:
             by = ["azimuth", "seance", "series"]
@@ -1974,7 +1974,13 @@ class GABLProject(Readings):
                 continue
 
             mean_nm = np.mean(residuals, axis=0) * 1e9
-            fig = plot_residuals(mean_nm).figure
+            fig = Figure(figsize=(14, 6))
+            ax = fig.subplots()
+            ax.plot(np.arange(len(mean_nm)), mean_nm)
+            ax.set_xlim(0, len(mean_nm))
+            ax.set_xlabel("Retained sample index")
+            ax.set_ylabel("Residuals [nm]")
+            ax.grid()
             fig_name = "_".join(str(x) for x in name)
             plots.append((fig_name, fig))
         return plots

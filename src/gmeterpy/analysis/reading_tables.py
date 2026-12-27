@@ -90,8 +90,14 @@ def fit_reading_table(
         observed.astype(float), design.astype(float), **sm_model_args
     ).fit()
 
-    readings._proc["t0"] = readings.data.jd.min()
+    origin = kwargs.get("reference_time", "first")
+    readings._proc["t0"] = readings.data.jd.min() if origin == "first" else origin
     readings._proc.update(drift_args)
+    readings._proc["drift_order"] = (
+        drift_args.get("drift_order", 1) if kwargs.get("drift", True) else 0
+    )
+    readings._proc["drift_by"] = kwargs.get("drift_by")
+    readings._proc["time_column"] = kwargs.get("time_column", "jd")
     return RelativeReadingsResults(readings, result)
 
 
@@ -110,11 +116,68 @@ class RelativeReadingsResults(AdjustmentResults):
         self.readings = self.model
 
         self.order = self.readings._proc["drift_order"]
-        self.t0 = self.readings.data.jd.min()
+        self.t0 = self.readings._proc["t0"] or 0.0
+        self._common_drift = self.readings._proc["drift_by"] is None
+        self._time_column = self.readings._proc["time_column"]
+
+    def plot_processing(self, original=None):
+        """Draw the six panels of the loop processing report.
+
+        Parameters
+        ----------
+        original : gmeterpy.survey.RelativeReadings, optional
+            Untrimmed table from the same loop, with labelled setups,
+            instrument identifiers, duration, scatter, temperature and
+            tilts. Defaults to the fitted readings. Times follow the input
+            clock. Supply gravity and standard errors in mGal.
+
+        Returns
+        -------
+        matplotlib.figure.Figure
+            Setup, standard error, temperature, tilt, drift with residuals
+            and autocorrelation panels. Shading marks retained intervals.
+            The drift panel shows the fitted drift in µGal, opposite in
+            sign to the correction returned by ``drift()``.
+
+        Raises
+        ------
+        AttributeError, KeyError
+            If a required field is missing from the readings.
+        ValueError
+            If time-dependent drift uses separate groups or a time
+            column other than Julian days.
+        """
+        from ._reading_plots import plot_loop_processing
+
+        if self.order and self._time_column != "jd":
+            raise ValueError("The loop plot requires drift in Julian days")
+        return plot_loop_processing(
+            self.readings if original is None else original, self
+        )
 
     def drift(self):
-        coefs = np.append(self.res.params[-self.order :][::-1], 0)
-        return -np.poly1d(coefs, variable="t")
+        """Return the signed drift correction as a polynomial in elapsed time.
+
+        Returns
+        -------
+        numpy.poly1d
+            Negative nonconstant terms of the common fitted drift, in the
+            input gravity units. Evaluate at time minus ``t0`` in the design
+            time units (days by default). A fit without time dependence
+            gives zero.
+
+        Raises
+        ------
+        ValueError
+            If the fit uses separate drift polynomials for several groups.
+        """
+        if not self.order:
+            return np.poly1d([0.0], variable="t")
+        if not self._common_drift:
+            raise ValueError("Grouped drift has no single correction polynomial")
+        labels = [f"drift_poly_t{k}" for k in range(self.order, 0, -1)]
+        coefs = self.res.params.loc[labels].to_numpy()
+        return -np.poly1d(np.append(coefs, 0.0), variable="t")
 
     def has_ties(self):
         return len(self.readings.stations()) >= 2
