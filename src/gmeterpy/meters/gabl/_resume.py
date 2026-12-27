@@ -127,6 +127,10 @@ def _project(state, row):
 
 
 def save_revision(revision, path, overwrite):
+    _archive.save(path, "revision", revision_state(revision), overwrite=overwrite)
+
+
+def revision_state(revision):
     """Record one root-to-leaf path, sharing its retained trajectories once."""
     chain = []
     while revision is not None:
@@ -157,9 +161,7 @@ def save_revision(revision, path, overwrite):
                 proc=project._proc,
             )
         )
-    _archive.save(
-        path, "revision", (root.fits, root.fit_basis, history), overwrite=overwrite
-    )
+    return root.fits, root.fit_basis, history
 
 
 def _validate_step(state, row, parent, previous, seen):
@@ -247,13 +249,14 @@ def load_revision(path, sources):
         raise TypeError("Expected a SourceRegistry")
     try:
         with sources._transaction() as staged:
-            return _read_history(path, staged)
+            return restore_revision(_archive.load(path, "revision", sources=staged))
     except (KeyError, IndexError, AttributeError, TypeError, OverflowError) as exc:
         raise ValueError("Invalid GABL revision history") from exc
 
 
-def _read_history(path, staged):
-    fits, basis, history = _archive.load(path, "revision", sources=staged)
+def restore_revision(state):
+    """Check and restore a decoded revision, including one embedded in a visit."""
+    fits, basis, history = state
     parent, previous, seen = None, (), set()
     for row in history:
         state = GABLFittedState(fits=fits, fit_basis=basis, **row["reduction"])

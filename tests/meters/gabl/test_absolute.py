@@ -1,6 +1,10 @@
 """Absolute observations from transferred fits and independent reports."""
 
+import json
+import subprocess
+import sys
 from dataclasses import replace
+from pathlib import Path
 
 import numpy as np
 import pandas as pd
@@ -12,6 +16,7 @@ from gmeterpy.analysis import AbsoluteOccupation, Occupations
 from gmeterpy.meters.freefall import FreeFallDrop
 from gmeterpy.meters.gabl import GABLProject, GABLRevision, UncertaintyInputs
 from gmeterpy.models import VerticalGravityProfile
+from gmeterpy.uncertainty import QuantityState, SourceRegistry
 
 CONVENTIONS = dict(
     point="bolt", instrument="M1", tide_system="zero tide", correction_basis="survey"
@@ -296,3 +301,147 @@ def test_common_unknown_crosses_independent_fits_with_unequal_drop_counts():
     ):
         delta = Occupations({"a": a, "b": other}).difference("a", "b")
         assert "reference" in delta.uncertainty.missing
+
+
+def test_saved_report_preserves_missing_terms_and_mixed_sources(tmp_path):
+    shared = Quantity(0 * u.uGal, uncertainty=2, name="reference")
+    fitted = small_visit(4, 2, shared)
+    supplied = report(
+        gravity=Quantity(981 * u.Gal, name="reading") + shared,
+        observation_ids=("first", "second"),
+        statistical_error=0.5 * u.uGal,
+    )
+    first, second = tmp_path / "report", tmp_path / "fitted"
+    supplied.save(first)
+    fitted.save(second)
+    with pytest.raises(FileExistsError):
+        fitted.save(first)
+    with pytest.raises(ValueError, match="revision archive"):
+        GABLRevision.load(second)
+
+    visits = Occupations.from_files({"A": first, "B": second})
+    restored = visits["A"]
+    assert restored.revision is None
+    assert restored.start == supplied.start and restored.end == supplied.end
+    assert restored.reference == supplied.reference
+    assert restored.observation_ids == supplied.observation_ids
+    assert restored.statistical_error == supplied.statistical_error
+    assert visits.difference("A", "B").uncertainty.missing == ("reading",)
+    assert visits.covariance(known_only=True).value[0, 1] == 4
+    with pytest.raises(ValueError, match="no fitted"):
+        visits.with_revision("A", fitted.revision)
+
+    fitted.revision.save(first, overwrite=True)
+    with pytest.raises(ValueError, match="absolute archive"):
+        AbsoluteOccupation.load(first)
+    fitted.save(first, overwrite=True)
+    with pytest.raises(ValueError, match="Reused acquisition"):
+        Occupations.from_files({"A": first, "B": second})
+    first.write_bytes(b"truncated")
+    with pytest.raises(ValueError, match="archive"):
+        AbsoluteOccupation.load(first)
+
+
+def test_failed_collection_leaves_registry_unchanged(tmp_path):
+    registry = SourceRegistry()
+    first, second = tmp_path / "one", tmp_path / "two"
+    state = QuantityState.capture(Quantity(1 * u.uGal, uncertainty=1, name="level"))
+    conflict = replace(state, effects=(replace(state.effects[0], name="other"),))
+    report(gravity=state.restore()).save(first)
+    report(gravity=conflict.restore(), acquisition_id="day2").save(second)
+
+    with pytest.raises(ValueError, match="Conflicting"):
+        Occupations.from_files({"A": first, "B": second}, sources=registry)
+
+    AbsoluteOccupation.load(second, sources=registry)
+    with pytest.raises(ValueError, match="Conflicting"):
+        AbsoluteOccupation.load(first, sources=registry)
+
+
+def test_revision_must_preserve_observations_and_reporting_conditions():
+    shared = Quantity(0 * u.uGal, uncertainty=2)
+    visit = small_visit(4, 1, shared)
+    visits = Occupations({"A": visit})
+    retargeted = visit.revision.transfer(height=1.2 * u.m, reason="Test new target")
+    separate = small_visit(4, 1, shared)
+
+    assert separate.acquisition_id == visit.acquisition_id
+    with pytest.raises(ValueError, match="revision tree"):
+        visits.with_revision("A", separate.revision)
+    with pytest.raises(ValueError, match="reporting conditions"):
+        visits.with_revision("A", retargeted)
+    with pytest.raises(TypeError, match="GABLRevision"):
+        visits.with_revision("A", visit)
+    with pytest.raises(KeyError):
+        visits.with_revision("B", visit.revision)
+
+    a, b = report(), report(acquisition_id="day-2")
+    baseline = Occupations({"A": a, "B": b})
+    with pytest.raises(ValueError, match="same visit labels"):
+        visits.changes_from(baseline)
+    for change in (
+        dict(acquisition_id="day-3"),
+        dict(observation_ids=["new"]),
+        dict(instrument="other"),
+    ):
+        revised = Occupations({"A": a, "B": replace(b, **change)})
+        with pytest.raises(ValueError, match="Different acquisition"):
+            revised.changes_from(baseline)
+
+
+def test_changes_cancel_unchanged_sources_before_projecting_pairs():
+    # A unit change in B's response is below the spacing at A's response.
+    error = Quantity(0 * u.uGal, uncertainty=1)
+    a = report(gravity=error * 2**55)
+    b = report(gravity=error, acquisition_id="other")
+    before = Occupations({"A": a, "B": b})
+    after = Occupations({"B": replace(b, gravity=error * 2 + 1 * u.uGal), "A": a})
+
+    change = after.changes_from(before)
+    reverse = after.changes_from(before, iter([("B", "A")]))
+
+    assert change.nominal.value.tolist() == [1]
+    assert change.uncertainty.std.value.tolist() == [1]
+    assert change.covariance(reverse).value.tolist() == [[-1]]
+
+
+def test_three_saved_visits_in_offline_interpreters(tmp_path):
+    shared = Quantity(0 * u.uGal, uncertainty=2, name="reference")
+    visits = Occupations(
+        {
+            label: small_visit(n, day, shared)
+            for day, (label, n) in enumerate(zip("ABC", (4, 5, 7), strict=True), 1)
+        }
+    )
+    paths = []
+    for name, visit in visits.items():
+        paths.append(tmp_path / name)
+        visit.save(paths[-1])
+
+    # The rows are B - A, C - A, C - B. Allow binary64 summation error
+    # from the two different projection orders in µGal².
+    design = np.array([[-1, 1, 0], [-1, 0, 1], [0, -1, 1]])
+    expected = design @ visits.covariance().value @ design.T
+    client = Path(__file__).with_name("comparison_client.py").resolve()
+    for order in (paths, paths[::-1]):
+        completed = subprocess.run(
+            [sys.executable, client, *order],
+            cwd=tmp_path,
+            check=True,
+            stdout=subprocess.PIPE,
+            text=True,
+            timeout=90,
+        )
+        result = json.loads(completed.stdout)
+
+        assert result["order"] == [p.name for p in order]
+        np.testing.assert_array_equal(
+            result["gravity"], design @ visits.gravity.nominal.value
+        )
+        np.testing.assert_allclose(result["covariance"], expected, atol=1e-13, rtol=0)
+        effects = np.asarray(result["changes"])
+        np.testing.assert_array_equal(effects, design[:, 1] * effects[0])
+        covariance = np.asarray(result["change_covariance"])
+        np.testing.assert_array_equal(
+            covariance, np.outer(design[:, 1], design[:, 1]) * covariance[0, 0]
+        )

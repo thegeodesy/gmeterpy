@@ -12,11 +12,12 @@ import numpy as np
 import pandas as pd
 
 import gmeterpy.units as u
-from gmeterpy.uncertainty import Quantity
+from gmeterpy.uncertainty import Quantity, SourceRegistry
 
 from .differences import (
     OccupationDifferences,
     _check_pair,
+    _directed_differences,
     _GravitySeries,
     _source_table,
 )
@@ -47,6 +48,20 @@ def _label(value, name):
     if not isinstance(value, str) or not value.strip():
         raise ValueError(f"Expected a nonempty {name}")
     return value.strip()
+
+
+def _registry(sources):
+    if sources is None:
+        return SourceRegistry()
+    if not isinstance(sources, SourceRegistry):
+        raise TypeError("Expected a SourceRegistry")
+    return sources
+
+
+def _same_height(heights):
+    # Bound unit conversion roundoff symmetrically across the whole set.
+    values = [height.to_value(u.m) for height in heights]
+    return np.isclose(min(values), max(values), rtol=4 * np.finfo(float).eps, atol=0)
 
 
 def _scalar(value, unit, name):
@@ -271,6 +286,65 @@ class AbsoluteOccupation:
         object.__setattr__(result, "revision", revision)
         return result
 
+    def save(self, path, *, overwrite: bool = False) -> None:
+        """Save this visit independently for later comparison.
+
+        Parameters
+        ----------
+        path : str or path-like
+            Destination in an existing directory. A fitted visit includes
+            the revision and its ancestors. A supplied report contains
+            only its declared data and uncertainty sources.
+        overwrite : bool, optional
+            Replace an existing file atomically after a successful write.
+            The default protects any existing file.
+
+        Raises
+        ------
+        FileExistsError, OSError
+            If a file cannot be created or replaced.
+        ValueError, TypeError
+            If the data cannot be represented in the archive.
+
+        Notes
+        -----
+        Use one file per visit. The file includes identifying metadata
+        and can contain original observations. Check permission to share it.
+        Use `AbsoluteOccupation.load` to read this file.
+        """
+        from gmeterpy.io._absolute import save_occupation
+
+        save_occupation(self, path, overwrite)
+
+    @classmethod
+    def load(cls, path, *, sources: SourceRegistry | None = None) -> AbsoluteOccupation:
+        """Reopen one absolute occupation without fitting or prediction.
+
+        Parameters
+        ----------
+        path : str or path-like
+            Trusted file created by `AbsoluteOccupation.save`.
+        sources : SourceRegistry, optional
+            Check shared definitions against previously opened files.
+            If omitted, check this file independently.
+
+        Returns
+        -------
+        AbsoluteOccupation
+            Original observation with signed source identities and, for
+            a fitted GABL visit, its reviewable revision history.
+
+        Raises
+        ------
+        OSError, TypeError, ValueError
+            If the archive is unreadable or incompatible, the registry
+            is invalid or a source definition conflicts.
+        """
+        from gmeterpy.io._absolute import load_occupation
+
+        with _registry(sources)._transaction() as staged:
+            return load_occupation(path, staged)
+
 
 def _comparison_gravity(estimate):
     """A normalized mean transmits a constant error with exactly unit gain."""
@@ -292,6 +366,27 @@ def _comparison_gravity(estimate):
                 fixed[0, index] = values[0]
                 effects[source] = fixed.tocsr()
     return Quantity._from(estimate.gravity.nominal, effects)
+
+
+def _check_visit_match(label, old, new):
+    """Compare the same observations at unchanged reporting conditions."""
+    required = (
+        "acquisition_id",
+        "point",
+        "station",
+        "height_datum",
+        "tide_system",
+        "correction_basis",
+        "instrument",
+        "start",
+        "end",
+    )
+    if (
+        any(getattr(new, key) != getattr(old, key) for key in required)
+        or not _same_height((new.height, old.height))
+        or set(new.observation_ids) != set(old.observation_ids)
+    ):
+        raise ValueError(f"Different acquisition or reporting conditions for {label!r}")
 
 
 class Occupations(_GravitySeries, Mapping[str, AbsoluteOccupation]):
@@ -362,11 +457,7 @@ class Occupations(_GravitySeries, Mapping[str, AbsoluteOccupation]):
                     )
                 observations[identifier] = label
 
-        heights = [visit.height.to_value(u.m) for visit in self.values()]
-        # Bound unit conversion roundoff symmetrically across the whole set.
-        if not np.isclose(
-            min(heights), max(heights), rtol=4 * np.finfo(float).eps, atol=0
-        ):
+        if not _same_height(visit.height for visit in self.values()):
             raise ValueError("Transfer occupations to a common reporting height")
         self._gravity = Quantity.stack(visit.gravity for visit in self.values())
 
@@ -378,6 +469,125 @@ class Occupations(_GravitySeries, Mapping[str, AbsoluteOccupation]):
 
     def __getitem__(self, label):
         return self._visits[label]
+
+    @classmethod
+    def from_files(cls, paths, *, sources: SourceRegistry | None = None) -> Occupations:
+        """Open and check compatible visits together in the given order.
+
+        Parameters
+        ----------
+        paths : mapping
+            Visit labels to trusted files written by `AbsoluteOccupation.save`.
+            The labels define the order of the gravity and covariance axes.
+        sources : SourceRegistry, optional
+            Check and register sources across these and earlier files. The
+            default creates a registry for this collection.
+
+        Returns
+        -------
+        Occupations
+            Independent visits with original source identities. No native
+            files, fit solver or online correction service is required.
+
+        Raises
+        ------
+        OSError, TypeError, ValueError
+            If a file cannot be opened, observations overlap or reference
+            conditions or source definitions conflict. Failure leaves the
+            supplied registry unchanged.
+        """
+        from gmeterpy.io._absolute import load_occupation
+
+        if not isinstance(paths, Mapping):
+            raise TypeError("Supply a mapping of visit IDs to files")
+        with _registry(sources)._transaction() as staged:
+            return cls(
+                {key: load_occupation(path, staged) for key, path in paths.items()}
+            )
+
+    def with_revision(self, label: str, revision: GABLRevision) -> Occupations:
+        """Return a new collection using another revision of one fitted visit.
+
+        Parameters
+        ----------
+        label : str
+            Existing visit ID.
+        revision : GABLRevision
+            Any revision from the same recorded history, including a new
+            child or an earlier solution. The visit declarations carry over.
+
+        Returns
+        -------
+        Occupations
+            Revalidated collection in the original order. All other visits
+            and the original collection remain available unchanged.
+
+        Raises
+        ------
+        KeyError, TypeError, ValueError
+            For an unknown visit, a supplied report without fits, a different
+            acquisition or revision tree, or incompatible reference conditions.
+        """
+        from gmeterpy.meters.gabl import GABLRevision
+
+        visit = self[label]
+        if visit.revision is None:
+            raise ValueError("A supplied report has no fitted GABL revision")
+        if not isinstance(revision, GABLRevision):
+            raise TypeError("Expected a GABLRevision")
+        if (
+            visit.revision.history[0].id != revision.history[0].id
+            or visit.acquisition_id != revision.acquisition.id
+        ):
+            raise ValueError(
+                f"Different GABL acquisition or revision tree for {label!r}"
+            )
+        updated = AbsoluteOccupation.from_gabl(
+            revision,
+            point=visit.point,
+            instrument=visit.instrument,
+            tide_system=visit.tide_system,
+            correction_basis=visit.correction_basis,
+        )
+        _check_visit_match(label, visit, updated)
+        return Occupations(self._visits | {label: updated})
+
+    def changes_from(self, before: Occupations, pairs=None) -> Quantity:
+        """Trace the change in each directed difference after a revision.
+
+        Parameters
+        ----------
+        before : Occupations
+            Earlier collection of the same visits. Alignment is by label
+            and original acquisition, independent of file order.
+        pairs : iterable of (str, str), optional
+            Directed (start, end) pairs as in `differences`. The default
+            uses all combinations in the **earlier** collection's order.
+
+        Returns
+        -------
+        Quantity
+            Vector of revised minus earlier differences in µGal. Its
+            covariance retains shared inputs within and between solutions.
+
+        Raises
+        ------
+        TypeError, KeyError, ValueError
+            For unmatched visits, different reporting conditions, unknown
+            endpoints or invalid pairs.
+        """
+        if not isinstance(before, Occupations):
+            raise TypeError("Expected an earlier Occupations collection")
+        if self.keys() != before.keys():
+            raise ValueError("Expected the same visit labels")
+        for label, old in before.items():
+            _check_visit_match(label, old, self[label])
+
+        # Cancel unchanged responses before subtracting the endpoints.
+        indices = {label: i for i, label in enumerate(self)}
+        changes = self.gravity[[indices[label] for label in before]] - before.gravity
+        _, result = _directed_differences(before, pairs, changes)
+        return result
 
     def difference(self, start: str, end: str) -> Quantity:
         """Subtract start gravity from end gravity at the common height.
