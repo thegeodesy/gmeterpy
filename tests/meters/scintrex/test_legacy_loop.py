@@ -25,7 +25,10 @@ def test_scx2_to_loop(export_file, tmp_path, monkeypatch):
     monkeypatch.setattr(
         sys, "argv", ["scx2", "--meter-type", model, "--remove-drift", str(path)]
     )
-    scx2.main()
+    # Match a fresh CLI process even if a previous report changed pandas
+    # display precision. The historical export uses DataFrame.to_string.
+    with pd.option_context("display.float_format", None):
+        scx2.main()
     original = RelativeReadings.from_file("readings.txt")
     assert len(original.data) == 60
 
