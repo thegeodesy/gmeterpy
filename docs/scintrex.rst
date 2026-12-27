@@ -611,3 +611,27 @@ observation blocks can make the reduced ties sufficient for the requested
 gravity differences. Varying transfer errors, correlations with other
 evidence or different reduction weights can change the result. Compare
 both estimates and their joint covariance before adopting a reduction.
+
+Review readings and installations
+----------------------------------
+
+Inspect the two-meter fit above. Residuals are observed minus fitted
+in µGal. Use the original reading IDs to investigate unusual setups.
+
+.. doctest::
+
+    >>> review = solution.diagnostics()
+    >>> review.meters.accepted.tolist()
+    [4, 3]
+    >>> review.setups.accepted.tolist()
+    [1, 2, 1, 1, 1, 1]
+    >>> review.repeatability.installations.tolist()
+    [2, 1, 2, 1]
+    >>> means = review.setup_residuals
+    >>> means.covariance(means).shape
+    (6, 6)
+
+The gap columns distinguish interruptions in recording from gaps after
+selection. A long pause alone cannot identify a reinstallation. Review
+the log. The scatter across installations includes errors in the fitted drift
+and other shared terms. It is descriptive and never updates the weights.

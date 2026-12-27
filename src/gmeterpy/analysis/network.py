@@ -490,6 +490,30 @@ class RelativeNetworkFit:
         """Point gravities in µGal in ``problem.points`` order including the datum."""
         return Quantity.stack(self.parameter("gravity", p) for p in self.problem.points)
 
+    def diagnostics(self):
+        """Review raw observations and residuals by installation and meter.
+
+        Returns
+        -------
+        NetworkDiagnostics
+            Detached tables in original acquisition order, including
+            exclusions and empty installations. Reduced ties are reported
+            separately since their individual readings are unavailable.
+
+        Raises
+        ------
+        ValueError
+            If the entire network consists of reduced differences.
+
+        Examples
+        --------
+        For a fitted network, inspect ``fit.diagnostics().setups``
+        before interpreting a large residual as a meter fault.
+        """
+        from .diagnostics import _diagnostics
+
+        return _diagnostics(self)
+
     def ties(self, pairs=None):
         """Return adjusted gravity differences in the specified directions.
 

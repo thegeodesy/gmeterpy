@@ -5,6 +5,7 @@ from .averaging import arithmetic_mean, weighted_mean
 from .calibration_line import CalibrationLineFit, LineControl, fit_calibration_line
 from .consistency import OccupationConsistency
 from .descriptive import rms
+from .diagnostics import NetworkDiagnostics
 from .differences import OccupationDifferences
 from .interpolation import interpolate
 from .loop_differences import LoopClosures, LoopTies
@@ -52,6 +53,7 @@ __all__ = [
     "MeterComparison",
     "MeterConsistency",
     "NetworkComparison",
+    "NetworkDiagnostics",
     "NetworkRankError",
     "NetworkRevision",
     "NetworkTies",
