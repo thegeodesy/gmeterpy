@@ -134,3 +134,45 @@ a cluster label identifies a physical point. Use the field record to
 confirm the mapping and any additional setup boundaries. A replacement
 assignment starts from the original codes and retains earlier layouts.
 Assign before extracting fragments. Exclusions preserve sample numbers.
+
+Adjust a single loop
+--------------------
+
+Fit the individual accepted readings. The model has one continuous
+meter zero and a signed rate per elapsed hour. A positive rate raises
+the indication. The following loop has a constant height at each point.
+The assumed standard errors are independent and the supplied variance
+scale is fixed.
+
+.. doctest::
+
+    >>> from gmeterpy.analysis import fit_relative_loop
+    >>> fit = fit_relative_loop(confirmed, drift="linear", reference="A")
+    >>> fit.points
+    ('A', 'B')
+    >>> fit.gravity.nominal.to_value(u.uGal).round(6).tolist()
+    [0.0, 11.0]
+    >>> round(float(fit.drift_rate.nominal.to_value(u.uGal/u.h)), 6)
+    1.0
+    >>> fit.rank, fit.dof, fit.covariance().shape
+    (3, 1, (3, 3))
+    >>> bool(fit.table.residual_ugal.abs().max() < 1e-8)
+    True
+
+Use pre-drift readings for a linear fit. With ``drift="none"`` the fit
+has point intercepts only. Intercepts include the instrument zero.
+Changing the reference shifts the reported gravity datum. The rate,
+residuals and intercepts stay fixed. The covariance matrix follows
+point order with the optional rate last, in µGal and µGal/h.
+
+Excluding the first reading leaves the time origin fixed. A rank error
+means the requested parameters cannot be estimated separately. Inspect
+the visit pattern and timing before changing the model. Examine the
+observed minus fitted residuals with ``fit.residuals`` and the leverage
+and weights with ``fit.table``.
+
+If reinstallation heights differ, pass ``heights`` keyed by setup,
+``height_datum``, a vertical profile per point in ``profiles`` and the
+desired ``height``. Both sensor and reporting levels must fall within
+each profile's range. These transfers treat heights and profiles as
+fixed. The uncertainty here covers the supplied reading errors alone.

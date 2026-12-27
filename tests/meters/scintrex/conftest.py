@@ -3,6 +3,7 @@
 from datetime import datetime, timedelta
 
 import pytest
+from astropy import units as u
 
 from gmeterpy.meters.scintrex import ScintrexCG5, ScintrexCG6
 
@@ -26,7 +27,7 @@ def export_file(request, tmp_path):
             )
         lines = [header, ""]
         for code, hour, gravity in rows:
-            stamp = datetime(2020, 1, 1) + timedelta(hours=hour)
+            stamp = datetime(2020, 1, 1) + timedelta(hours=float(hour))
             day, time = str(stamp).split()
             if meter is ScintrexCG5:
                 reported = gravity + 2 - round(hour * rate / 24, 4)
@@ -46,3 +47,26 @@ def export_file(request, tmp_path):
         return meter(path, **options)
 
     return read
+
+
+@pytest.fixture
+def traverse(export_file):
+    """An arbitrary meter zero, three point levels and a rising indication."""
+
+    def make(
+        points="ABCCBA", *, hours=None, noise=None, errors=2 * u.uGal, header=False
+    ):
+        hours = range(len(points)) if hours is None else hours
+        noise = [0] * len(points) if noise is None else noise
+        offsets = {"A": 0, "B": 17, "C": -23}
+        rows = [
+            (p, h, 100 + (offsets[p] + 2 * h + e) / 1000)
+            for p, h, e in zip(points, hours, noise, strict=True)
+        ]
+        meter = export_file(rows, use_drift=header)
+        obs = meter.native.observations(
+            loop="line", utc_offset=0 * u.h, uncertainty=errors
+        )
+        return obs.assign(reason="Field log")
+
+    return make
