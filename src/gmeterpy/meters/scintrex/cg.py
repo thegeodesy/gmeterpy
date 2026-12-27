@@ -8,6 +8,8 @@ import pandas as pd
 
 from gmeterpy.core import RelativeReadings
 
+from .export import ScintrexExport
+
 _CG6_HEADER = {
     "survey": "Survey Name",
     "meter_sn": "Instrument Serial Number",
@@ -138,12 +140,25 @@ def _parse_header(line, header_fields):
 class _ScintrexCGBase(RelativeReadings):
     """Base class for Scintrex CG-5 and CG-6 data file."""
 
+    @property
+    def native(self):
+        """Return the original :class:`ScintrexExport` for this import.
+
+        Use ``native.table`` for a copy of the complete file in source
+        order. Its result columns describe the initial correction choices.
+        Later edits, splits and exclusions act on ``data`` alone.
+        """
+        return self._native
+
     def __init__(self, filename, use_drift=True, use_tide=True, **kwargs):
 
         _header = {}
         data = []
+        lines = []
+        source_lines = []
         with open(filename) as f:
             for line in f:
+                lines.append(line.rstrip("\n"))
                 line = line.strip()
                 if not line or "Line" in line:
                     continue
@@ -151,6 +166,7 @@ class _ScintrexCGBase(RelativeReadings):
                     key, match = _parse_header(line, self._header_fields)
                     self._header_parser(_header, key, match)
                 else:
+                    source_lines.append(len(lines))
                     line = dict(
                         zip(
                             self._data_columns,
@@ -161,7 +177,9 @@ class _ScintrexCGBase(RelativeReadings):
                     data.append({**line, **_header})
 
         df = pd.DataFrame(data).astype(self._data_columns_dtype)
-        df.drop(self._exclude_columns, axis=1, inplace=True)
+        native = df.rename(columns=self._native_names).copy()
+        native.insert(0, "source_line", source_lines)
+        df = df.drop(self._exclude_columns, axis=1)
 
         df["datetime"] = pd.to_datetime(df["date"] + " " + df["time"])
         df = df.set_index("datetime")
@@ -174,6 +192,7 @@ class _ScintrexCGBase(RelativeReadings):
         # drift correction
         delta_t = (df.index - df.drift_start) / pd.to_timedelta(1, unit="D")
         df["c_drift"] = np.around(-delta_t.values * df.drift.values, decimals=4)
+        native["header_drift"] = df["c_drift"].to_numpy(copy=True)
 
         if hasattr(self, "_post_processing"):
             df = self._post_processing(df)
@@ -194,6 +213,14 @@ class _ScintrexCGBase(RelativeReadings):
         df["meter_name"] = self.instrument_name
 
         super().__init__(df, **kwargs)
+
+        # A clock reading may occur more than once. Attach by input row.
+        native["epoch"] = self.index
+        for key in ("g", "g_result"):
+            native[key] = self.data[key].to_numpy(copy=True)
+        self._native = ScintrexExport(
+            self.instrument_name, tuple(lines), tuple(self.corrections), native
+        )
 
     def _header_parser(self, header, key, match):
         if key in ("survey", "operator", "meter_sn"):
@@ -231,6 +258,7 @@ class ScintrexCG5(_ScintrexCGBase):
     _data_columns_dtype = _CG5_COLUMNS_DTYPE
 
     _exclude_columns = _CG5_COLUMNS_EXCLUDE
+    _native_names: ClassVar[dict] = {"g": "g_vendor", "longman": "tide_applied"}
 
     def _post_processing(self, df):
         # restore drift correction
@@ -268,3 +296,9 @@ class ScintrexCG6(_ScintrexCGBase):
     _data_columns_dtype = _CG6_COLUMNS_DTYPE
 
     _exclude_columns = _CG6_COLUMNS_EXCLUDE
+    _native_names: ClassVar[dict] = {
+        "g": "g_raw",
+        "g_result": "g_vendor",
+        "c_drift": "drift_vendor",
+        "corrections": "vendor_flags",
+    }
