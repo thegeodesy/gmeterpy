@@ -101,3 +101,36 @@ when comparing selections. Verify numbering, clocks and corrections
 across files. A re-export with different tokens or numbering can hide
 duplicate evidence. The CG-6 procedure is identical. When the export
 lacks a serial, pass the verified ``serial`` to ``observations``.
+
+Review station codes and installations
+--------------------------------------
+
+A station code may be left unchanged after a move. Inspect gravity
+groups without relying on codes, and time gaps without relying on
+gravity. A pause can leave the installation intact. A reinstallation
+can happen at the same mark.
+
+.. doctest::
+
+    >>> groups = loop.cluster(2)
+    >>> groups.group.tolist()
+    [1, 2, 2, 1]
+    >>> loop.sequences(90*u.min).sequence.tolist()
+    [1, 1, 1, 1]
+    >>> names = {"1": "A", "2": "B"}
+    >>> points = {row.id: names[row.sid] for row in loop.table.itertuples()}
+    >>> confirmed = loop.assign(points, reason="Checked against the station log")
+    >>> confirmed.summary().point.tolist()
+    ['A', 'B', 'A']
+    >>> confirmed.table["sample"].tolist()
+    [1, 1, 2, 1]
+    >>> reset = loop.assign(points, starts=[loop.ids[2]], reason="B reinstalled")
+    >>> reset.summary().point.tolist()
+    ['A', 'B', 'B', 'A']
+
+Group labels order the centres from low to high. Use the distances
+in mGal to inspect ambiguous readings. Neither a single excursion nor
+a cluster label identifies a physical point. Use the field record to
+confirm the mapping and any additional setup boundaries. A replacement
+assignment starts from the original codes and retains earlier layouts.
+Assign before extracting fragments. Exclusions preserve sample numbers.
