@@ -326,3 +326,26 @@ clock. Discarded crossings and native file bytes remain in the acquisition
 files. The active correction definitions and evaluated columns describe
 the reduction before height transfer. See ``state.contributions`` for the
 signed transfer, weights and final contributions in µGal.
+
+Preserve correlations between results
+--------------------------------------
+
+Use a quantity state when the result must retain its signed response to
+each original source. The response retains the original columns even for
+a subset of observations. Restore related results with one source registry
+to catch inconsistent definitions as soon as they are encountered.
+
+.. doctest::
+
+    >>> from gmeterpy.uncertainty import QuantityState, SourceRegistry
+    >>> baseline_state = QuantityState.capture(first.estimate().gravity)
+    >>> updated_state = QuantityState.capture(second.estimate().gravity)
+    >>> sources = SourceRegistry()
+    >>> updated = updated_state.restore(sources)
+    >>> baseline = baseline_state.restore(sources)
+    >>> round(float((updated - baseline).uncertainty.std.to_value(u.uGal)), 3)
+    0.589
+
+The absolute assessments still have unresolved terms. Shared unknown
+errors with identical signed responses cancel in the difference. A
+matching label alone cannot establish this dependence.

@@ -44,8 +44,19 @@ def _factor(covariance, size):
     return sparse.csr_matrix(vectors * np.sqrt(np.maximum(0, values)))
 
 
+def _check_sources(quantities):
+    """Do not silently combine incompatible independently restored sources."""
+    definitions = {}
+    for quantity in quantities:
+        for source, matrix in quantity._effects.items():
+            definition = (source.name, source.known, matrix.shape[1])
+            if definitions.setdefault(source.key, definition) != definition:
+                raise ValueError(f"Conflicting definition for source {source.name}")
+
+
 def _combine(nominal, *paths):
     """Compose Jacobians, adding all signed paths from a source before squaring."""
+    _check_sources(quantity for quantity, _ in paths)
     effects = {}
     for quantity, derivative in paths:
         for source, matrix in quantity._effects.items():
@@ -262,6 +273,7 @@ class Quantity:
             If a shared source with an unknown uncertainty contributes to
             both results.
         """
+        _check_sources((self, other))
         out = np.zeros((self._value.size, other._value.size))
         for source, a in self._effects.items():
             if source not in other._effects:
