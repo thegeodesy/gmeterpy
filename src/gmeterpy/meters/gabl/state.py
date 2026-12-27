@@ -202,13 +202,16 @@ class GABLFittedState:
     occupation: OccupationResult
 
     @classmethod
-    def _capture(cls, project, *, shared=None):
+    def _capture(cls, project, *, shared=None, recorded=None):
         if project.occupation is None or not project._drops:
             raise RuntimeError(
                 "Process a fitted GABL occupation before capturing state"
             )
-        rows = project.drop_contributions
-        review = project.drop_review
+        # A saved revision owns the original tables, including any differences
+        # from what a newer version would compute with the same observations.
+        results = project if recorded is None else recorded
+        rows = results.drop_contributions
+        review = results.drop_review
         inventory = project.inventory
         if shared is None:
             fits = tuple(

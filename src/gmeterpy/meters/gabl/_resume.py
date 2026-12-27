@@ -136,7 +136,7 @@ def save_revision(revision, path, overwrite):
     history = []
     for step in reversed(chain):
         project = step._project
-        state = GABLFittedState._capture(project, shared=root)
+        state = GABLFittedState._capture(project, shared=root, recorded=step)
         if root is None:
             root = state
         reduction = {
@@ -260,7 +260,13 @@ def _read_history(path, staged):
         previous = _validate_step(state, row, parent, previous, seen)
         project = _project(state, row)
         parent = GABLRevision(
-            row["record"], parent, project, row["inputs"], row["estimate"]
+            row["record"],
+            parent,
+            project,
+            row["inputs"],
+            row["estimate"],
+            state.drop_review,
+            state.contributions,
         )
     if parent is None:
         raise ValueError("Empty GABL revision history")

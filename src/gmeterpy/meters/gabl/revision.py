@@ -11,6 +11,7 @@ import pandas as pd
 
 import gmeterpy.units as u
 from gmeterpy.meters.gabl.calibration import CalibrationSchedule
+from gmeterpy.meters.gabl.replay import GABLReplay, replay
 from gmeterpy.meters.gabl.uncertainty import GABLEstimate, UncertaintyInputs
 
 if TYPE_CHECKING:
@@ -66,6 +67,8 @@ class GABLRevision:
     _project: GABLProject = field(repr=False)
     _inputs: UncertaintyInputs | None = field(repr=False)
     _estimate: GABLEstimate | None = field(repr=False)
+    _review: pd.DataFrame | None = field(default=None, repr=False)
+    _contributions: pd.DataFrame | None = field(default=None, repr=False)
 
     @classmethod
     def _capture(cls, project, inputs, operation, reason, parent=None):
@@ -99,7 +102,9 @@ class GABLRevision:
             added,
             removed,
         )
-        return cls(record, parent, project, inputs, result)
+        return cls(
+            record, parent, project, inputs, result, rows, project.drop_contributions
+        )
 
     def save(self, path, *, overwrite: bool = False) -> None:
         """Save this fitted reduction and its ancestors for continued work.
@@ -224,7 +229,22 @@ class GABLRevision:
     @property
     def drop_review(self) -> pd.DataFrame:
         """Detached original and effective drop decisions with weights."""
-        return self._project.drop_review
+        if self._review is None:
+            return self._project.drop_review
+        return self._review.copy()
+
+    @property
+    def drop_contributions(self) -> pd.DataFrame:
+        """Recorded signed contributions in µGal, including zeroes for exclusions.
+
+        The returned table is detached. Each row preserves the original
+        drop ID, UTC time, dimensionless weight, signed corrections and
+        contribution to the downward occupation gravity at the reporting
+        height. See `GABLProject.drop_contributions` for the weighting rules.
+        """
+        if self._contributions is None:
+            return self._project.drop_contributions
+        return self._contributions.copy()
 
     def estimate(self) -> GABLEstimate:
         """Return a detached copy of the conditional estimate and its budget.
@@ -238,6 +258,45 @@ class GABLRevision:
         if self._estimate is None:
             raise RuntimeError("This revision has no zero-gradient trajectory fits")
         return deepcopy(self._estimate)
+
+    def replay(self) -> GABLReplay:
+        """Check this reduction offline without changing its history.
+
+        Returns
+        -------
+        GABLReplay
+            Recalculated project, optional estimate and the names of any
+            outputs that differ. Check `matches` for exact agreement.
+            A difference leaves the saved result available for inspection.
+
+        Raises
+        ------
+        ValueError, RuntimeError
+            If the saved inputs can no longer be reduced, for example
+            because a manual decision conflicts with automatic screening.
+
+        Notes
+        -----
+        Replay starts with fitted downward gravity and the signed correction
+        columns in µGal. It repeats external pressure alignment at drop
+        epochs, correction summation, screening, manual decisions, height
+        transfer, averaging and conditional uncertainty propagation. It
+        uses the recorded selection rules and calibration inputs. It never
+        reads native files, fits trajectories or calls correction providers.
+        Agreement checks reproducibility from those inputs. It cannot
+        establish the validity of a model or its calibration.
+
+        Examples
+        --------
+        Check an existing revision before comparing it with another one.
+
+        .. code-block:: python
+
+            result = GABLRevision.load("morning.gabl").replay()
+            if not result.matches:
+                print(result.differences)
+        """
+        return replay(self)
 
     def _child(self, project, inputs, operation, reason):
         return self._capture(project, inputs, operation, reason, parent=self)

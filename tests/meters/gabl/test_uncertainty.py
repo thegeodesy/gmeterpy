@@ -10,7 +10,7 @@ from astropy import units as u
 
 from gmeterpy import Quantity
 from gmeterpy.meters.freefall import FreeFallDrop, finite_speed_of_light_correction
-from gmeterpy.meters.gabl import GABLProject, UncertaintyInputs
+from gmeterpy.meters.gabl import GABLProject, GABLRevision, UncertaintyInputs
 from gmeterpy.models import VerticalGravityProfile
 
 PRESSURE = u.cds.mmHg
@@ -264,6 +264,18 @@ def test_estimate_requires_complete_fit_and_valid_inputs():
             project.estimate(settings)
     with pytest.raises(ValueError, match="zero-gradient"):
         occupation(gradient=3e-6).estimate()
+
+
+def test_nonzero_gradient_replay_remains_nominal(tmp_path):
+    revision = occupation(gradient=3e-6).snapshot()
+    path = tmp_path / "gradient.gabl"
+    revision.save(path)
+
+    replay = GABLRevision.load(path).replay()
+
+    assert replay.matches, replay.differences
+    assert replay.project.gravity == revision.gravity
+    assert replay.estimate is None
 
 
 def test_shared_offset_and_independent_calibrations():
