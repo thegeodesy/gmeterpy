@@ -10,7 +10,7 @@ import numpy as np
 import pandas as pd
 
 from gmeterpy.meters.freefall import FreeFallDrop, FreeFallDropResults
-from gmeterpy.meters.gabl import _archive, _review
+from gmeterpy.meters.gabl import _archive, _repeatability, _review
 from gmeterpy.meters.gabl.core import GABLProject, GABLSet, _ReductionSettings
 from gmeterpy.meters.gabl.parser import _DropSource
 from gmeterpy.meters.gabl.revision import GABLRevision
@@ -176,6 +176,7 @@ def _validate_step(state, row, parent, previous, seen):
         "calibration",
         "transfer",
         "uncertainty",
+        "repeatability",
     }
     expected_parent = None if parent is None else parent.record.id
     if (
@@ -223,6 +224,10 @@ def _validate_step(state, row, parent, previous, seen):
     ):
         raise ValueError("Inconsistent GABL revision result")
     estimate = row["estimate"]
+    model = row["inputs"].repeatability if row["inputs"] is not None else None
+    if model is not None:
+        _repeatability.validate(model, state.source_id, state.contributions)
+    _repeatability.validate_step(parent, row["inputs"], record.operation)
     assessed = row["inputs"] is not None or state.settings["gradient"] == 0
     if assessed != (estimate is not None):
         raise ValueError("Missing or unexpected saved GABL estimate")

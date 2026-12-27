@@ -1,6 +1,7 @@
 """GABL drop processing and occupation estimates."""
 
 from . import corrections
+from ._repeatability import RepeatabilityModel
 from .calibration import CalibrationCertificate, CalibrationSchedule
 from .comparison import GABLComparison
 from .core import GABLProject, GABLSet
@@ -32,6 +33,7 @@ __all__ = [
     "GABLSet",
     "OccupationResult",
     "PressureSeries",
+    "RepeatabilityModel",
     "RevisionRecord",
     "SeriesRepeatability",
     "UncertaintyInputs",

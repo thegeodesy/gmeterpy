@@ -9,7 +9,7 @@ from astropy import units as u
 from astropy.utils.masked import Masked
 
 from gmeterpy import Quantity
-from gmeterpy.meters.gabl import series_repeatability
+from gmeterpy.meters.gabl import GABLRevision, series_repeatability
 
 
 def test_drop_excess_by_direct_pair_contrasts(layered_revision):
@@ -183,3 +183,110 @@ def test_pooled_negative_estimate_and_no_series_replication(layered_visits):
     trial = rev.revise_screening(reject=remove, reason="Single series per session")
     with pytest.raises(ValueError, match="at least two"):
         series_repeatability(visits.with_revision("A", trial))
+
+
+def test_fixed_scenarios_keep_nominal_results_and_share_drops(layered_visits, tmp_path):
+    rev = layered_visits["A"].revision
+    study = series_repeatability(layered_visits)
+    assert study.variance.value > 0
+    drops = rev.with_repeatability(study.drops["A"], reason="Drop noise")
+    both = rev.with_repeatability(study, reason="Additional series offsets")
+    drops.save(tmp_path / "first")
+    both.save(tmp_path / "second")
+
+    full = GABLRevision.load(tmp_path / "second")
+    first = GABLRevision.load(tmp_path / "first")
+    assert full.inputs.repeatability == both.inputs.repeatability
+    assert full.record.operation == "repeatability" and full.parent.record == rev.record
+    assert full.gravity == rev.gravity and full.drop_contributions.equals(
+        rev.drop_contributions
+    )
+    assert full.estimate().statistical_error == rev.estimate().statistical_error
+    assert full.replay().matches and first.replay().matches
+
+    # The difference between scenarios has only the per-series offsets.
+    increment = full.estimate().drop_gravity - first.estimate().drop_gravity
+    ids = first.estimate().drop_ids
+    block = np.array([[a[:2] == b[:2] for b in ids] for a in ids])
+    np.testing.assert_allclose(
+        increment.covariance(increment).value,
+        block * study.variance.value,
+        rtol=2e-15,
+        atol=0,
+    )
+    weights = study.drops["A"].table.weight.to_numpy()
+    delta = full.estimate().gravity - first.estimate().gravity
+    assert delta.nominal.value == 0
+    assert delta.uncertainty.std.value**2 == pytest.approx(
+        study.variance.value * (weights @ weights), rel=2e-15
+    )
+    extra = first.estimate().gravity - rev.estimate().gravity
+    assert extra.uncertainty.std.value**2 == pytest.approx(
+        study.drops["A"].occupation_variance.value, rel=2e-15
+    )
+
+
+def test_screening_keeps_sources_and_reestimation_is_explicit(layered_visits):
+    rev = layered_visits["A"].revision
+    study = series_repeatability(layered_visits)
+    full = rev.with_repeatability(study, reason="Fixed scales")
+    key = rev.estimate().drop_ids[0]
+    trial = full.revise_screening(reject=key, reason="Review")
+    back = trial.revise_screening(reinstate=key, reason="End test")
+
+    assert trial.inputs.repeatability == full.inputs.repeatability
+    assert (
+        back.estimate().gravity - full.estimate().gravity
+    ).uncertainty.std.value == 0
+    assert (
+        trial.estimate().gravity - full.estimate().gravity
+    ).uncertainty.std.value > 0
+    with pytest.raises(ValueError, match="already assigned"):
+        full.with_repeatability(study, reason="Duplicate")
+    with pytest.raises(ValueError, match="already assigned"):
+        full.diagnostics().drop_repeatability()
+    edited = rev.revise_screening(reject=key, reason="New selection")
+    with pytest.raises(ValueError, match="different revision"):
+        edited.with_repeatability(study, reason="Stale")
+
+    fresh = edited.diagnostics().drop_repeatability()
+    reassessed = edited.with_repeatability(
+        fresh, reason="Estimate on revised selection"
+    )
+    assert reassessed.inputs.repeatability.revision_ids == (edited.record.id,)
+    with pytest.raises(ValueError, match="nonnegative"):
+        replace(full.inputs.repeatability, series_variance=-1)
+
+
+def test_fully_excluded_series_has_no_inferred_variance(layered_revision):
+    rev = layered_revision
+    keys = rev.diagnostics().series.table.drop_ids.iloc[0]
+    partial = rev.revise_screening(reject=keys, reason="Exclude a series")
+    trial = partial.with_repeatability(
+        partial.diagnostics().drop_repeatability(), reason="Selected series"
+    )
+    with pytest.raises(ValueError, match="reinstated series"):
+        trial.revise_screening(reinstate=keys, reason="Reinstate")
+    assert trial.parent is partial
+
+
+def test_assignment_provenance_and_explicit_removal(layered_revision):
+    rev = layered_revision
+    trial = rev.with_repeatability(
+        rev.diagnostics().drop_repeatability(), reason="Trial"
+    )
+    with pytest.raises(ValueError, match="with_repeatability"):
+        rev.with_uncertainties(trial.inputs, reason="Bypass")
+    with pytest.raises(ValueError, match="with_repeatability"):
+        rev.project.snapshot(trial.inputs)
+
+    model = trial.inputs.repeatability
+    pairs = [list(entry) for entry in model.drop_variances]
+    normalized = replace(model, drop_variances=pairs)
+    pairs[0][1] = -1
+    assert normalized == model
+    removed = trial.with_uncertainties(rev.inputs, reason="Remove extra noise")
+    assert removed.inputs.repeatability is None
+    assert (
+        removed.estimate().gravity - rev.estimate().gravity
+    ).uncertainty.std.value == 0

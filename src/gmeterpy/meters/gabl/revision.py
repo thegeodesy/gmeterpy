@@ -10,9 +10,11 @@ from uuid import UUID, uuid4
 import pandas as pd
 
 import gmeterpy.units as u
+from gmeterpy.meters.gabl import _repeatability
 from gmeterpy.meters.gabl.calibration import CalibrationSchedule
 from gmeterpy.meters.gabl.diagnostics import GABLDiagnostics, diagnostics
 from gmeterpy.meters.gabl.identity import GABLAcquisition
+from gmeterpy.meters.gabl.repeatability import DropRepeatability, SeriesRepeatability
 from gmeterpy.meters.gabl.replay import GABLReplay, replay
 from gmeterpy.meters.gabl.uncertainty import GABLEstimate, UncertaintyInputs
 
@@ -77,6 +79,7 @@ class GABLRevision:
         """Take ownership of an independent project only after validation."""
         if not isinstance(reason, str) or not reason.strip():
             raise ValueError("Give a nonempty reason for the revision")
+        _repeatability.validate_step(parent, inputs, operation)
 
         rows = project.drop_review
         selected = tuple(rows.id[rows.accepted])
@@ -569,6 +572,62 @@ class GABLRevision:
                 inputs = replace(inputs, target_error=None)
         return self._child(project, inputs, "transfer", reason)
 
+    def with_repeatability(
+        self, result: DropRepeatability | SeriesRepeatability, *, reason: str
+    ) -> GABLRevision:
+        """Apply an explicit empirical uncertainty scenario to this revision.
+
+        Parameters
+        ----------
+        result : DropRepeatability or SeriesRepeatability
+            Estimate from this exact revision. Supply a drop result for
+            independent additional errors per drop. A pooled series result
+            includes those errors and an independent offset per series.
+        reason : str
+            Nonblank explanation of the selected model and its assumptions.
+
+        Returns
+        -------
+        GABLRevision
+            Child with the same nominal gravity, statistical error,
+            screening and weights. The new sources propagate from accepted
+            drops into group and occupation covariance.
+
+        Raises
+        ------
+        TypeError, ValueError
+            If the estimate is invalid, stale, already applied or belongs
+            to a different revision.
+
+        Notes
+        -----
+        The inferred variances are fixed in subsequent revisions, including
+        screening changes. To re-estimate, start from the parent without
+        these components and repeat the analysis on the new selection.
+        Reinstate a completely unassessed series on that parent first.
+        Check for overlap with externally supplied error terms. Variance
+        estimation uncertainty is excluded. Comparing alternative scales
+        on the same fits assumes the same underlying standardized drop
+        and series errors. The scales change their signed responses.
+
+        Examples
+        --------
+        .. code-block:: python
+
+            from gmeterpy.meters.gabl import GABLRevision
+
+            rev = GABLRevision.load("visit.gabl")
+            noise = rev.diagnostics().drop_repeatability()
+            trial = rev.with_repeatability(noise, reason="Independent drop noise")
+        """
+        inputs = self.inputs
+        if inputs.repeatability is not None:
+            raise ValueError("Repeatability already assigned")
+        model = _repeatability.assign(self, result)
+        return self._child(
+            self._project, replace(inputs, repeatability=model), "repeatability", reason
+        )
+
     def with_uncertainties(
         self, inputs: UncertaintyInputs, *, reason: str
     ) -> GABLRevision:
@@ -578,7 +637,9 @@ class GABLRevision:
         ----------
         inputs : UncertaintyInputs
             Complete settings. Reuse common quantities across revisions
-            to retain covariance.
+            to retain covariance. Preserve `inputs.repeatability` to
+            continue with fixed empirical variances or set it to None
+            to remove them. Assign new scales with `with_repeatability`.
         reason : str
             Nonblank explanation for the assessment.
 
