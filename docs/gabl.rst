@@ -1,0 +1,147 @@
+Comparing GABL reductions
+=========================
+
+How much does a revised calibration change the gravity reported for one
+occupation? Use the same trajectory fits for both solutions. Reuse each
+shared uncertainty source as well. The difference can be much better
+determined than either gravity value alone.
+
+A small synthetic occupation
+----------------------------
+
+This example uses four simulated drops. The elapsed times are in seconds
+and distances are in metres, positive downwards. Each metadata record
+supplies an observation time in UTC. For field data, start with a completed
+``process_project`` reduction using the appropriate tide and loading models.
+
+.. doctest::
+
+    >>> from datetime import datetime
+    >>> import numpy as np
+    >>> from astropy import units as u
+    >>> from gmeterpy import Quantity
+    >>> from gmeterpy.meters.freefall import FreeFallDrop
+    >>> from gmeterpy.meters.gabl import GABLProject, UncertaintyInputs
+    >>> from gmeterpy.models import VerticalGravityProfile
+    >>> t = np.linspace(0, 0.2, 81)
+    >>> rng = np.random.default_rng(17)
+    >>> drops = []
+    >>> for i in range(4):
+    ...     g = 9.81 + i * 1e-7
+    ...     z = 0.4*t + 0.5*g*t**2 + rng.normal(0, 1e-9, len(t))
+    ...     meta = dict(
+    ...         station="A", seance="morning", azimuth="n", series=1, nn=i+1,
+    ...         time=datetime(2025, 1, 1, 8, i), accepted=True, meter_height=1.0,
+    ...         lat=48, lon=15, height=250, xp=0., yp=0., pres=740.+i,
+    ...         baro_factor=0.3, temp=20., vac=0.001, aero_coeff=5.,
+    ...     )
+    ...     drops.append(FreeFallDrop(t, z, meta=meta))
+    >>> project = GABLProject(drops)
+    >>> project.proc_drops(progress=False, light_sampling="est")
+    >>> project = project.reprocess()
+    >>> len(project.estimate().drop_ids)
+    4
+
+The synthetic observations are equally spaced in time (EST). Choose the
+light model for the actual sampling of the instrument. Gravity is positive
+downwards. The setup height and reporting height increase upwards from
+the same local zero. Station elevation for normal atmospheric pressure
+is a separate quantity.
+
+Transfer to a local height
+--------------------------
+
+Assume an independent survey at station A gave a linear gradient of
+−300 µGal/m. The coefficients are in ascending powers of metres above
+the mark. For every accepted drop the transfer adds the predicted gravity
+at the target minus the prediction at the effective height.
+
+.. doctest::
+
+    >>> profile = VerticalGravityProfile(
+    ...     [0., -300.], station="A", height_datum="mark", height_range=(0., 1.4))
+    >>> target = project.transfer(height=1.2*u.m, profile=profile, height_datum="mark")
+    >>> bool(target.gravity < project.gravity)
+    True
+    >>> before = target.estimate()
+    >>> "vertical profile" in before.uncertainty_budget.missing
+    True
+
+Check the station, datum and survey coverage before using a real profile.
+A transfer outside the surveyed interval requires explicit permission to
+extrapolate. Reprocessing screens the original corrected gravity before
+applying the transfer and recomputing the weights.
+
+Revise the barometer calibration
+--------------------------------
+
+Assume an additional common barometer offset with zero nominal value and
+a standard uncertainty of 0.2 mmHg. Using ``before.pressure`` retains the
+original calibration and reading errors. Match all inputs by ID, including
+excluded drops. An observation time alone may correspond to several drops.
+
+.. doctest::
+
+    >>> offset = Quantity(0*u.cds.mmHg, uncertainty=0.2, name="barometer offset")
+    >>> revised = target.revise_pressure(
+    ...     before.pressure + offset, drop_ids=before.input_ids)
+    >>> after = revised.estimate()
+    >>> change = after.compare(before)
+    >>> float(change.gravity.nominal.to_value(u.uGal))
+    0.0
+    >>> round(float(change.uncertainty_budget.std.to_value(u.uGal)), 3)
+    0.06
+
+Here the selection and weights are unchanged. The shared errors cancel
+and the extra source contributes 0.30 µGal/mmHg × 0.2 mmHg = 0.06 µGal.
+Averaging four drops leaves that common contribution intact. A new
+``Quantity`` with the same label creates an independent source. An Astropy
+replacement is exact. For an unassessed new reading use ``Quantity(value)``.
+
+Supply a new signed pressure coefficient through ``baro_factor``. Its nominal
+value can change screening and weights. The sum of the two effects in
+``drop_changes`` recovers the difference within the rounding of the gravity
+means. The table uses µGal for all three effect columns.
+
+.. doctest::
+
+    >>> factor = Quantity(0.4*u.uGal/u.cds.mmHg, uncertainty=0.01, name="coefficient")
+    >>> trial = revised.revise_pressure(baro_factor=factor)
+    >>> difference = trial.estimate().compare(before)
+    >>> rows = difference.drop_changes
+    >>> np.testing.assert_allclose(
+    ...     rows.change.sum(), difference.gravity.nominal.value, rtol=0, atol=5e-7)
+
+Interpret a partial budget
+--------------------------
+
+Use ``estimate(inputs)`` to supply independent calibration information without
+changing any nominal observations. For example, provide an illustrative
+setup height uncertainty of 1 mm and a gradient uncertainty of 2 µGal/m.
+The profile error vector multiplies powers of height divided by 1 m.
+Omit the constant coefficient because it cancels.
+
+.. doctest::
+
+    >>> inputs = UncertaintyInputs(
+    ...     setup_errors=Quantity(0*u.mm, uncertainty=1, name="setup"),
+    ...     profile_errors=Quantity([0]*u.uGal, uncertainty=2, name="gradient"))
+    >>> baseline = target.estimate(inputs)
+    >>> higher = target.transfer(height=1.3*u.m).estimate(inputs)
+    >>> shift = higher.compare(baseline)
+    >>> round(float(shift.gravity.nominal.value), 4)
+    -30.0
+    >>> round(float(shift.uncertainty_budget.std.value), 3)
+    0.2
+
+The same gradient error acts over the 0.1 m difference. Inspect
+``baseline.uncertainty_budget.table()`` for contributions to absolute
+gravity. Its ``known_std`` covers assessed sources only. The combined
+``std`` is available when no unresolved source has a nonzero response.
+The scatter-based ``statistical_error`` is reported separately.
+
+The first-order calculation treats the observed selection and weights in
+each solution as fixed. It assumes independent fits conditional on shared
+calibrations and supports zero-gradient trajectory fits. A nominal change
+of wavelength or counter frequency requires a new physical reduction.
+Two independently fitted projects cannot be paired with ``compare``.
