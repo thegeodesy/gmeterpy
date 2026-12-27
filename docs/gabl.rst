@@ -936,3 +936,76 @@ and subtract that rate times the signed interval. They include the
 covariance with the estimated rate. Check ``disjoint`` for extrapolation
 and inspect the residuals before interpreting this conditional model.
 The original gravity is unchanged.
+
+Test a common gravity value
+----------------------------
+
+For a stable mark, are the differences consistent with zero under the
+specified error model? Start with the analytical example above. The
+three readings of 10, 12 and 9 µGal share a zero with standard uncertainty
+2 µGal and have independent noise of 1 µGal each. A common zero cancels
+from the test and remains in the estimated gravity.
+
+.. doctest::
+
+    >>> fit = example.consistency(reference="A")
+    >>> fit.contrasts.pairs
+    (('A', 'B'), ('A', 'C'))
+    >>> fit.dof, round(fit.chi_square, 6)
+    (2, 4.666667)
+    >>> round(float(fit.gravity.nominal.value), 6)
+    10.333333
+    >>> round(float(fit.gravity.uncertainty.std.value**2), 6)
+    4.333333
+    >>> fit.table.residual_ugal.round(3).tolist()
+    [-0.333, 1.667, -1.333]
+
+The reference sets the origin of the contrasts and retains its
+uncertainty. Two differences span the three pairwise comparisons.
+They share a visit, so the test uses their full covariance. The
+standardized residuals are correlated. Use ``fit.whitened`` for the
+coordinates whose squared values sum to the test statistic.
+
+Compare the three fitted visits before and after the two empirical
+assessments. Reopen the saved trials in reverse order and check the
+result without repeating any fits or reading native observations.
+
+.. doctest::
+
+    >>> drop_only = repeated
+    >>> for name, visit in repeated.items():
+    ...     trial = visit.revision.with_repeatability(
+    ...         study.drops[name], reason="Test independent drop noise")
+    ...     drop_only = drop_only.with_revision(name, trial)
+    >>> costs = [group.consistency().chi_square
+    ...          for group in (repeated, drop_only, augmented)]
+    >>> bool(costs[0] >= costs[1] >= costs[2])
+    True
+    >>> with TemporaryDirectory() as directory:
+    ...     paths = {name: Path(directory) / name for name in augmented}
+    ...     for name, visit in augmented.items():
+    ...         visit.save(paths[name])
+    ...     trials = Occupations.from_files(dict(reversed(list(paths.items()))))
+    >>> recovered = trials.consistency()
+    >>> recovered.dof
+    2
+    >>> np.testing.assert_allclose(recovered.chi_square, costs[2], rtol=1e-13, atol=0)
+    >>> physical = trials
+    >>> for name, visit in trials.items():
+    ...     physical = physical.with_revision(name, visit.revision.parent)
+    >>> bool(series_repeatability(physical).variance == study.variance)
+    True
+
+The tolerance allows for floating-point summation in the reordered
+covariance calculation. A smaller statistic after adding variance is
+expected. It cannot validate the added noise model. The upper-tail
+probability assumes Gaussian errors with specified covariance. Interpret
+it as conditional when error scales or weights came from these data.
+An unresolved error that affects a contrast blocks the test. Disagreement
+calls for checking the mark, timestamps, calibrations and corrections
+before attributing a physical change.
+
+For a different screening decision, start from ``physical``, revise
+the selected visit and repeat the assessment. A revised pooled variance
+can affect the uncertainties of comparisons between two unchanged
+visits, even when their gravity difference stays fixed.

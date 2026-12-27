@@ -49,6 +49,10 @@ def fitted_project():
 
 @pytest.fixture
 def layered_revision():
+    return _layered_revision(1)
+
+
+def _layered_revision(day, zero=None):
     """Four sessions across midnight with repeated bearings and series IDs."""
     from astropy import units as u
 
@@ -56,14 +60,14 @@ def layered_revision():
     from gmeterpy.meters.gabl import UncertaintyInputs
     from gmeterpy.models import VerticalGravityProfile
 
-    rng = np.random.default_rng(431)
-    start = datetime(2025, 1, 1, 23, 50)
+    rng = np.random.default_rng(430 + day)
+    start = datetime(2025, 1, day, 23, 50)
     t = np.linspace(0, 0.2, 81)
     drops = []
     for session, bearing in enumerate("nsns"):
         for series in range(3):
             for i in range(4 + series):
-                g = 9.81 + (session + series * 2 + i) * 1e-7
+                g = 9.81 + (day - 1 + session + series * 2 + i) * 1e-7
                 z = 0.4 * t + 0.5 * g * t**2 + rng.normal(0, 1e-10, len(t))
                 meta = dict(
                     time=start
@@ -104,7 +108,9 @@ def layered_revision():
         setup_errors=0 * u.m,
         profile_errors=[0] * u.uGal,
         corrections={
-            "c_polar": Quantity(0 * u.uGal, uncertainty=2, name="zero"),
+            "c_polar": Quantity(0 * u.uGal, uncertainty=2, name="zero")
+            if zero is None
+            else zero,
             "c_vac": 0 * u.uGal,
         },
     )
@@ -124,3 +130,26 @@ def layered_visits(layered_revision):
         correction_basis="test",
     )
     return Occupations({"A": visit})
+
+
+@pytest.fixture
+def repeated_campaign():
+    """Three independent visits with a single explicitly shared reference."""
+    from astropy import units as u
+
+    from gmeterpy import Quantity
+    from gmeterpy.analysis import AbsoluteOccupation, Occupations
+
+    zero = Quantity(0 * u.uGal, uncertainty=2, name="reference")
+    return Occupations(
+        {
+            name: AbsoluteOccupation.from_gabl(
+                _layered_revision(day, zero),
+                point="bolt",
+                instrument="G1",
+                tide_system="zero-tide",
+                correction_basis="test",
+            )
+            for day, name in enumerate("ABC", 1)
+        }
+    )

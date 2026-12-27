@@ -2,6 +2,7 @@
 
 from .adjustment import AdjustmentResults
 from .averaging import arithmetic_mean, weighted_mean
+from .consistency import OccupationConsistency
 from .descriptive import rms
 from .differences import OccupationDifferences
 from .interpolation import interpolate
@@ -12,6 +13,7 @@ from .vgrad import fit_floating_gravity, fit_gravity
 __all__ = [
     "AbsoluteOccupation",
     "AdjustmentResults",
+    "OccupationConsistency",
     "OccupationDifferences",
     "Occupations",
     "arithmetic_mean",

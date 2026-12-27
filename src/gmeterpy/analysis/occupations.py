@@ -14,6 +14,7 @@ import pandas as pd
 import gmeterpy.units as u
 from gmeterpy.uncertainty import Quantity, SourceRegistry
 
+from .consistency import OccupationConsistency, consistency
 from .differences import (
     OccupationDifferences,
     _check_pair,
@@ -627,6 +628,54 @@ class Occupations(_GravitySeries, Mapping[str, AbsoluteOccupation]):
             See `OccupationDifferences` for pair validation and sign.
         """
         return OccupationDifferences(self, pairs)
+
+    def consistency(self, *, reference: str | None = None) -> OccupationConsistency:
+        """Test whether all visits support a single gravity value.
+
+        Parameters
+        ----------
+        reference : str, optional
+            Origin for the difference basis. By default choose the
+            smallest evaluated standard uncertainty, breaking ties by
+            label. Other visits are ordered by label. The reference
+            remains uncertain and is not held fixed.
+
+        Returns
+        -------
+        OccupationConsistency
+            Common gravity and residuals in µGal, signed weights, basis
+            contrasts, dimensionless chi-square statistic, degrees of
+            freedom and conditional upper-tail probability.
+
+        Raises
+        ------
+        KeyError
+            If the reference label is unknown.
+        ValueError
+            If fewer than two visits are present or the contrast
+            covariance is incomplete, nonfinite or numerically singular.
+            Exact constraints require a separate analysis.
+
+        Notes
+        -----
+        For n visits form n − 1 differences d against the reference.
+        The statistic is dᵀ C⁻¹ d for their full covariance C. A shared
+        unknown is allowed only when its signed effects cancel in d.
+        Fit the common gravity by generalized least squares without
+        residual rescaling. Observed screening and weights are fixed.
+        Assess physical comparability and station stability separately.
+
+        Examples
+        --------
+        .. code-block:: python
+
+            from gmeterpy.analysis import Occupations
+
+            visits = Occupations.from_files({"A": "a.gabl", "B": "b.gabl"})
+            fit = visits.consistency()
+            print(fit.table, fit.chi_square, fit.dof)
+        """
+        return consistency(self, reference)
 
     def source_table(self, start: str, end: str) -> pd.DataFrame:
         """Trace shared sources and cancellations for one gravity difference.
