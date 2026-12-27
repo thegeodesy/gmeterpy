@@ -255,7 +255,19 @@ def polar_motion_correction(xp, yp, lat, lon, radius=6378136 * u.m, delta=1.164)
     >>> round(float(correction.to_value(u.uGal)), 2)
     2.33
     """
-    delta_lat = xp * np.cos(lon) - yp * np.sin(lon)
-    delta_g_polar = -delta * omega**2 * radius * np.sin(2 * lat) * delta_lat
+    correction = _polar_acceleration(
+        xp.to_value(u.rad),
+        yp.to_value(u.rad),
+        lat.to_value(u.rad),
+        lon.to_value(u.rad),
+        radius.to_value(u.m),
+        omega.to_value(u.rad / u.s),
+        delta,
+    )
+    return (correction * u.m / u.s**2).to(u.uGal)
 
-    return delta_g_polar.to(u.uGal, equivalencies=u.dimensionless_angles())
+
+def _polar_acceleration(xp, yp, lat, lon, radius, rotation, delta):
+    """Acceleration in m/s² for angles in radians, radius in m and rate in rad/s."""
+    delta_lat = xp * np.cos(lon) - yp * np.sin(lon)
+    return -delta * rotation**2 * radius * np.sin(2 * lat) * delta_lat

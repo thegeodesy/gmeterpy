@@ -140,6 +140,12 @@ class NoiseAssignment:
     serial: Quantity
 
 
+def _serial_weights(seconds, decay_seconds):
+    """Lag-one correlation and innovation scale for each interval in seconds."""
+    lag = np.diff(seconds) / decay_seconds
+    return np.exp(-lag), np.sqrt(-np.expm1(-2 * lag))
+
+
 def _serial(table, record):
     """Stationary exponential process with independent innovations per setup."""
     if record.decay is None:
@@ -152,13 +158,11 @@ def _serial(table, record):
             uncertainty=record.serial_std,
             name="serial innovation",
         )
+        memory, scale = _serial_weights(times, record.decay.to_value(u.s))
         current = innovations[0]
         for i, j in enumerate(rows.index):
             if i:
-                lag = (times[i] - times[i - 1]) / record.decay.value
-                current = current * np.exp(-lag) + innovations[i] * np.sqrt(
-                    -np.expm1(-2 * lag)
-                )
+                current = current * memory[i - 1] + innovations[i] * scale[i - 1]
             values[j] = current
     return Quantity.stack(values[k] for k in range(len(values)))
 

@@ -96,3 +96,19 @@ def test_finite_speed_of_light_correction():
     fsof_ref = -15.90  # uGal
 
     np.testing.assert_array_almost_equal(fsof.value, fsof_ref, decimal=2)
+
+
+def test_light_time_mixed_units_and_velocity_response():
+    """The EST velocity derivative is −3g/c even in a complex-step call."""
+    acceleration = np.array([981.0, 979.0]) * u.cm / u.s**2
+    speed = (37.5 + 1e-24j) * u.cm / u.s
+
+    result = finite_speed_of_light_correction(acceleration, speed, 156.25 * u.ms)
+    response = result.quantity.to_value(u.m / u.s**2).imag / 1e-26
+
+    assert result.quantity.unit == u.cm**2 / (u.m * u.s**2)
+    assert result.metadata["schema"] == "est"
+    # A few floating-point operations plus two scale conversions.
+    np.testing.assert_allclose(
+        response, -3 * np.array([9.81, 9.79]) / 299792458, rtol=2e-15
+    )
