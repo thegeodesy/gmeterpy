@@ -13,6 +13,7 @@ from gmeterpy.meters.gabl import corrections
 from gmeterpy.meters.gabl._height import HeightTransfer
 from gmeterpy.meters.gabl._pressure import ATMOSPHERE
 from gmeterpy.meters.gabl.processing import OccupationResult
+from gmeterpy.meters.gabl.uncertainty import _fit_factors
 from gmeterpy.models.polar_motion import polar_motion_correction
 
 
@@ -156,6 +157,10 @@ class GABLFittedState:
     inventory, fits : pandas.DataFrame, tuple of FittedDrop
         Acquisition identities and relative source labels in fit order.
         Only retained crossings are available.
+    fit_basis : ndarray
+        Signed velocity and gravity factors in fit order, shape (n, 2, 2).
+        Each factor times its transpose gives the corresponding SI
+        covariance. Its columns identify the same errors across revisions.
     data, units : pandas.DataFrame, dict
         Current observations and signed corrections before height transfer.
         The UTC index can repeat. The `_drop_index` column points into
@@ -182,6 +187,7 @@ class GABLFittedState:
     fit_count: int
     inventory: pd.DataFrame
     fits: tuple[FittedDrop, ...]
+    fit_basis: np.ndarray
     data: pd.DataFrame
     units: dict
     metadata: dict
@@ -220,6 +226,7 @@ class GABLFittedState:
             project._fit_count,
             inventory,
             fits,
+            _fit_factors(project._drops),
             project.data.copy(),
             deepcopy(project.units),
             deepcopy(project.meta),
@@ -261,6 +268,15 @@ class GABLFittedState:
                 raise ValueError("GABL results disagree with fitted observation rows")
         for fit in self.fits:
             fit._validate()
+        if self.fit_basis.shape != (len(keys), 2, 2):
+            raise ValueError("Invalid trajectory source dimensions")
+        # Allow roundoff in the eigendecomposition and two-term product,
+        # relative to each covariance block's largest entry.
+        cov = np.array([fit.covariance[:2, :2] for fit in self.fits])
+        discrepancy = self.fit_basis @ self.fit_basis.transpose(0, 2, 1) - cov
+        bound = 32 * np.finfo(float).eps * np.max(np.abs(cov), axis=(1, 2))
+        if not np.all(np.max(np.abs(discrepancy), axis=(1, 2)) <= bound):
+            raise ValueError("Trajectory source basis disagrees with fit covariance")
         for name in ("g", "err", "v0", "z0", "h1", "drop_duration"):
             field = "g0" if name == "g" else name
             expected = [self.fits[i].results[field] for i in indices]

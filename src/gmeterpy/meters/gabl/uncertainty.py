@@ -203,6 +203,8 @@ class GABLEstimate:
 def _error(value, unit, name, *, nominal=0, scope=None, size=None):
     """Bind an input to a physical unit, requiring its nominal value to agree."""
     if value is None:
+        # One fitted collection can own several unresolved inputs. Give
+        # each input a stable role within its collection across revisions.
         source = _Source(name, False, scope)
         n = 1 if size is None else size
         base = nominal if size is None else np.full(size, nominal)
@@ -251,7 +253,11 @@ class _Inputs:
                 unit,
                 name,
                 nominal=nominal,
-                scope=(self.sources.get((name, correction), self.scope), correction),
+                scope=(
+                    self.sources.get((name, correction), self.scope),
+                    name,
+                    correction,
+                ),
                 size=self.count,
             )
             return errors[self.positions]
@@ -263,12 +269,16 @@ class _Inputs:
         return result[self.index]
 
 
-def _trajectory_errors(project, rows, inputs):
-    """Project the joint velocity and gravity fit covariance in SI units."""
-    fits = [project._drops[i] for i in project.data["_drop_index"]]
+def _fit_factors(fits, accepted=None):
+    """Keep the same two source directions per fit across independent restores."""
+    if all(hasattr(fit, "_gabl_basis") for fit in fits):
+        root = np.array([fit._gabl_basis for fit in fits])
+        if accepted is not None:
+            root[~accepted] = 0
+        return root
     cov = np.array([fit.stats_results.cov_params()[:2, :2] for fit in fits])
-    if project.height_profile is None:
-        cov[~rows.accepted.to_numpy(dtype=bool)] = 0
+    if accepted is not None:
+        cov[~accepted] = 0
     if not np.isfinite(cov).all():
         raise ValueError("Nonfinite trajectory fit covariance")
     # A two-column factor per drop keeps the g-v cross term through the
@@ -276,7 +286,16 @@ def _trajectory_errors(project, rows, inputs):
     values, vectors = np.linalg.eigh(cov)
     if np.any(values[:, 0] < -16 * np.finfo(float).eps * values[:, 1]):
         raise ValueError("Invalid trajectory fit covariance")
-    root = vectors * np.sqrt(np.maximum(0, values))[:, None, :]
+    return vectors * np.sqrt(np.maximum(0, values))[:, None, :]
+
+
+def _trajectory_errors(project, rows, inputs):
+    """Project the joint velocity and gravity fit covariance in SI units."""
+    fits = [project._drops[i] for i in project.data["_drop_index"]]
+    selected = (
+        rows.accepted.to_numpy(dtype=bool) if project.height_profile is None else None
+    )
+    root = _fit_factors(fits, selected)
     n = len(fits)
     columns = (2 * inputs.positions[:, None] + np.arange(2)).ravel()
     source = _Source("trajectory fits", True, inputs.scope)
@@ -369,7 +388,10 @@ def _height_error(project, inputs, rows, geometry):
             raise ValueError("Unknown setup session")
         for session in sorted(sessions):
             offset = _error(
-                setups.get(session), u.m, f"setup {session}", scope=inputs.scope
+                setups.get(session),
+                u.m,
+                f"setup {session}",
+                scope=(inputs.scope, f"setup {session}"),
             )
             if not offset.nominal.isscalar:
                 raise ValueError("Expected scalar setup errors")
@@ -396,7 +418,7 @@ def _height_error(project, inputs, rows, geometry):
         settings.profile_errors,
         u.uGal,
         "vertical profile",
-        scope=vertical._source_id,
+        scope=(vertical._source_id, "vertical profile"),
         size=len(powers),
     )
     design = target**powers - source[:, None] ** powers

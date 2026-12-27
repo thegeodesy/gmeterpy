@@ -7,6 +7,7 @@ import pytest
 import gmeterpy.units as u
 from gmeterpy.meters.gabl import FittedDrop, GABLFittedState, GABLProject
 from gmeterpy.models import VerticalGravityProfile
+from gmeterpy.uncertainty import QuantityState, SourceRegistry
 
 
 def test_detached_fit_and_reduction_tables(fitted_project):
@@ -91,3 +92,41 @@ def test_capture_does_not_run_custom_provider(fitted_project):
     assert calls == [1]
     assert state.corrections["c_custom"]["kind"] == "custom"
     assert state.contributions.c_custom.eq(0.5).all()
+
+
+def test_gabl_estimates_keep_input_roles_and_original_fit_columns(fitted_project):
+    profile = VerticalGravityProfile(
+        [0, -300], station="A", height_datum="mark", height_range=(0, 1.5)
+    )
+    full = fitted_project.transfer(
+        height=1.2 * u.m, profile=profile, height_datum="mark"
+    )
+    part = full.split("seance")[1].reprocess()
+    sources = SourceRegistry()
+    saved = QuantityState.capture(part.estimate().drop_gravity).restore(sources)
+    estimate = full.estimate()
+    restored = QuantityState.capture(estimate.drop_gravity).restore(sources)
+
+    position = estimate.drop_ids.index(part.estimate().drop_ids[0])
+    assert saved.uncertainty.missing
+    assert (saved[0] - restored[position]).uncertainty.std.value == 0
+    assert (saved[0] - restored[position + 1]).uncertainty.missing
+    assert (restored - estimate.drop_gravity).mean().uncertainty.std.value == 0
+
+
+def test_preserve_fit_basis_without_another_factorization(fitted_project, monkeypatch):
+    state = fitted_project.fitted_state()
+    before = fitted_project.estimate()
+    for record, basis in zip(fitted_project._drops, state.fit_basis, strict=True):
+        record._gabl_basis = basis.copy()
+
+    def forbidden(*args):
+        pytest.fail("A restored fit already has an uncertainty basis")
+
+    monkeypatch.setattr(np.linalg, "eigh", forbidden)
+    after = fitted_project.reprocess().estimate()
+    assert after.compare(before).uncertainty_budget.std.value == 0
+
+    state.fit_basis[0] *= 2
+    with pytest.raises(ValueError, match="basis"):
+        state._validate()
