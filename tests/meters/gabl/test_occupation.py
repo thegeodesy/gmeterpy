@@ -7,7 +7,7 @@ from hashlib import sha256
 import numpy as np
 import pandas as pd
 import pytest
-from astropy import units as u
+from thegeodesy import u
 
 from gmeterpy.io import read_prolet
 from gmeterpy.meters.freefall import FreeFallDrop
@@ -104,7 +104,7 @@ def test_transfer_preserves_fit_ids_and_effective_heights():
     )
     assert solution.fit_for(rows.id.iloc[0]).results["g0"] == rows.g.iloc[0]
     assert abs(
-        solution.correction_summary.sum() - solution.gravity.value
+        solution.correction_summary.sum() - solution.gravity.magnitude
     ) <= 8 * np.spacing(GRAVITY)
     solution.data["h_eff"] += 0.01
     with pytest.raises(ValueError, match="Recalculate"):

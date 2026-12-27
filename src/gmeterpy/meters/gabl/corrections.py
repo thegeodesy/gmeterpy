@@ -9,7 +9,7 @@ Use the drop index and coordinate columns of a fitted project. Here a
 short table stands in for the result of ``project.proc_drops()``.
 
 >>> import pandas as pd
->>> from astropy import units as u
+>>> from thegeodesy import u
 >>> from gmeterpy.meters.gabl import GABLProject
 >>> from gmeterpy.meters.gabl import corrections
 >>> epochs = pd.date_range("2020-06-01", periods=2, freq="30s")
@@ -22,7 +22,7 @@ short table stands in for the result of ``project.proc_drops()``.
 >>> project.set_correction("c_polar", corrections.polar_motion, **station)
 >>> project.metadata("c_tide")["earth_orientation"]["status"]
 'final'
->>> project.quantity("xp").unit == u.arcsec
+>>> project.quantity("xp").units == u.arcsec
 True
 >>> project.refresh_corrections("c_polar")
 >>> sorted(project.corrections)
@@ -33,8 +33,9 @@ from typing import NamedTuple
 
 import erfa
 import numpy as np
-from astropy import units as u
 from astropy.time import Time
+from thegeodesy import u
+from thegeodesy.metrology import magnitude_in
 
 from gmeterpy.models import Measurement
 from gmeterpy.models import ocean_loading as loading
@@ -57,11 +58,11 @@ def _vacuum(x, y):
 
 
 def _angle(name, angle, shape, limit):
-    if not angle.isscalar and angle.shape != shape:
+    values = magnitude_in(angle, u.deg)
+    if values.ndim != 0 and values.shape != shape:
         raise ValueError(f"Expected one {name} per drop or a scalar")
 
-    values = angle.to_value(u.deg)
-    if not np.isrealobj(values) or np.any(getattr(angle, "mask", False)):
+    if not np.isrealobj(values) or np.ma.is_masked(values):
         raise ValueError(f"Expected real, unmasked {name}")
 
     value = float(np.ravel(values)[0])
@@ -70,7 +71,6 @@ def _angle(name, angle, shape, limit):
     return value * u.deg
 
 
-@u.quantity_input(latitude=u.deg, longitude=u.deg, ellipsoidal_height=u.m)
 def _station(time, latitude, longitude, ellipsoidal_height):
     if (
         not isinstance(time, Time)
@@ -83,16 +83,16 @@ def _station(time, latitude, longitude, ellipsoidal_height):
     lat = _angle("latitude", latitude, time.shape, 90)
     lon = _angle("longitude", longitude, time.shape, 180)
 
-    height = ellipsoidal_height.to(u.m)
+    height = magnitude_in(ellipsoidal_height, u.m)
     if (
-        not height.isscalar
+        height.ndim != 0
         or not np.isrealobj(height)
-        or getattr(height, "mask", False)
-        or not np.isfinite(height.value)
+        or np.ma.is_masked(height)
+        or not np.isfinite(height)
     ):
         raise ValueError("Expected one finite ellipsoidal height for the station")
 
-    return lat, lon, height
+    return lat, lon, float(height) * u.m
 
 
 def solid_earth_tide(
@@ -111,10 +111,10 @@ def solid_earth_tide(
     time : astropy.time.Time
         Nonempty vector of UTC drop times. Repeated and unsorted times
         are allowed. Bind the observation index with ``time="time"``.
-    latitude, longitude : astropy.units.Quantity
+    latitude, longitude : pint.Quantity
         WGS84 geodetic angles, positive north (±90°) and east (±180°).
         Supply scalars or the constant drop columns ``lat`` and ``lon``.
-    ellipsoidal_height : astropy.units.Quantity
+    ellipsoidal_height : pint.Quantity
         Scalar WGS84 height of the observation point, from -500 to 5000 m.
         Supply it explicitly. The station elevation in ``height`` is used
         for air pressure and need not be an ellipsoidal height.
@@ -133,20 +133,18 @@ def solid_earth_tide(
     TypeError
         If a station coordinate is supplied without a unit.
     ValueError
-        For invalid or mixed coordinates, unsupported UTC epochs or
+        For incompatible units, mixed or invalid coordinates, invalid times or
         unavailable Earth orientation data under the selected policy.
-    astropy.units.UnitsError
-        If an angle or height has incompatible units.
     RuntimeError
         If the prediction fails or the input files change during use.
 
     Examples
     --------
-    >>> from astropy import units as u
+    >>> from thegeodesy import u
     >>> from astropy.time import Time
     >>> epochs = Time(["2020-06-01T12:00:00"], scale="utc")
     >>> tide = solid_earth_tide(epochs, 48 * u.deg, 15 * u.deg, 280 * u.m)
-    >>> tide.quantity.shape, tide.quantity.unit == u.uGal
+    >>> tide.quantity.shape, tide.quantity.units == u.uGal
     ((1,), True)
     """
     from gmeterpy.models import tides
@@ -157,7 +155,6 @@ def solid_earth_tide(
     )
 
 
-@u.quantity_input(latitude=u.deg, longitude=u.deg, elevation=u.m)
 def ocean_loading(
     time,
     latitude,
@@ -181,11 +178,11 @@ def ocean_loading(
     time : astropy.time.Time
         Nonempty vector of UTC drop epochs. Bind the observation index
         with ``time="time"``.
-    latitude, longitude : astropy.units.Quantity
+    latitude, longitude : pint.Quantity
         WGS84 geodetic latitude and east longitude, as scalars or the
         constant drop columns ``lat`` and ``lon``. Both must match the
         prepared station to within 1e-8 degrees.
-    elevation : astropy.units.Quantity
+    elevation : pint.Quantity
         Recorded station elevation, as a scalar or the ``height`` column.
         Each value must match the prepared record within 1e-5 m. When
         the record has no separate elevation, the sensor height above
@@ -220,10 +217,8 @@ def ocean_loading(
     ------
     TypeError
         If harmonics are missing or coordinates lack physical units.
-    astropy.units.UnitsError
-        If an angle or elevation has incompatible units.
     ValueError
-        If the geometry differs, the times are invalid, the selected
+        If units are incompatible, geometry differs, times are invalid, the
         UT1 series cannot cover the observations or the requested
         admittance mode is invalid or lacks its input waves.
     RuntimeError
@@ -262,7 +257,7 @@ def ocean_loading(
     lat = _angle("latitude", latitude, time.shape, 90)
     lon = _angle("longitude", longitude, time.shape, 180)
     if not np.allclose(
-        [lat.value, lon.value],
+        [lat.magnitude, lon.magnitude],
         [harmonics.latitude_deg, harmonics.longitude_deg],
         rtol=0,
         atol=1e-8,
@@ -272,11 +267,12 @@ def ocean_loading(
     expected = harmonics.recorded_elevation_m
     if expected is None:
         expected = harmonics.height_above_sea_m
+    elevation = magnitude_in(elevation, u.m)
     if (
         elevation.shape not in ((), time.shape)
         or not np.isrealobj(elevation)
-        or np.any(getattr(elevation, "mask", False))
-        or not np.allclose(elevation.to_value(u.m), expected, rtol=0, atol=1e-5)
+        or np.ma.is_masked(elevation)
+        or not np.allclose(elevation, expected, rtol=0, atol=1e-5)
     ):
         raise ValueError("Recorded elevation differs from the ocean loading solution")
 
@@ -301,10 +297,10 @@ def polar_motion(
     ----------
     time : astropy.time.Time
         Nonempty UTC vector in drop order, including repeated epochs.
-    latitude, longitude : astropy.units.Quantity
+    latitude, longitude : pint.Quantity
         WGS84 geodetic angles, positive north (±90°) and east (±180°).
         Supply scalars or the constant drop columns ``lat`` and ``lon``.
-    ellipsoidal_height : astropy.units.Quantity
+    ellipsoidal_height : pint.Quantity
         Scalar height of the observation point above the WGS84 ellipsoid.
         Supply it separately from the elevation used for pressure.
     earth_orientation : {'final', 'rapid', 'predicted'}, optional
@@ -324,10 +320,8 @@ def polar_motion(
     TypeError
         If a station coordinate is supplied without a unit.
     ValueError
-        For invalid or mixed coordinates, unsupported UTC epochs or
+        For incompatible units, mixed or invalid coordinates, invalid times or
         unavailable pole data under the selected policy.
-    astropy.units.UnitsError
-        If an angle or height has incompatible units.
     RuntimeError
         If an input file changes during use.
 
@@ -340,17 +334,15 @@ def polar_motion(
 
     Examples
     --------
-    >>> from astropy import units as u
+    >>> from thegeodesy import u
     >>> from astropy.time import Time
     >>> epochs = Time(["2020-06-01T12:00:00"], scale="utc")
     >>> pole = polar_motion(epochs, 48 * u.deg, 15 * u.deg, 280 * u.m)
-    >>> pole.correction.quantity.shape, pole.xp.quantity.unit == u.arcsec
+    >>> pole.correction.quantity.shape, pole.xp.quantity.units == u.arcsec
     ((1,), True)
     """
     lat, lon, height = _station(time, latitude, longitude, ellipsoidal_height)
-    x, y, z = erfa.gd2gc(
-        erfa.WGS84, lon.to_value(u.rad), lat.to_value(u.rad), height.value
-    )
+    x, y, z = erfa.gd2gc(erfa.WGS84, lon.m_as(u.rad), lat.m_as(u.rad), height.magnitude)
     geocentric_lat = np.arctan2(z, np.hypot(x, y)) * u.rad
     radius = np.linalg.norm([x, y, z]) * u.m
 
@@ -360,10 +352,10 @@ def polar_motion(
     )
     metadata = {
         **xp.metadata,
-        "latitude_deg": lat.value,
-        "longitude_deg": lon.value,
-        "ellipsoidal_height_m": height.value,
-        "geocentric_latitude_deg": geocentric_lat.to_value(u.deg),
-        "radius_m": radius.value,
+        "latitude_deg": float(lat.magnitude),
+        "longitude_deg": float(lon.magnitude),
+        "ellipsoidal_height_m": float(height.magnitude),
+        "geocentric_latitude_deg": float(geocentric_lat.m_as(u.deg)),
+        "radius_m": float(radius.magnitude),
     }
     return PolarMotion(Measurement(correction, metadata), xp, yp)

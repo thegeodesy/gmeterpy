@@ -54,9 +54,9 @@ def layered_revision():
 
 def _layered_revision(day, zero=None):
     """Four sessions across midnight with repeated bearings and series IDs."""
-    from astropy import units as u
+    from thegeodesy import u
+    from thegeodesy.metrology import Quantity
 
-    from gmeterpy import Quantity
     from gmeterpy.meters.gabl import UncertaintyInputs
     from gmeterpy.models import VerticalGravityProfile
 
@@ -103,8 +103,8 @@ def _layered_revision(day, zero=None):
     inputs = UncertaintyInputs(
         laser_scale=1,
         clock_scale=1,
-        barometer=0 * u.cds.mmHg,
-        baro_factor=0 * u.uGal / u.cds.mmHg,
+        barometer=0 * u.mmHg,
+        baro_factor=0 * u.uGal / u.mmHg,
         setup_errors=0 * u.m,
         profile_errors=[0] * u.uGal,
         corrections={
@@ -135,9 +135,9 @@ def layered_visits(layered_revision):
 @pytest.fixture
 def repeated_campaign():
     """Three independent visits with a single explicitly shared reference."""
-    from astropy import units as u
+    from thegeodesy import u
+    from thegeodesy.metrology import Quantity
 
-    from gmeterpy import Quantity
     from gmeterpy.analysis import AbsoluteOccupation, Occupations
 
     zero = Quantity(0 * u.uGal, uncertainty=2, name="reference")

@@ -9,9 +9,9 @@ from shutil import copyfile
 import numpy as np
 import pygtide
 import pytest
-from astropy import units as u
 from astropy.time import Time
 from astropy.utils import iers
+from thegeodesy import u
 
 from gmeterpy.models._earth_orientation import final_earth_orientation
 from gmeterpy.models.tides import _pygtide, solid_earth_tide
@@ -58,12 +58,12 @@ def test_source_change_replaces_worker(tmp_path, monkeypatch):
             != after.metadata["inputs_sha256"][key]
         )
 
-    assert np.max(np.abs(after.quantity.value - before.quantity.value)) > 1e-4
+    assert np.max(np.abs(after.quantity.magnitude - before.quantity.magnitude)) > 1e-4
     np.testing.assert_allclose(
-        after.quantity.value, reference.quantity.value, atol=2e-7, rtol=0
+        after.quantity.magnitude, reference.quantity.magnitude, atol=2e-7, rtol=0
     )
     np.testing.assert_array_equal(
-        _correction(tomorrow).quantity.value, following.quantity.value
+        _correction(tomorrow).quantity.magnitude, following.quantity.magnitude
     )
 
 
@@ -83,7 +83,7 @@ def test_installed_files_are_read_only(tmp_path, monkeypatch):
     try:
         result = _correction(Time("2020-06-01"))
         directory = _pygtide._worker.directory
-        assert result.quantity.value == pytest.approx(-76.64710036, abs=2e-6)
+        assert result.quantity.magnitude == pytest.approx(-76.64710036, abs=2e-6)
         assert not (data / "etpolut1.bin").exists()
         assert not (data / "etpolut1.dat").exists()
         assert (directory / "etpolut1.bin").is_file()
@@ -123,7 +123,7 @@ def test_worker_recovery():
     after = _correction(time)
 
     assert not worker.directory.exists()
-    assert before.quantity.value == after.quantity.value
+    assert before.quantity.magnitude == after.quantity.magnitude
 
 
 def test_unguarded_script_and_cleanup(tmp_path):

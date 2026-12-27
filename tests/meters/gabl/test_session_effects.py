@@ -5,9 +5,9 @@ from dataclasses import replace
 import numpy as np
 import pandas as pd
 import pytest
-from astropy import units as u
+from thegeodesy import u
+from thegeodesy.metrology import Quantity
 
-from gmeterpy import Quantity
 from gmeterpy.meters.gabl import GABLRevision
 
 
@@ -17,7 +17,7 @@ def test_session_rate_matches_full_design(layered_revision, tmp_path):
     d = GABLRevision.load(path).diagnostics()
     result = d.session_effects()
     assert result.trend_status == "estimated"
-    assert result.dof == 1 and result.slope.nominal.unit == u.uGal / u.h
+    assert result.dof == 1 and result.slope.nominal.units == u.uGal / u.h
     assert result.table.kind.tolist() == ["repeat", "repeat", "opposite"]
     assert result.table.start.tolist() == ["S0", "S1", "s"]
     assert result.table.end.tolist() == ["S2", "S3", "n"]
@@ -28,22 +28,29 @@ def test_session_rate_matches_full_design(layered_revision, tmp_path):
     hours = (rows.epoch - rows.epoch.min()) / pd.Timedelta(hours=1)
     design = np.column_stack([rows.bearing == "n", rows.bearing == "s", hours])
     y = rows.gravity_ugal.to_numpy() - rows.gravity_ugal.iloc[0]
-    root = np.linalg.cholesky(d.sessions.covariance().value)
+    root = np.linalg.cholesky(d.sessions.covariance().magnitude)
     x = np.linalg.solve(root, design)
     rhs = np.linalg.solve(root, y)
     beta, residuals, rank, _ = np.linalg.lstsq(x, rhs, rcond=None)
     assert rank == 3
     # The full design retains a large common zero that cancels in
     # the contrast fit. Allow for conditioning of the whitening solve.
-    assert result.slope.nominal.value == pytest.approx(beta[-1], rel=1e-10, abs=1e-10)
+    assert result.slope.nominal.magnitude == pytest.approx(
+        beta[-1], rel=1e-10, abs=1e-10
+    )
     assert result.chi_square == pytest.approx(residuals.item(), rel=1e-9, abs=1e-10)
     expected = np.linalg.solve(x.T @ x, [0, 0, 1])[-1]
-    assert result.slope.uncertainty.std.value**2 == pytest.approx(expected, rel=1e-10)
+    assert result.slope.uncertainty.std.magnitude**2 == pytest.approx(
+        expected, rel=1e-10
+    )
     raw = d.bearings.gravity[0] - d.bearings.gravity[1]
     assert raw.nominal == result.differences[2].nominal
     adjusted = raw - result.slope * (result.table.elapsed_h.iloc[2] * u.h)
-    assert (adjusted - result.adjusted[2]).uncertainty.std.value == 0
-    assert result.offsets.nominal.value.tolist() == result.sessions.offset_ugal.tolist()
+    assert (adjusted - result.adjusted[2]).uncertainty.std.magnitude == 0
+    assert (
+        result.offsets.nominal.magnitude.tolist()
+        == result.sessions.offset_ugal.tolist()
+    )
     table = result.table
     table.loc[0, "delta_ugal"] = 0
     assert result.table.delta_ugal.iloc[0] != 0
@@ -65,7 +72,7 @@ def test_nonoverlap_and_no_repeats(layered_revision):
     )
     single = one.diagnostics().session_effects()
     assert single.table.empty and single.differences is None
-    assert single.offsets.nominal.value.item() == 0
+    assert single.offsets.nominal.magnitude.item() == 0
 
 
 def test_unavailable_rate_does_not_invent_information(layered_revision, fitted_project):
@@ -96,4 +103,4 @@ def test_trend_with_different_precision_by_bearing(layered_revision):
     assert effects.trend_status == "estimated"
     # The second pair has 10^-18 times the weight of the first.
     expected = 2 / effects.table.elapsed_h.iloc[0]
-    assert effects.slope.nominal.value == pytest.approx(expected, rel=1e-14)
+    assert effects.slope.nominal.magnitude == pytest.approx(expected, rel=1e-14)

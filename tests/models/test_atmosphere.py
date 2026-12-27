@@ -6,8 +6,8 @@ Test atmospheric pressure correction.
 import os
 
 import numpy as np
+from thegeodesy import u
 
-import gmeterpy.units as u
 from gmeterpy.models.atmosphere import (
     atmospheric_pressure_correction,
     normal_pressure,
@@ -20,9 +20,9 @@ height, t_pressure, t_atm_corr = np.loadtxt(
     fname, usecols=(0, 1, 2), unpack=True, dtype=np.float32
 )
 
-height *= u.m
-t_pressure *= u.Pa
-t_atm_corr *= u.uGal
+height = height * u.m
+t_pressure = t_pressure * u.Pa
+t_atm_corr = t_atm_corr * u.uGal
 
 
 def test_normal_pressure():
@@ -31,12 +31,14 @@ def test_normal_pressure():
 
     assert isinstance(pressure, u.Quantity)
 
-    np.testing.assert_array_almost_equal(pressure.value, t_pressure.value, decimal=1)
+    np.testing.assert_array_almost_equal(
+        pressure.magnitude, t_pressure.magnitude, decimal=1
+    )
 
     # Numerical formula from IAGBN
-    t_pn_num = 101325 * (1 - 0.0065 * height.value / 288.15) ** 5.2559
+    t_pn_num = 101325 * (1 - 0.0065 * height.magnitude / 288.15) ** 5.2559
 
-    np.testing.assert_array_almost_equal(pressure.value, t_pn_num, decimal=1)
+    np.testing.assert_array_almost_equal(pressure.magnitude, t_pn_num, decimal=1)
 
 
 def test_atmospheric_pressure_corrections():
@@ -48,14 +50,16 @@ def test_atmospheric_pressure_corrections():
 
     assert isinstance(atm_corr, u.Quantity)
 
-    np.testing.assert_array_almost_equal(atm_corr.value, t_atm_corr.value, decimal=1)
+    np.testing.assert_array_almost_equal(
+        atm_corr.magnitude, t_atm_corr.magnitude, decimal=1
+    )
 
 
 def test_barometer_scale_and_pressure_units():
     """At sea level an excess of 100 Pa gives +0.3 µGal at the default scale."""
     observed = np.array([101225, 101325, 101425]) * u.Pa
     station = 0 * u.km
-    mercury = u.cds.mmHg
+    mercury = u.mmHg
     factor = 0.3 * u.uGal / u.mbar
 
     standard = atmospheric_pressure_correction(station, observed)
@@ -66,5 +70,5 @@ def test_barometer_scale_and_pressure_units():
     # Conversion roundoff at 10^5 Pa before subtracting the reference.
     for correction in (standard, converted):
         np.testing.assert_allclose(
-            correction.to_value(u.uGal), [-0.3, 0, 0.3], atol=1e-12, rtol=0
+            correction.m_as(u.uGal), [-0.3, 0, 0.3], atol=1e-12, rtol=0
         )

@@ -4,14 +4,14 @@ from dataclasses import replace
 
 import numpy as np
 import pytest
-from astropy import units as u
 from numpy.testing import assert_allclose
+from thegeodesy import u
+from thegeodesy.metrology import Quantity
 
 from gmeterpy.analysis import transfer_traverse
 from gmeterpy.meters.scintrex import ScaleCalibration, calibrate_traverse
 from gmeterpy.models import VerticalGravityProfile
 from gmeterpy.survey import RelativeTraverse
-from gmeterpy.uncertainty import Quantity
 
 
 @pytest.fixture
@@ -49,12 +49,12 @@ def test_basis_and_correlation(record):
     assert corrected.traverse is item
     # A 19 µGal interval with two independent 2 µGal reading errors.
     change = corrected.values[1] - corrected.values[0]
-    assert_allclose(change.nominal.value, 1.02 * 19, atol=1e-9, rtol=0)
+    assert_allclose(change.nominal.magnitude, 1.02 * 19, atol=1e-9, rtol=0)
     assert_allclose(
-        change.uncertainty.std.value, np.hypot(np.sqrt(2) * 2 * 1.02, 0.019)
+        change.uncertainty.std.magnitude, np.hypot(np.sqrt(2) * 2 * 1.02, 0.019)
     )
     assert_allclose(
-        (corrected.values - apply(item, cert).values).uncertainty.std.value, 0
+        (corrected.values - apply(item, cert).values).uncertainty.std.magnitude, 0
     )
     unknown = apply(item, replace(cert, factor=Quantity(1)))
     assert unknown.values.uncertainty.missing
@@ -76,7 +76,9 @@ def test_scale_before_transfer(record):
         height_datum="mark",
     )
     result = calibrate_traverse(levels, [cert], configuration="field")
-    assert_allclose((result.values - apply(item, cert).values).nominal.value, -150.0)
+    assert_allclose(
+        (result.values - apply(item, cert).values).nominal.magnitude, -150.0
+    )
     with pytest.raises(ValueError, match="uncalibrated"):
         apply(result, cert)
     with pytest.raises(ValueError, match="geometry"):

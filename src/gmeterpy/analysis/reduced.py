@@ -5,10 +5,10 @@ from numbers import Integral
 
 import numpy as np
 import pandas as pd
-from astropy import units as u
+from thegeodesy import u
+from thegeodesy.metrology import Quantity
 
 from gmeterpy.survey.relative import _label
-from gmeterpy.uncertainty import Quantity
 
 from .differences import _GravitySeries
 from .loop_differences import LoopTies, _standard_errors
@@ -27,11 +27,11 @@ class RelativeTieBlock(_GravitySeries):
         separately loses any meter zero shared between them.
     pairs : iterable of (str, str)
         Start and end mark for each entry of ``gravity``.
-    gravity : gmeterpy.Quantity
+    gravity : thegeodesy.metrology.Quantity
         Vector of end-minus-start accelerations. Use the same source
         quantities across blocks to retain shared terms. Full covariance
         must be available for adjustment.
-    height : astropy.units.Quantity
+    height : pint.Quantity
         Common nominal reporting height above the local origins.
     height_datum, tide_system : str
         Local height datum and declared tide system.
@@ -79,12 +79,12 @@ class RelativeTieBlock(_GravitySeries):
         object.__setattr__(self, "state", tuple(_label(x, "state") for x in self.state))
         if (
             not isinstance(self.height, u.Quantity)
-            or not self.height.isscalar
-            or not np.isfinite(self.height.value)
+            or self.height.ndim != 0
+            or not np.isfinite(self.height.magnitude)
         ):
             raise ValueError("Specify one finite reporting height")
-        height = self.height.to(u.m)
-        height.flags.writeable = False
+        height = self.height.to(u.m).copy()
+        height.magnitude.setflags(write=False)
         object.__setattr__(self, "height", height)
 
         pairs = []
@@ -169,7 +169,7 @@ class RelativeTieBlock(_GravitySeries):
     def table(self):
         """Detached input differences in µGal and their marginal standard uncertainties."""
         return pd.DataFrame(self.pairs, columns=["start", "end"]).assign(
-            delta_ugal=self.gravity.nominal.value,
+            delta_ugal=self.gravity.nominal.magnitude,
             std_ugal=_standard_errors(self.gravity),
         )
 
@@ -185,9 +185,13 @@ def _validate_blocks(items, blocks, epoch):
         level = items[0].levels
         tide = items[0].traverse.tide_system
         datum = level.height_datum
-        height = level.height.nominal.value
+        height = level.height.nominal.magnitude
     else:
-        tide, datum, height = first.tide_system, first.height_datum, first.height.value
+        tide, datum, height = (
+            first.tide_system,
+            first.height_datum,
+            first.height.magnitude,
+        )
     states = set()
     ids = set()
     sources = set()
@@ -207,7 +211,7 @@ def _validate_blocks(items, blocks, epoch):
             or b.height_datum != datum
             or b.tide_system != tide
             or not np.isclose(
-                b.height.value, height, rtol=4 * np.finfo(float).eps, atol=0
+                b.height.magnitude, height, rtol=4 * np.finfo(float).eps, atol=0
             )
         ):
             raise ValueError("Check tie epoch, height, datum and tide system")
@@ -236,7 +240,7 @@ def _append_ties(blocks, points, terms, frames, values, reference):
             pd.DataFrame(block.pairs, columns=["start", "end"]).assign(
                 block=block.name,
                 id=[f"tie:{block.name}:{i}" for i in range(n)],
-                observed_ugal=block.gravity.nominal.value,
+                observed_ugal=block.gravity.nominal.magnitude,
             )
         )
         values.extend(block.gravity[i] for i in range(n))

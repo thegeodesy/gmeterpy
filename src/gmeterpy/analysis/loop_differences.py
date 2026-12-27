@@ -8,10 +8,9 @@ from typing import TYPE_CHECKING
 
 import numpy as np
 import pandas as pd
-from astropy import units as u
 from scipy import sparse
-
-from gmeterpy.uncertainty import Quantity, propagate
+from thegeodesy import u
+from thegeodesy.metrology import Quantity, propagate
 
 from .differences import _directed_differences, _GravitySeries
 
@@ -22,11 +21,11 @@ if TYPE_CHECKING:
 def _standard_errors(vector):
     """Retain an unknown standard uncertainty as missing in summary tables."""
     if not vector.uncertainty.missing:
-        return vector.uncertainty.std.value
+        return vector.uncertainty.std.magnitude
     return [
         np.nan
         if vector[i].uncertainty.missing
-        else float(vector[i].uncertainty.std.value)
+        else float(vector[i].uncertainty.std.magnitude)
         for i in range(vector.nominal.size)
     ]
 
@@ -66,7 +65,7 @@ class LoopTies(_GravitySeries):
             heights = rows.groupby("point").height_m.first()
             for endpoint in ("start", "end"):
                 table[endpoint + "_m"] = table[endpoint].map(heights)
-        table["delta_ugal"] = self.gravity.nominal.value
+        table["delta_ugal"] = self.gravity.nominal.magnitude
         table["std_ugal"] = _standard_errors(self.gravity)
         return table
 
@@ -140,7 +139,7 @@ class LoopClosures:
 
         Returns
         -------
-        astropy.units.Quantity
+        pint.Quantity
             Joint covariance in µGal², shape (c, c) for c contrasts.
             An empty matrix means there is no independent check.
 
@@ -225,13 +224,13 @@ def _closures(fit):
     adjusted = raw
     if fit.drift_rate is not None:
         adjusted = raw - fit.drift_rate * (intervals * u.h)
-    table["raw_ugal"] = raw.nominal.value
+    table["raw_ugal"] = raw.nominal.magnitude
     table["raw_std_ugal"] = _standard_errors(raw)
-    table["return_ugal"] = adjusted.nominal.value
+    table["return_ugal"] = adjusted.nominal.magnitude
     table["return_std_ugal"] = _standard_errors(adjusted)
     closures = None
     if len(basis):
         closures = propagate(
-            basis @ raw.nominal.value * u.uGal, (raw, sparse.csr_matrix(basis))
+            basis @ raw.nominal.magnitude * u.uGal, (raw, sparse.csr_matrix(basis))
         )
     return LoopClosures(fit, raw, adjusted, closures, table, basis)

@@ -10,9 +10,9 @@ from unittest.mock import patch
 import numpy as np
 import pandas as pd
 import pytest
-from astropy import units as u
 from astropy.time import Time
 from astropy.utils import iers
+from thegeodesy import u
 
 from gmeterpy.cli import gabl, otl
 from gmeterpy.io import read_blq
@@ -500,7 +500,7 @@ def test_plot_mean_residuals_in_nanometres(tmp_path, short_session, model):
     # Reconstruct the two accepted trajectories independently of get_residuals.
     fits = [project.fit_for((tmp_path.name, 1, nn)) for nn in (1, 3)]
     residuals_m = [fit.model.distance - fit.stats_results.fittedvalues for fit in fits]
-    expected_nm = (np.mean(residuals_m, axis=0) * u.m).to_value(u.nm)
+    expected_nm = (np.mean(residuals_m, axis=0) * u.m).m_as(u.nm)
 
     ((name, figure),) = project.plot_residuals()
 
@@ -948,11 +948,11 @@ def test_resume_trimmed_native_fits_after_moving_inputs(tmp_path, short_session,
     assert (
         working.corrections["c_tide"][0].attrs == project.corrections["c_tide"][0].attrs
     )
-    updated = restored.revise_pressure(751 * u.cds.mmHg, reason="Replacement")
-    expected = original.revise_pressure(751 * u.cds.mmHg, reason="Replacement")
+    updated = restored.revise_pressure(751 * u.mmHg, reason="Replacement")
+    expected = original.revise_pressure(751 * u.mmHg, reason="Replacement")
     assert updated.gravity == expected.gravity
     assert (
-        updated.estimate().compare(expected.estimate()).uncertainty_budget.std.value
+        updated.estimate().compare(expected.estimate()).uncertainty_budget.std.magnitude
         == 0
     )
 
@@ -1110,7 +1110,7 @@ def test_reprocess_reports_pressure_in_native_units(
         ellipsoidal_height=280,
     )
     revised = original.copy()
-    pressure = revised.quantity("pres") + 2 * u.cds.mmHg
+    pressure = revised.quantity("pres") + 2 * u.mmHg
 
     revised.add_quantity_column("pres", pressure.to(u.hPa))
     revised.reprocess()
@@ -1122,7 +1122,7 @@ def test_reprocess_reports_pressure_in_native_units(
         - original.occupation.final.g_result.item()
     )
     assert change == pytest.approx(0.6, rel=0, abs=1e-6)
-    assert revised.quantity("pres").unit == u.hPa
+    assert revised.quantity("pres").units == u.hPa
     assert revised.group_means.pres.item() == pytest.approx(752, rel=0, abs=1e-12)
 
     monkeypatch.chdir(tmp_path)
@@ -1175,7 +1175,7 @@ def test_revised_pressure_matches_fresh_occupation(tmp_path, monkeypatch, model)
     fits = revised.get_drops(accepted=False)
     monkeypatch.chdir(tmp_path)
 
-    revised.add_quantity_column("pres", replacement * u.cds.mmHg)
+    revised.add_quantity_column("pres", replacement * u.mmHg)
     assert revised.occupation is None
     assert revised.drop_contributions is None
     assert revised.correction_summary is None
@@ -1534,7 +1534,7 @@ def test_cli_reports_with_and_without_ocean_loading(tmp_path):
     # Each report rounds gravity independently to 0.01 µGal.
     epochs = Time(["2025-01-01T" + clock for clock in loaded.time], scale="utc")
     site = read_blq(blq).gravity_harmonics()
-    expected = ocean_loading(epochs, site, admittance="full").quantity.value
+    expected = ocean_loading(epochs, site, admittance="full").quantity.magnitude
     np.testing.assert_allclose(loaded.c_ocean, expected, atol=0.005, rtol=0)
     np.testing.assert_allclose(
         loaded.g_result - baseline.g_result, expected, atol=0.01, rtol=0
@@ -1682,7 +1682,7 @@ def test_cli_expands_blq_once_per_drop(
     (project,) = reports
     expected = ocean_loading(project.time, station, admittance=mode).quantity
     rows = project.data
-    np.testing.assert_allclose(rows.c_ocean, expected.value, atol=1e-12, rtol=0)
+    np.testing.assert_allclose(rows.c_ocean, expected.magnitude, atol=1e-12, rtol=0)
     total = rows.g + rows.c_polar + rows.c_vac + rows.c_atm + rows.c_dop
     np.testing.assert_array_equal(rows.g_result, total + rows.c_tide + rows.c_ocean)
     assert project.corrections["c_ocean"][1]["earth_orientation"] == "rapid"
@@ -1697,7 +1697,9 @@ def test_cli_expands_blq_once_per_drop(
     assert ("Ssa inferred" in output) == (mode == "full")
 
     project.refresh_corrections("c_ocean")
-    np.testing.assert_allclose(project.data.c_ocean, expected.value, atol=1e-12, rtol=0)
+    np.testing.assert_allclose(
+        project.data.c_ocean, expected.magnitude, atol=1e-12, rtol=0
+    )
 
 
 @pytest.fixture
@@ -1871,7 +1873,7 @@ def test_cli_eot20_to_gabl_occupation(
     # including attraction), pyTMD 3.1.0 and IERS B from astropy-iers-data
     # 0.2026.12.21.0.35.56.
     epochs = Time(utc.to_numpy(), scale="utc")
-    ocean = ocean_loading(epochs, station, admittance=mode).quantity.to_value(u.uGal)
+    ocean = ocean_loading(epochs, station, admittance=mode).quantity.m_as(u.uGal)
     np.testing.assert_allclose(rows.c_ocean, ocean, atol=1e-12, rtol=0)
     np.testing.assert_allclose(rows.c_ocean.iloc[[0, -1]], endpoints, atol=2e-9, rtol=0)
 

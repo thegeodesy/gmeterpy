@@ -14,8 +14,8 @@ array of global coefficients for every wave.
 from numbers import Integral
 
 import numpy as np
-from astropy import units as u
 from scipy.fft import irfft
+from thegeodesy import u
 
 from ._response import gravity_response
 
@@ -91,7 +91,7 @@ def surface_kernel(latitude, longitude, lat, lon, response):
     All angles are in radians. The returned values still need the cell
     areas, including the two half cells on grids that repeat Greenwich.
     """
-    factors = response.total.to_value(u.uGal / u.cm) * (2 * response.degree + 1)
+    factors = response.total.m_as(u.uGal / u.cm) * (2 * response.degree + 1)
     orders = _orders(latitude, lat, factors)
     return _synthesize(orders, longitude, lon, response.degree)
 
@@ -102,7 +102,7 @@ def direct_kernel(latitude, longitude, lat, lon, response):
     Keep real Fourier orders instead of another full global grid. The
     Clenshaw recurrence needs only one latitude strip of working memory.
     """
-    factors = response.direct.to_value(u.uGal / u.cm) * (2 * response.degree + 1)
+    factors = response.direct.m_as(u.uGal / u.cm) * (2 * response.degree + 1)
     orders = np.empty((latitude.size, factors.size))
     for start in range(0, latitude.size, 96):
         rows = slice(start, start + 96)

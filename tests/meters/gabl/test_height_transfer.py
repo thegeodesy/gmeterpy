@@ -5,7 +5,7 @@ import json
 import numpy as np
 import pandas as pd
 import pytest
-from astropy import units as u
+from thegeodesy import u
 
 from gmeterpy.meters.gabl import GABLProject
 from gmeterpy.models import VerticalGravityProfile
@@ -85,7 +85,7 @@ def test_transfer_recomputes_weights_and_keeps_source_data():
     expected = (-29 * 12 - 10 * 101) / 113
     np.testing.assert_allclose(
         [
-            solution.gravity.value,
+            solution.gravity.magnitude,
             rows.contribution.sum(),
             solution.correction_summary.sum(),
         ],
@@ -115,7 +115,7 @@ def test_retarget_and_reprocess_always_start_at_original_heights():
     project = occupation()
     project.add_quantity_column("h_eff", project.data.h_eff.to_numpy() * 100 * u.cm)
     project.set_correction(
-        "c_atm", lambda pressure: (pressure.value - 750) * 0.3, pressure="pres"
+        "c_atm", lambda pressure: (pressure.magnitude - 750) * 0.3, pressure="pres"
     )
     project.reprocess()
     vertical = profile((1e12, -340, 12), height_range=(0, 1.3))
@@ -132,7 +132,7 @@ def test_retarget_and_reprocess_always_start_at_original_heights():
     assert lower.drop_contributions.c_height.iloc[0] == 0
 
     for item in (project, solution):
-        item.add_quantity_column("pres", np.array([752] * 7 + [760]) * u.cds.mmHg)
+        item.add_quantity_column("pres", np.array([752] * 7 + [760]) * u.mmHg)
         assert item.gravity is None
         item.reprocess(reject_by="azimuth", sigma=1.5)
     fresh = project.transfer(height=1.3 * u.m, profile=vertical)

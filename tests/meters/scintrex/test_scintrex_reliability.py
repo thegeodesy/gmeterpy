@@ -4,9 +4,9 @@ from dataclasses import replace
 
 import numpy as np
 import pytest
-from astropy import units as u
 from numpy.testing import assert_allclose, assert_array_equal
 from scipy.stats import chi2, norm
+from thegeodesy import u
 
 from gmeterpy.analysis import (
     NetworkRevision,
@@ -35,21 +35,22 @@ def test_invisible_shift_and_detection(prepared):
     assert_allclose(norm.sf(z - mu) + norm.sf(z + mu), 0.8, atol=1e-12)
     partial = study.bias(table.id[1], 0.009 * u.mGal)
     assert (
-        partial.observable and partial.detectable.value < table.detectable_ugal.iloc[1]
+        partial.observable
+        and partial.detectable.magnitude < table.detectable_ugal.iloc[1]
     )
-    assert_allclose(partial.residual_change.value, [0, 4.5, -4.5, 0], atol=1e-12)
-    assert_allclose(partial.tie_change.value, 4.5)
+    assert_allclose(partial.residual_change.magnitude, [0, 4.5, -4.5, 0], atol=1e-12)
+    assert_allclose(partial.tie_change.magnitude, 4.5)
 
     all_b = study.bias(table.loc[table.point == "B", "id"], 9 * u.uGal)
-    assert not all_b.observable and np.isinf(all_b.detectable.value)
-    assert_allclose(all_b.tie_change.value, 9)
-    assert_allclose(all_b.residual_change.value, 0, atol=1e-13)
+    assert not all_b.observable and np.isinf(all_b.detectable.magnitude)
+    assert_allclose(all_b.tie_change.magnitude, 9)
+    assert_allclose(all_b.residual_change.magnitude, 0, atol=1e-13)
     trial = MODEL.adjust([prepared("ABBA", [0, 18, 20, 0])], epoch="week")
     assert_allclose(
-        trial.residuals.nominal.value, fit.residuals.nominal.value, atol=1e-8
+        trial.residuals.nominal.magnitude, fit.residuals.nominal.magnitude, atol=1e-8
     )
     assert_allclose(
-        (trial.ties().gravity - fit.ties().gravity).nominal.value, 9, atol=1e-8
+        (trial.ties().gravity - fit.ties().gravity).nominal.magnitude, 9, atol=1e-8
     )
     assert_allclose(
         network_reliability(fit, ("B", "A")).table.influence, -table.influence
@@ -74,11 +75,11 @@ def test_visibility_is_independent_of_precision(prepared, meter, sigma):
 
     common = study.bias(ids, 9 * u.uGal)
 
-    assert not common.observable and np.isinf(common.detectable.value)
+    assert not common.observable and np.isinf(common.detectable.magnitude)
     assert common.redundancy == 0
-    assert_array_equal(common.residual_change.value, np.zeros(4))
+    assert_array_equal(common.residual_change.magnitude, np.zeros(4))
     # Allow for the loss of precision in the weighted gain at 1:10^6.
-    assert_allclose(common.tie_change.value, 9, atol=1e-7, rtol=0)
+    assert_allclose(common.tie_change.magnitude, 9, atol=1e-7, rtol=0)
     assert study.bias(ids.iloc[0], 9 * u.uGal).observable
 
 
@@ -111,11 +112,11 @@ def test_correlated_response_and_reduced_inputs(prepared):
     assert_allclose(study.table.redundancy, np.diag(q) / np.diag(w), atol=1e-11)
     assert_allclose(
         study.table.score,
-        w @ fit.residuals.nominal.value / np.sqrt(np.diag(q)),
+        w @ fit.residuals.nominal.magnitude / np.sqrt(np.diag(q)),
         atol=1e-10,
     )
     assert_allclose(study.table.influence, gain[0], atol=1e-12)
-    assert_allclose(study.bias("tie:B:0", 1 * u.uGal).tie_change.value, gain[0, -1])
+    assert_allclose(study.bias("tie:B:0", 1 * u.uGal).tie_change.magnitude, gain[0, -1])
     assert_allclose(np.trace(np.linalg.solve(w, q)), fit.dof)
 
 
@@ -145,7 +146,7 @@ def test_estimated_trial_review_and_replay(prepared):
     with pytest.raises(ValueError, match="first"):
         problem.working_covariance()
     base = NetworkRevision.start([a, b], model=MODEL, epoch="week", reason="Physical")
-    original = base.fit.parameters.nominal.value.copy()
+    original = base.fit.parameters.nominal.magnitude.copy()
     trial = base.revise(model=model, reason="Estimate on retained readings")
     fit = trial.fit
     assert (
@@ -157,27 +158,27 @@ def test_estimated_trial_review_and_replay(prepared):
     w = np.linalg.inv(fit.problem.working_covariance())
     gain = np.linalg.solve(x.T @ w @ x, x.T @ w)
     assert_allclose(
-        fit.conditional_covariance().value, np.linalg.inv(x.T @ w @ x), atol=1e-10
+        fit.conditional_covariance().magnitude, np.linalg.inv(x.T @ w @ x), atol=1e-10
     )
-    assert_allclose(fit.covariance().value, gain @ gain.T, atol=1e-11)
+    assert_allclose(fit.covariance().magnitude, gain @ gain.T, atol=1e-11)
     assert_allclose(
-        trial.compare(base).covariance().value,
+        trial.compare(base).covariance().magnitude,
         [[np.sum((gain[0] - np.linalg.pinv(x)[0]) ** 2)]],
         atol=1e-12,
     )
-    assert_array_equal(base.fit.parameters.nominal.value, original)
+    assert_array_equal(base.fit.parameters.nominal.magnitude, original)
     with pytest.raises(ValueError, match="trial"):
         base.fit.conditional_covariance()
     edited = trial.revise(reject=a.traverse.readings.ids[1], reason="first selection")
     replay = NetworkRevision.replay([b, a], edited.recipe())
     assert_allclose(
-        replay.fit.parameters.nominal.value,
-        edited.fit.parameters.nominal.value,
+        replay.fit.parameters.nominal.magnitude,
+        edited.fit.parameters.nominal.magnitude,
         atol=1e-10,
     )
     assert_allclose(
-        replay.compare(base).covariance().value,
-        edited.compare(base).covariance().value,
+        replay.compare(base).covariance().magnitude,
+        edited.compare(base).covariance().magnitude,
         atol=1e-11,
     )
     assert not np.allclose(

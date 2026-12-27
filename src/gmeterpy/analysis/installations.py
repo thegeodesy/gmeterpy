@@ -5,8 +5,7 @@ from dataclasses import dataclass
 import numpy as np
 import pandas as pd
 from scipy.linalg import qr
-
-from gmeterpy.uncertainty import Quantity
+from thegeodesy.metrology import Quantity
 
 from ._linear import transform
 from .diagnostics import _inventory
@@ -138,14 +137,14 @@ def _study(problem, data):
         anchors = data.assign(row=idx).groupby("point").row.transform("first")
         centred = problem.values[idx] - problem.values[anchors.to_numpy()]
         raw = transform(pairs @ averages[:, idx], centred)
-        returns["delta_ugal"] = raw.nominal.value
+        returns["delta_ugal"] = raw.nominal.magnitude
         returns["std_ugal"] = _standard_errors(raw)
     if len(basis):
         closures = transform(basis, raw)
         if not closures.uncertainty.missing:
             q = offsets @ offsets.T
-            c = closures.nominal.value
-            known = closures.covariance(closures).value
+            c = closures.nominal.magnitude
+            known = closures.covariance(closures).magnitude
             variance = (
                 c @ np.linalg.solve(q, c) - np.trace(np.linalg.solve(q, known))
             ) / len(c)

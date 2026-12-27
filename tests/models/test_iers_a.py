@@ -6,9 +6,10 @@ from pathlib import Path
 
 import numpy as np
 import pytest
-from astropy import units as u
+from astropy import units as astro_units
 from astropy.time import Time
 from astropy.utils import iers
+from thegeodesy import u
 
 from gmeterpy.models._earth_orientation import final_earth_orientation
 from gmeterpy.models.ocean_loading import OceanLoadingHarmonics, ocean_loading
@@ -41,18 +42,19 @@ def bulletin(tmp_path, monkeypatch):
     # row. UT1 becomes predictive one day earlier than the pole coordinates.
     final = iers.IERS_B(
         {
-            "MJD": np.arange(58996, 59001) * u.day,
-            "PM_x": np.full(5, 0.12) * u.arcsec,
-            "PM_y": np.full(5, 0.32) * u.arcsec,
-            "UT1_UTC": np.full(5, -0.25) * u.s,
+            "MJD": np.arange(58996, 59001) * astro_units.day,
+            "PM_x": np.full(5, 0.12) * astro_units.arcsec,
+            "PM_y": np.full(5, 0.32) * astro_units.arcsec,
+            "UT1_UTC": np.full(5, -0.25) * astro_units.s,
         }
     )
     extension = iers.IERS_A(
         {
-            "MJD": np.arange(59000, 59007) * u.day,
-            "PM_x_A": [0.9, 0.14, 0.16, 0.18, 0.20, 0.22, 0.24] * u.arcsec,
-            "PM_y_A": [0.9, 0.30, 0.28, 0.26, 0.24, 0.22, 0.20] * u.arcsec,
-            "UT1_UTC_A": [0.5, -0.251, -0.252, -0.253, -0.254, -0.255, -0.256] * u.s,
+            "MJD": np.arange(59000, 59007) * astro_units.day,
+            "PM_x_A": [0.9, 0.14, 0.16, 0.18, 0.20, 0.22, 0.24] * astro_units.arcsec,
+            "PM_y_A": [0.9, 0.30, 0.28, 0.26, 0.24, 0.22, 0.20] * astro_units.arcsec,
+            "UT1_UTC_A": [0.5, -0.251, -0.252, -0.253, -0.254, -0.255, -0.256]
+            * astro_units.s,
             "PolPMFlag_A": list("IIIIPPP"),
             "UT1Flag_A": list("IIIPPPP"),
         }
@@ -99,8 +101,8 @@ def test_mixed_pole_intervals(bulletin):
     x, y, status = get_polar_motion(epochs, True, earth_orientation="predicted")
 
     assert status == ["IERS_A_PREDICTION", "IERS_B", "IERS_A", "IERS_A_PREDICTION"]
-    np.testing.assert_allclose(x.quantity.value, [[0.19, 0.12], [0.13, 0.19]])
-    np.testing.assert_allclose(y.quantity.value, [[0.25, 0.32], [0.31, 0.25]])
+    np.testing.assert_allclose(x.quantity.magnitude, [[0.19, 0.12], [0.13, 0.19]])
+    np.testing.assert_allclose(y.quantity.magnitude, [[0.25, 0.32], [0.31, 0.25]])
     assert x.metadata == y.metadata
     assert x.metadata["earth_orientation"]["status"] == "predicted"
     assert (
@@ -109,7 +111,9 @@ def test_mixed_pole_intervals(bulletin):
     )
 
     transition = Time(59003, format="mjd")
-    before = get_polar_motion(transition - 1 * u.ns, True, earth_orientation="rapid")
+    before = get_polar_motion(
+        transition - 1 * astro_units.ns, True, earth_orientation="rapid"
+    )
     assert before[2] == ["IERS_A"]
     with pytest.raises(ValueError, match="rapid"):
         get_polar_motion(transition, earth_orientation="rapid")
@@ -139,7 +143,7 @@ def test_ocean_uses_bracketing_ut1_values_across_bulletins(bulletin):
     result = _ocean(times, earth_orientation="predicted")
     rapid = _ocean(times[2], earth_orientation="rapid")
 
-    np.testing.assert_allclose(result.quantity.value, expected, atol=1e-10, rtol=0)
+    np.testing.assert_allclose(result.quantity.magnitude, expected, atol=1e-10, rtol=0)
     assert result.metadata["earth_orientation"]["status"] == "predicted"
     assert rapid.metadata["earth_orientation"]["status"] == "rapid"
     assert result.quantity[2] == rapid.quantity
@@ -180,7 +184,7 @@ def test_full_spectrum_uses_selected_ut1_and_independent_tt(bulletin):
         times, station, earth_orientation="predicted", admittance="full"
     )
 
-    np.testing.assert_allclose(result.quantity.value, expected, atol=2e-9, rtol=0)
+    np.testing.assert_allclose(result.quantity.magnitude, expected, atol=2e-9, rtol=0)
     assert result.metadata["earth_orientation"]["status"] == "predicted"
     assert set(result.metadata["inputs_sha256"]) == {
         "iers_b",
@@ -240,7 +244,7 @@ def test_updated_predictions_reach_eterna(bulletin):
     reference = _tide(hours, longitude=12 + shift / 240, earth_orientation="predicted")
     assert _pygtide._worker is worker
 
-    bulletin["UT1_UTC_A"][4] += shift * u.s
+    bulletin["UT1_UTC_A"][4] += shift * astro_units.s
     Path(iers.IERS_A_FILE).write_text("revised prediction")
     after = _tide(hours, earth_orientation="predicted")
 
@@ -250,16 +254,16 @@ def test_updated_predictions_reach_eterna(bulletin):
             before.metadata["inputs_sha256"][key]
             != after.metadata["inputs_sha256"][key]
         )
-    assert np.max(np.abs(after.quantity.value - before.quantity.value)) > 1e-4
+    assert np.max(np.abs(after.quantity.magnitude - before.quantity.magnitude)) > 1e-4
     np.testing.assert_allclose(
-        after.quantity.value, reference.quantity.value, atol=2e-7, rtol=0
+        after.quantity.magnitude, reference.quantity.magnitude, atol=2e-7, rtol=0
     )
 
 
 @pytest.mark.parametrize("model", [get_polar_motion, _tide, _ocean])
 def test_last_prediction_is_an_endpoint(bulletin, model):
     end = Time(59006, format="mjd")
-    model(end - 1 * u.s, earth_orientation="predicted")
+    model(end - 1 * astro_units.s, earth_orientation="predicted")
 
     with pytest.raises(ValueError, match="predicted"):
         model(end, earth_orientation="predicted")
@@ -268,8 +272,8 @@ def test_last_prediction_is_an_endpoint(bulletin, model):
 @pytest.mark.parametrize(
     ("column", "index", "value", "message"),
     [
-        ("MJD", 1, 59002 * u.day, "consecutive"),
-        ("UT1_UTC_A", 3, np.nan * u.s, "UT1_UTC_A"),
+        ("MJD", 1, 59002 * astro_units.day, "consecutive"),
+        ("UT1_UTC_A", 3, np.nan * astro_units.s, "UT1_UTC_A"),
         ("PolPMFlag_A", 2, "?", "PolPMFlag_A"),
         ("PolPMFlag_A", 1, "P", "follow predictions"),
     ],
@@ -297,8 +301,8 @@ def test_installed_predictions(monkeypatch):
     assert status == ["IERS_A_PREDICTION"]
     for value, reference in zip((x, y), expected, strict=True):
         np.testing.assert_allclose(
-            value.quantity.value, reference.to_value(u.arcsec), atol=1e-12
+            value.quantity.magnitude, reference.to_value(astro_units.arcsec), atol=1e-12
         )
     assert tide.metadata["earth_orientation"]["status"] == "predicted"
-    assert np.isfinite(tide.quantity.value)
+    assert np.isfinite(tide.quantity.magnitude)
     assert _pygtide._worker.table.ut1_utc[-1] == source["UT1_UTC_A"][-1].value

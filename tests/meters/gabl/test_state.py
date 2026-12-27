@@ -3,11 +3,11 @@
 import numpy as np
 import pandas as pd
 import pytest
+from thegeodesy import u
+from thegeodesy.metrology import QuantityState, SourceRegistry
 
-import gmeterpy.units as u
 from gmeterpy.meters.gabl import FittedDrop, GABLFittedState, GABLProject
 from gmeterpy.models import VerticalGravityProfile
-from gmeterpy.uncertainty import QuantityState, SourceRegistry
 
 
 def test_detached_fit_and_reduction_tables(fitted_project):
@@ -49,7 +49,7 @@ def test_detached_fit_and_reduction_tables(fitted_project):
     assert project.fit_for(first).model.time[0] == 0
     assert project.fit_for(first).model._meta["station"] == "A"
     assert project.metadata("c_dop")["schema"] == "est"
-    assert project.gravity.value != 1
+    assert project.gravity.magnitude != 1
     assert project.data.g.iloc[-1] != 2
 
 
@@ -109,9 +109,9 @@ def test_gabl_estimates_keep_input_roles_and_original_fit_columns(fitted_project
 
     position = estimate.drop_ids.index(part.estimate().drop_ids[0])
     assert saved.uncertainty.missing
-    assert (saved[0] - restored[position]).uncertainty.std.value == 0
+    assert (saved[0] - restored[position]).uncertainty.std.magnitude == 0
     assert (saved[0] - restored[position + 1]).uncertainty.missing
-    assert (restored - estimate.drop_gravity).mean().uncertainty.std.value == 0
+    assert (restored - estimate.drop_gravity).mean().uncertainty.std.magnitude == 0
 
 
 def test_preserve_fit_basis_without_another_factorization(fitted_project, monkeypatch):
@@ -125,7 +125,7 @@ def test_preserve_fit_basis_without_another_factorization(fitted_project, monkey
 
     monkeypatch.setattr(np.linalg, "eigh", forbidden)
     after = fitted_project.reprocess().estimate()
-    assert after.compare(before).uncertainty_budget.std.value == 0
+    assert after.compare(before).uncertainty_budget.std.magnitude == 0
 
     state.fit_basis[0] *= 2
     with pytest.raises(ValueError, match="basis"):

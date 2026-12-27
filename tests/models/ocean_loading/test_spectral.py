@@ -4,8 +4,8 @@ from types import SimpleNamespace
 
 import numpy as np
 import pytest
-from astropy import units as u
 from scipy.special import eval_legendre, roots_legendre
+from thegeodesy import u
 
 from gmeterpy.models.ocean_loading import gravity_response
 from gmeterpy.models.ocean_loading._convolution import station_weights
@@ -41,7 +41,7 @@ def test_exact_synthesis_of_complex_harmonics(degree, site):
     kernel = surface_kernel(lat, lon, phi, lam, response)
     effect = np.sum(weights[:, None] * height * kernel) / (2 * lon.size)
 
-    expected = response.total.to_value(u.uGal / u.cm) @ _modes(phi, lam)[: degree + 1]
+    expected = response.total.m_as(u.uGal / u.cm) @ _modes(phi, lam)[: degree + 1]
     assert effect == pytest.approx(expected, abs=3e-14, rel=0)
 
 
@@ -58,7 +58,7 @@ def test_high_degree_matches_direct_legendre_sum(repeated):
     north = np.sin(lat[:, None]) * np.sin(phi)
     east = np.cos(lat[:, None]) * np.cos(phi)
     cosine = north + east * np.cos(lon[columns] - lam)
-    factors = response.total.to_value(u.uGal / u.cm) * (2 * response.degree + 1)
+    factors = response.total.m_as(u.uGal / u.cm) * (2 * response.degree + 1)
     expected = np.einsum(
         "n,nij->ij", factors, eval_legendre(response.degree[:, None, None], cosine)
     )

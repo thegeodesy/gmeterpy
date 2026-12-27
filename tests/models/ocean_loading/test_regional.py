@@ -431,8 +431,8 @@ def test_local_attraction_round_trip_and_unselected_waves(shoreline, atlas, tmp_
     time = Time("2020-06-01T12:00:00", scale="utc")
     correction = ocean_loading(time, site)
     assert correction.metadata["method"] == site.method
-    assert ocean_loading(time, restored).quantity.value == pytest.approx(
-        correction.quantity.value
+    assert ocean_loading(time, restored).quantity.magnitude == pytest.approx(
+        correction.quantity.magnitude
     )
 
 

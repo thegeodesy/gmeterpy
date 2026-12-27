@@ -5,8 +5,7 @@ from hashlib import sha256
 from itertools import count
 
 from scipy import sparse
-
-from gmeterpy.uncertainty import QuantityState
+from thegeodesy.metrology import QuantityState
 
 from ._loop import _basis, _json
 from ._unit_text import network_unit_text
@@ -49,11 +48,11 @@ def fingerprint(root, *, identities=False, legacy=False):
                 )
         # Version 1 hashed the physical library's display text. Recreate
         # that digest only for the original recipe format.
-        record = unit_record(state.nominal.unit)
+        record = unit_record(state.nominal.units)
         return (
             position,
             network_unit_text(record) if legacy else record,
-            state.nominal.value.tolist(),
+            state.nominal.magnitude.tolist(),
         )
 
     problem = root.fit.problem
@@ -126,7 +125,7 @@ def fingerprint(root, *, identities=False, legacy=False):
             b.state,
             b.reference,
             b.pairs,
-            b.height.value,
+            float(b.height.magnitude),
             b.height_datum,
             b.tide_system,
             b.contributors,

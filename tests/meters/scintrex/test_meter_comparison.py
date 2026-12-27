@@ -2,12 +2,12 @@
 
 import numpy as np
 import pytest
-from astropy import units as u
 from numpy.testing import assert_allclose
+from thegeodesy import u
+from thegeodesy.metrology import Quantity
 
 from gmeterpy.analysis import compare_meters, fit_calibrated_traverse
 from gmeterpy.meters.scintrex import ScintrexCG6
-from gmeterpy.uncertainty import Quantity
 
 
 def test_directed_correlated_comparison(prepared):
@@ -17,14 +17,17 @@ def test_directed_correlated_comparison(prepared):
     result = compare_meters(a, b, epoch="day", drift="none", pairs=pairs)
     assert_allclose(result.table.difference_ugal, [2, -2, 0, -2], atol=2e-9, rtol=0)
     d = np.array([[-1, 1, 0], [0, -1, 1], [-1, 0, 1], [1, -1, 0]])
-    assert_allclose(result.covariance().value, 2 * d @ d.T, atol=1e-12)
+    assert_allclose(result.covariance().magnitude, 2 * d @ d.T, atol=1e-12)
     assert_allclose(result.table.standardized, [1, -1, 0, -1], atol=2e-9)
     check = result.consistency()
     assert check.dof == 2 and check.basis == tuple(pairs[:2])
     assert check.chi_square == pytest.approx(4 / 3)
     assert check.p_value == pytest.approx(np.exp(-2 / 3))
     switched = compare_meters(b, a, epoch="day", drift="none", pairs=pairs[::-1])
-    assert_allclose(switched.gravity.nominal, -result.gravity.nominal[::-1])
+    assert_allclose(
+        switched.gravity.nominal.m_as(u.uGal),
+        -result.gravity.nominal.m_as(u.uGal)[::-1],
+    )
     assert switched.consistency().chi_square == pytest.approx(check.chi_square)
 
 
@@ -35,14 +38,14 @@ def test_shared_error_and_different_drift(prepared):
     same = compare_meters(a, b, epoch="day", drift="linear")
     assert same.left.fit.calibrated is a
     assert same.left.fit.chi_square is None
-    assert_allclose(same.left.fit.drift_rate.nominal.value, 2)
-    assert_allclose(same.right.fit.drift_rate.nominal.value, -1)
-    assert_allclose(same.covariance().value, [[3.0]])
+    assert_allclose(same.left.fit.drift_rate.nominal.magnitude, 2)
+    assert_allclose(same.right.fit.drift_rate.nominal.magnitude, -1)
+    assert_allclose(same.covariance().magnitude, [[3.0]])
     independent = prepared(
         "ABA", [0, 9, -2], meter=ScintrexCG6, scale=Quantity(1.0, uncertainty=0.01)
     )
     diff = compare_meters(a, independent, epoch="day", drift="linear")
-    assert_allclose(diff.covariance().value, [[3.02]])
+    assert_allclose(diff.covariance().magnitude, [[3.02]])
 
 
 def test_unknown_uncertainty_and_context(prepared):
@@ -83,7 +86,7 @@ def test_unit_roundoff_and_shared_calibration_evidence(prepared):
     a = prepared("AB", [0, 10], level=102 * u.mm)
     b = prepared("AB", [0, 11], meter=ScintrexCG6, level=0.102 * u.m)
     result = compare_meters(a, b, epoch="day", drift="none")
-    assert_allclose(result.gravity.nominal.value, [-1.0])
+    assert_allclose(result.gravity.nominal.magnitude, [-1.0])
     source = b.table.iloc[0]
     for args in [
         dict(contributors=b.traverse.readings.ids),

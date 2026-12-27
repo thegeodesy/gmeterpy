@@ -7,8 +7,8 @@ import zipfile
 import numpy as np
 import pandas as pd
 import pytest
+from thegeodesy import u
 
-import gmeterpy.units as u
 from gmeterpy.io import _gabl
 from gmeterpy.meters.freefall import FreeFallDrop
 from gmeterpy.meters.gabl import GABLFittedState, GABLProject, GABLSet
@@ -206,13 +206,13 @@ def test_historical_measurement_import(tmp_path, version):
         archive.writestr("arrays/" + key, data)
 
     measured = _gabl.load(path, "sample")
-    assert measured.quantity == -0.31 * u.uGal / u.cds.mmHg
+    assert measured.quantity == -0.31 * u.uGal / u.mmHg
     assert measured.metadata == {"station": "A"}
 
     _gabl.save(path, "sample", measured, overwrite=True)
     with zipfile.ZipFile(path) as archive:
         current = json.loads(archive.read("manifest.json"))
-    assert current["version"] == 4
+    assert current["version"] == 5
     kind, physical, metadata = current["state"]
     assert kind == "measurement"
     assert metadata == manifest["state"][3]

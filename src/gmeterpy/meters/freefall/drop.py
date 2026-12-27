@@ -4,8 +4,8 @@ from numbers import Integral
 
 import numpy as np
 import statsmodels.api as sm
+from thegeodesy import u
 
-import gmeterpy.units as u
 from gmeterpy.meters.freefall._robust import fit_robust
 from gmeterpy.meters.freefall.effective_height import (
     free_fall_effective_measurement_height,
@@ -209,7 +209,7 @@ class FreeFallDropResults:
             self.results["v0"] * u.m / u.s, self.results["drop_duration"] * u.s
         )
         # effective height - legacy
-        self._results["h1"] = h_eff.value
+        self._results["h1"] = float(h_eff.m_as(u.m))
 
     @property
     def results(self):

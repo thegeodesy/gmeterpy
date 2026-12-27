@@ -2,7 +2,7 @@
 
 import pandas as pd
 import pytest
-from astropy import units as u
+from thegeodesy import u
 
 from gmeterpy.meters.gabl import GABLProject
 from gmeterpy.meters.gphone import gphone

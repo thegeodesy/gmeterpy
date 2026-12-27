@@ -51,6 +51,30 @@ Installation
 
    python -m pip install gmeterpy
 
+Units and uncertainty
+---------------------
+
+gMeterPy uses the Pint registry shared with thegeodesy. Use a physical
+quantity for a value with units. For a measurement with uncertainty,
+keep the same source when reusing it across observations.
+
+>>> from gmeterpy import u
+>>> from thegeodesy.metrology import Quantity
+>>> offset = Quantity(2 * u.uGal, uncertainty=0.1, name="meter zero")
+>>> round(float(offset.nominal.m_as(u.nm / u.s**2)), 6)
+20.0
+>>> float((offset - offset).uncertainty.std.m_as(u.uGal))
+0.0
+
+When migrating a script, replace the old units import with
+``from gmeterpy import u``. Import measurements and source registries from
+``thegeodesy.metrology`` and scientific constants from
+``thegeodesy.conventions.constants``. The former gMeterPy modules and the
+top-level ``Quantity`` name have been removed. Use ``q.units`` and
+``q.magnitude`` on a physical quantity, or ``q.m_as(unit)`` to convert before
+reading a numerical value. Use ``u.mmHg`` for millimetres of mercury.
+Time arguments documented as Astropy time objects remain unchanged.
+
 Citation
 --------
 

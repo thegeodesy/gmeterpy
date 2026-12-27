@@ -3,7 +3,7 @@
 from datetime import datetime, timedelta
 
 import pytest
-from astropy import units as u
+from thegeodesy import u
 
 from gmeterpy.meters.scintrex import ScintrexCG5, ScintrexCG6
 
@@ -75,9 +75,10 @@ def traverse(export_file):
 @pytest.fixture
 def prepared(export_file):
     """Build a calibrated traverse from prespecified synthetic indications in µGal."""
+    from thegeodesy.metrology import Quantity
+
     from gmeterpy.meters.scintrex import ScaleCalibration, calibrate_traverse
     from gmeterpy.survey import RelativeTraverse
-    from gmeterpy.uncertainty import Quantity
 
     def make(
         points,

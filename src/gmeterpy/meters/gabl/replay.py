@@ -8,10 +8,10 @@ from uuid import UUID
 
 import numpy as np
 import pandas as pd
+from thegeodesy import u
+from thegeodesy.metrology import Quantity, QuantityState
 
-import gmeterpy.units as u
 from gmeterpy.meters.gabl._pressure import drop_order
-from gmeterpy.uncertainty import Quantity, QuantityState
 
 if TYPE_CHECKING:
     from .core import GABLProject
@@ -60,8 +60,8 @@ def _same_quantity(saved, repeated):
         return False
     a, b = QuantityState.capture(saved), QuantityState.capture(repeated)
     if (
-        a.nominal.unit != b.nominal.unit
-        or not np.array_equal(a.nominal.value, b.nominal.value)
+        a.nominal.units != b.nominal.units
+        or not np.array_equal(a.nominal.magnitude, b.nominal.magnitude)
         or len(a.effects) != len(b.effects)
     ):
         return False

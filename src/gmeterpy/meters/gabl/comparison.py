@@ -6,9 +6,8 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 import pandas as pd
-
-import gmeterpy.units as u
-from gmeterpy.uncertainty import Quantity, UncertaintyBudget
+from thegeodesy import u
+from thegeodesy.metrology import Quantity, UncertaintyBudget
 
 if TYPE_CHECKING:
     from gmeterpy.meters.gabl.uncertainty import GABLEstimate
@@ -93,7 +92,7 @@ class GABLComparison:
             return dict(
                 zip(
                     result.drop_ids,
-                    result.drop_gravity.nominal.to_value(u.uGal),
+                    result.drop_gravity.nominal.m_as(u.uGal),
                     strict=True,
                 )
             )
@@ -101,7 +100,7 @@ class GABLComparison:
         original = accepted(self.before)
         revised = accepted(self.after)
         weights = dict(zip(self.after.input_ids, self.after.weights, strict=True))
-        reference = self.before.gravity.nominal.to_value(u.uGal)
+        reference = self.before.gravity.nominal.m_as(u.uGal)
         rows = []
         for key, initial in zip(
             self.before.input_ids, self.before.weights, strict=True

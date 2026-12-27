@@ -5,8 +5,9 @@ from dataclasses import replace
 
 import numpy as np
 import pytest
-from astropy import units as u
 from numpy.testing import assert_allclose, assert_array_equal
+from thegeodesy import u
+from thegeodesy.metrology import Quantity
 
 from gmeterpy.analysis import (
     InstrumentShift,
@@ -16,8 +17,8 @@ from gmeterpy.analysis import (
     RelativeTieBlock,
     fit_calibrated_traverse,
 )
+from gmeterpy.io._units import read_unit
 from gmeterpy.meters.scintrex import ScintrexCG5, ScintrexCG6
-from gmeterpy.uncertainty import Quantity
 
 MODEL = RelativeGravityModel(reference="A", drift="linear", weighting="covariance")
 
@@ -56,25 +57,29 @@ def test_external_correlated_weighting():
     # Two independent A-C observations have equal variance 4 µGal².
     assert fit.problem.survey is None
     assert fit.problem.points == ("A", "B", "C")
-    assert_allclose(fit.gravity.nominal.value, [0, 17.75, -21.5], atol=1e-11)
+    assert_allclose(fit.gravity.nominal.magnitude, [0, 17.75, -21.5], atol=1e-11)
     assert_allclose(
-        fit.ties(a.pairs).covariance().value, [[3.5, -2.5], [-2.5, 3.5]], atol=1e-11
+        fit.ties(a.pairs).covariance().magnitude, [[3.5, -2.5], [-2.5, 3.5]], atol=1e-11
     )
     assert_allclose(fit.table.residual_ugal, [-0.75, -0.75, 1.5])
     assert fit.chi_square == pytest.approx(9 / 8)
     assert fit.dof == 1
 
     diagonal = MODEL.adjust(ties=[adjacent(0), b], epoch="day")
-    assert diagonal.gravity.nominal.value[2] == pytest.approx(-21.0)
+    assert diagonal.gravity.nominal.magnitude[2] == pytest.approx(-21.0)
     reversed_block = replace(
         a, pairs=[("B", "A"), ("B", "C")], gravity=a.gravity * np.array([-1.0, 1.0])
     )
     switched = MODEL.adjust(ties=[reversed_block, b], epoch="day")
     pairs = [("A", "B"), ("B", "C")]
     assert_allclose(
-        switched.ties(pairs).gravity.nominal, fit.ties(pairs).gravity.nominal
+        switched.ties(pairs).gravity.nominal.m_as(u.uGal),
+        fit.ties(pairs).gravity.nominal.m_as(u.uGal),
     )
-    assert_allclose(switched.ties(pairs).covariance(), fit.ties(pairs).covariance())
+    assert_allclose(
+        switched.ties(pairs).covariance().m_as(u.uGal**2),
+        fit.ties(pairs).covariance().m_as(u.uGal**2),
+    )
 
 
 def test_mixed_readings_and_differences(prepared):
@@ -82,24 +87,27 @@ def test_mixed_readings_and_differences(prepared):
     loop = fit_calibrated_traverse(raw, drift="linear")
     ties = RelativeTieBlock.from_loop(loop.ties(), name="loop", epoch="day")
     assert_allclose(ties.table.delta_ugal, [17, -40], rtol=0, atol=1e-9)
-    assert_allclose(ties.covariance().value, [[4, -2], [-2, 4]])
+    assert_allclose(ties.covariance().magnitude, [[4, -2], [-2, 4]])
     root = NetworkRevision.start(
         [raw], model=MODEL, ties=[external()], epoch="day", reason="readings"
     )
     child = root.revise(reduced=[raw.traverse.key], reason="use ties")
     assert root.fit.problem.rank == 4 and child.fit.problem.rank == 2
     assert_allclose(
-        root.fit.gravity.nominal.value, [0, 17.75, -21.5], rtol=0, atol=1e-9
+        root.fit.gravity.nominal.magnitude, [0, 17.75, -21.5], rtol=0, atol=1e-9
     )
     assert_allclose(child.compare(root).table.change_ugal, 0, atol=1e-9)
-    assert_allclose(child.compare(root).covariance().value, 0, atol=1e-24)
+    assert_allclose(child.compare(root).covariance().magnitude, 0, atol=1e-24)
     returned = child.revise(reduced=[], reason="restore")
-    assert_array_equal(returned.fit.parameters.nominal, root.fit.parameters.nominal)
+    assert_array_equal(
+        returned.fit.parameters.nominal.m_as(u.uGal),
+        root.fit.parameters.nominal.m_as(u.uGal),
+    )
     assert returned.parent is child and child.parent is root
     # A local datum may be present only in a reduced observation.
     extended = replace(external(), pairs=[("D", "C")])
     d = replace(MODEL, reference="D").adjust([raw], ties=[extended], epoch="day")
-    assert d.parameter("gravity", "A").nominal.value == pytest.approx(3)
+    assert d.parameter("gravity", "A").nominal.magnitude == pytest.approx(3)
     for items, blocks in [
         ([raw], [ties]),
         ([raw], [replace(ties, contributors=["renumbered"])]),
@@ -115,7 +123,7 @@ def test_shared_zero_cannot_be_reconstructed(prepared):
     root = NetworkRevision.start(
         [a, b], model=replace(MODEL, drift="none"), epoch="day", reason="continuous"
     )
-    assert root.fit.gravity.nominal.value[2] == pytest.approx(20)
+    assert root.fit.gravity.nominal.magnitude[2] == pytest.approx(20)
     for keys in [[a.traverse.key], [a.traverse.key, b.traverse.key]]:
         with pytest.raises(ValueError, match="shared meter zero"):
             root.revise(reduced=keys, reason="trial")
@@ -167,14 +175,14 @@ def test_external_block_replay():
     )
     child = root.revise(omit=["direct"], reason="sensitivity")
     restored = NetworkRevision.replay([], child.recipe(), ties=blocks[::-1])
-    assert_allclose(restored.fit.gravity.nominal.value, [0, 17, -23])
+    assert_allclose(restored.fit.gravity.nominal.magnitude, [0, 17, -23])
     assert restored.parent.fit.dof == 1
     assert_allclose(
         restored.compare(root).table.change_ugal, [-0.75, -1.5, -0.75], atol=1e-12
     )
     assert_allclose(
-        restored.revise(omit=[], reason="restore").fit.covariance(),
-        root.fit.covariance(),
+        restored.revise(omit=[], reason="restore").fit.covariance().m_as(u.uGal**2),
+        root.fit.covariance().m_as(u.uGal**2),
     )
     with pytest.raises(ValueError, match="inputs"):
         NetworkRevision.replay([], child.recipe(), ties=[adjacent(0), blocks[1]])
@@ -210,12 +218,18 @@ def test_independent_replay_and_selection(prepared):
     )
     assert root.fit.problem.traverses[0].traverse.readings.accepted[0] == first
     restored = edited.revise(accept=first, reason="stable")
-    assert_array_equal(restored.compare(root).covariance().value, [[0.0]])
+    assert_array_equal(restored.compare(root).covariance().magnitude, [[0.0]])
     fresh = original(reverse=True)[::-1]
     second = NetworkRevision.replay(fresh, sibling.recipe())
     trial = NetworkRevision.replay(fresh, edited.recipe())
-    assert_array_equal(trial.compare(second).gravity.nominal, ref.gravity.nominal)
-    assert_array_equal(trial.compare(second).covariance(), ref.covariance())
+    assert_array_equal(
+        trial.compare(second).gravity.nominal.m_as(u.uGal),
+        ref.gravity.nominal.m_as(u.uGal),
+    )
+    assert_array_equal(
+        trial.compare(second).covariance().m_as(u.uGal**2),
+        ref.covariance().m_as(u.uGal**2),
+    )
     assert trial.parent.reason == "full" and trial.reason == "settling"
     with pytest.raises(ValueError, match="shared error"):
         trial.compare(edited)
@@ -249,7 +263,7 @@ def test_common_endpoint_subset_and_effect_order():
     trial = root.revise(omit=["bc"], reason="remove C")
     replayed = NetworkRevision.replay([], trial.recipe(), ties=pair(b + a))
     assert replayed.compare(root).pairs == (("A", "B"),)
-    assert_allclose(replayed.compare(root).covariance().value, 0, atol=1e-24)
+    assert_allclose(replayed.compare(root).covariance().magnitude, 0, atol=1e-24)
 
 
 def test_reduce_an_independent_state_after_shift(prepared):
@@ -262,7 +276,9 @@ def test_reduce_an_independent_state_after_shift(prepared):
     trial = root.revise(reduced=[b.traverse.key], reason="independent")
     replayed = NetworkRevision.replay([a, b], trial.recipe())
     assert_allclose(replayed.compare(root).table.change_ugal, 0, atol=1e-9)
-    assert_allclose(replayed.fit.parameter("shift", jump).nominal.value, 8, atol=1e-9)
+    assert_allclose(
+        replayed.fit.parameter("shift", jump).nominal.magnitude, 8, atol=1e-9
+    )
 
 
 def test_version_one_recipe_keeps_the_original_unit_tokens():
@@ -305,7 +321,10 @@ def test_previous_recipe_with_scaled_unit_uses_its_original_digest(
     prepared, meter, legacy_digest, current_digest
 ):
     raw = prepared("AABBA", [0, 1, 13, 14, 3], meter=meter)
-    scaled = replace(raw.levels, height=raw.levels.height.to(u.Unit(100 * u.cm)))
+    scaled = replace(
+        raw.levels,
+        height=raw.levels.height.to(read_unit({"scale": 100.0, "powers": [["cm", 1]]})),
+    )
     inputs = [replace(raw, levels=scaled)]
     root = NetworkRevision.start(inputs, model=MODEL, epoch="day", reason="full")
     current = json.loads(root.recipe())
@@ -318,7 +337,9 @@ def test_previous_recipe_with_scaled_unit_uses_its_original_digest(
     replay = NetworkRevision.replay(inputs, json.dumps(old))
 
     assert json.loads(replay.recipe()) == current
-    assert_array_equal(replay.fit.covariance(), root.fit.covariance())
+    assert_array_equal(
+        replay.fit.covariance().m_as(u.uGal**2), root.fit.covariance().m_as(u.uGal**2)
+    )
     with pytest.raises(ValueError, match="shared sources"):
         NetworkRevision.replay(inputs, json.dumps({**current, "inputs": old["inputs"]}))
     with pytest.raises(ValueError, match="Inconsistent"):

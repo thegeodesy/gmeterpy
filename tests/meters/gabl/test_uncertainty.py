@@ -6,14 +6,14 @@ from datetime import datetime
 import numpy as np
 import pandas as pd
 import pytest
-from astropy import units as u
+from thegeodesy import u
+from thegeodesy.metrology import Quantity
 
-from gmeterpy import Quantity
 from gmeterpy.meters.freefall import FreeFallDrop, finite_speed_of_light_correction
 from gmeterpy.meters.gabl import GABLProject, GABLRevision, UncertaintyInputs
 from gmeterpy.models import Measurement, VerticalGravityProfile
 
-PRESSURE = u.cds.mmHg
+PRESSURE = u.mmHg
 FACTOR = u.uGal / PRESSURE
 FIT_ONLY = UncertaintyInputs(
     laser_scale=1,
@@ -91,7 +91,7 @@ def test_trajectory_covariance_and_light_sampling(model, schema):
                     speed * u.m / u.s,
                     duration * u.s,
                     schema="esd",
-                ).quantity.to_value(u.m / u.s**2)
+                ).quantity.m_as(u.m / u.s**2)
 
             h = 1e-5
             dv = (light(v + h, g, t) - light(v - h, g, t)) / (2 * h)
@@ -103,16 +103,18 @@ def test_trajectory_covariance_and_light_sampling(model, schema):
     # Allow roundoff in differentiating a correction about 1e-8 of g.
     w = selected.weight.to_numpy()
     np.testing.assert_allclose(
-        result.drop_gravity.uncertainty.std.value**2, expected, rtol=1e-12
+        result.drop_gravity.uncertainty.std.magnitude**2, expected, rtol=1e-12
     )
     np.testing.assert_allclose(
-        result.drop_gravity.covariance(result.gravity).value, w * expected, rtol=1e-12
+        result.drop_gravity.covariance(result.gravity).magnitude,
+        w * expected,
+        rtol=1e-12,
     )
     np.testing.assert_allclose(
-        result.uncertainty_budget.std.value**2, w**2 @ expected, rtol=1e-12
+        result.uncertainty_budget.std.magnitude**2, w**2 @ expected, rtol=1e-12
     )
     assert tuple(selected.id) == result.drop_ids
-    assert result.statistical_error.value == project.occupation.final.err.item()
+    assert result.statistical_error.magnitude == project.occupation.final.err.item()
     assert result.gravity.nominal == project.gravity
 
 
@@ -134,7 +136,7 @@ def test_partial_budget_and_independent_or_shared_inputs():
         _ = partial.uncertainty_budget.std
     drops = partial.drop_gravity
     assert "c_vac" in (drops[0] - drops[1]).uncertainty.missing
-    assert (drops[0] - drops[0]).uncertainty.std.value == 0
+    assert (drops[0] - drops[0]).uncertainty.std.magnitude == 0
 
     clock = Quantity(1, uncertainty=5e-10, name="frequency")
     laser = Quantity(1, uncertainty=1e-9, name="wavelength")
@@ -181,12 +183,26 @@ def test_partial_budget_and_independent_or_shared_inputs():
     project.data = project.data.iloc[::-1].copy()
     after = project.estimate(inputs)
     np.testing.assert_allclose(
-        after.uncertainty_budget.std.value,
-        result.uncertainty_budget.std.value,
+        after.uncertainty_budget.std.magnitude,
+        result.uncertainty_budget.std.magnitude,
         rtol=1e-14,
     )
     assert after.drop_ids == result.drop_ids[::-1]
     assert after.group_ids == result.group_ids
+
+
+def test_barometric_sensitivity_replays_the_native_pressure_scale(fitted_project):
+    from gmeterpy.models.atmosphere import normal_pressure
+
+    factor = Quantity(0 * FACTOR, uncertainty=1, name="admittance")
+    estimate = fitted_project.estimate(replace(FIT_ONLY, baro_factor=factor))
+    table = estimate.drop_gravity[0].uncertainty.table().set_index("source")
+
+    # Versions 1–4 used a single reciprocal conversion from Pa to mmHg.
+    # The signed response must survive an exact replay of those files.
+    pressure_pa = normal_pressure(fitted_project.quantity("height")).m_as(u.Pa)
+    expected = 750.0 - pressure_pa[0] * (1.0 / 133.322387415)
+    assert table.loc["admittance", "signed"] == expected
 
 
 def test_separate_vacuum_inputs_and_group_covariance():
@@ -203,7 +219,7 @@ def test_separate_vacuum_inputs_and_group_covariance():
     assert table.loc["gauge", "signed"] == pytest.approx(0.01, abs=1e-15)
     assert table.loc["coefficient", "signed"] == pytest.approx(0.0001, abs=1e-15)
     groups = estimate.group_gravity
-    assert groups.covariance(groups).value[0, 1] == pytest.approx(
+    assert groups.covariance(groups).magnitude[0, 1] == pytest.approx(
         0.01**2 + 0.0001**2, abs=1e-18
     )
     with pytest.raises(ValueError, match="only once"):
@@ -289,17 +305,19 @@ def test_shared_offset_and_independent_calibrations():
     # The same fitted drops, original readings and unresolved common terms
     # cancel. A new common offset is visible once, even with 7 accepted drops.
     assert difference.gravity.nominal == 0 * u.uGal
-    expected = (0.2 * u.hPa).to_value(PRESSURE) * 0.3
-    assert difference.uncertainty_budget.std.value == pytest.approx(expected, abs=1e-15)
+    expected = (0.2 * u.hPa).m_as(PRESSURE) * 0.3
+    assert difference.uncertainty_budget.std.magnitude == pytest.approx(
+        expected, abs=1e-15
+    )
     assert not difference.drop_changes.change.any()
     assert "barometer" in trial.estimate().uncertainty_budget.missing
 
     repeated = trial.revise_pressure(pressure + increment).estimate()
-    assert repeated.compare(trial.estimate()).uncertainty_budget.std.value == 0
+    assert repeated.compare(trial.estimate()).uncertainty_budget.std.magnitude == 0
     other = Quantity(0 * u.hPa, uncertainty=0.2, name="calibration")
     independent = trial.revise_pressure(pressure + other).estimate()
     delta = independent.compare(repeated)
-    assert delta.uncertainty_budget.std.value == pytest.approx(
+    assert delta.uncertainty_budget.std.magnitude == pytest.approx(
         np.sqrt(2) * expected, abs=1e-15
     )
     unresolved = trial.revise_pressure(Quantity(pressure.nominal, name="new sensor"))
@@ -319,13 +337,15 @@ def test_calibration_only_revision_keeps_the_fits_and_nominal_gravity():
     g = project.correction_summary["g"]
     d = project.correction_summary["c_dop"]
     expected = (2 * g + 3 * d) * np.hypot(5e-10, 1e-9)
-    assert difference.gravity.nominal.value == 0
-    assert difference.uncertainty_budget.std.value == pytest.approx(expected, abs=1e-14)
+    assert difference.gravity.nominal.magnitude == 0
+    assert difference.uncertainty_budget.std.magnitude == pytest.approx(
+        expected, abs=1e-14
+    )
     assert (
         project.copy()
         .estimate(first)
         .compare(project.estimate(first))
-        .uncertainty_budget.std.value
+        .uncertainty_budget.std.magnitude
         == 0
     )
 
@@ -346,11 +366,11 @@ def test_paired_pressure_replacement_by_id_survives_changes_of_order_and_split()
     w = np.array(estimate.weights)
     table = estimate.uncertainty_budget.table().set_index("source")
 
-    np.testing.assert_array_equal(revised.quantity("pres").value, values)
+    np.testing.assert_array_equal(revised.quantity("pres").magnitude, values)
     # Allow two rounding steps for the hPa to mmHg round trip.
     tolerance = 2 * np.finfo(float).eps
     np.testing.assert_allclose(
-        estimate.pressure.nominal.to_value(u.hPa), values, rtol=tolerance
+        estimate.pressure.nominal.m_as(u.hPa), values, rtol=tolerance
     )
     assert table.loc["readout", "std"] == pytest.approx(
         np.linalg.norm(0.3 * w * std), abs=1e-15
@@ -363,17 +383,17 @@ def test_paired_pressure_replacement_by_id_survives_changes_of_order_and_split()
     reversed_result = revised.estimate(settings)
     assert reversed_result.input_ids == ids[::-1]
     comparison = reversed_result.compare(estimate)
-    assert comparison.uncertainty_budget.std.value == pytest.approx(0, abs=1e-15)
+    assert comparison.uncertainty_budget.std.magnitude == pytest.approx(0, abs=1e-15)
     assert not comparison.drop_changes.change.any()
 
     parts = revised.split("seance")
     part = parts[0].reprocess().estimate(settings)
     np.testing.assert_allclose(
-        part.pressure.nominal.to_value(u.hPa), values[3::-1], rtol=tolerance
+        part.pressure.nominal.m_as(u.hPa), values[3::-1], rtol=tolerance
     )
     # The first session still shares its fit and sensor sources with the full run.
     start = estimate.input_ids.index(part.input_ids[0])
-    assert (part.pressure[0] - estimate.pressure[start]).uncertainty.std.value == 0
+    assert (part.pressure[0] - estimate.pressure[start]).uncertainty.std.magnitude == 0
     with pytest.raises(ValueError, match="same fitted"):
         part.compare(estimate)
 
@@ -405,23 +425,23 @@ def test_change_of_coefficient_retains_pressure_and_height_sources():
     assert after.station == "A"
     assert delta.gravity.nominal == revised.gravity - first.gravity
     assert delta.drop_changes.change.sum() == pytest.approx(
-        delta.gravity.nominal.value, abs=5e-7
+        delta.gravity.nominal.magnitude, abs=5e-7
     )
     assert delta.drop_changes.weight_effect.abs().sum() > 0
 
     # Cross-covariance with the original solution reduces the variance.
-    v1, v2 = [x.uncertainty_budget.std.value**2 for x in (before, after)]
-    cov = before.gravity.covariance(after.gravity).value
+    v1, v2 = [x.uncertainty_budget.std.magnitude**2 for x in (before, after)]
+    cov = before.gravity.covariance(after.gravity).magnitude
     assert cov > 0
-    assert delta.uncertainty_budget.std.value**2 == pytest.approx(
+    assert delta.uncertainty_budget.std.magnitude**2 == pytest.approx(
         v1 + v2 - 2 * cov, abs=2e-14
     )
 
     other = revised.transfer(height=1.2 * u.m).estimate(inputs)
     shift = other.compare(after)
     # Both levels use the same fitted profile, whose gradient has u = 2 µGal/m.
-    assert shift.gravity.nominal.value == pytest.approx(30, abs=5e-7)
-    assert shift.uncertainty_budget.std.value == pytest.approx(0.2, abs=2e-15)
+    assert shift.gravity.nominal.magnitude == pytest.approx(30, abs=5e-7)
+    assert shift.uncertainty_budget.std.magnitude == pytest.approx(0.2, abs=2e-15)
 
 
 def test_revision_rescreens_from_original_decisions_and_traces_entries():
@@ -458,18 +478,18 @@ def test_revision_rescreens_from_original_decisions_and_traces_entries():
     assert not changes.value_effect.any()
     assert changes.change.iloc[3] == 0
     assert changes.weight_effect.sum() == pytest.approx(
-        difference.gravity.nominal.value, abs=5e-7
+        difference.gravity.nominal.magnitude, abs=5e-7
     )
     changes["change"] = np.nan
     assert difference.drop_changes.change.notna().all()
 
     # Reuse each fit dispersion with its signed change in occupation weight.
     all_drops = project.estimate(FIT_ONLY)
-    variance = all_drops.drop_gravity.uncertainty.std.value**2
+    variance = all_drops.drop_gravity.uncertainty.std.magnitude**2
     dw = (changes.weight_after - changes.weight_before).to_numpy()[
         project.data.accepted
     ]
-    assert difference.uncertainty_budget.std.value**2 == pytest.approx(
+    assert difference.uncertainty_budget.std.magnitude**2 == pytest.approx(
         dw**2 @ variance, rel=2e-14
     )
 
@@ -484,7 +504,7 @@ def test_replacement_sources_are_checked_even_when_the_model_name_is_unchanged()
     changed.set_correction("c_polar", project.quantity("c_polar"))
     result = changed.reprocess().estimate()
     comparison = result.compare(project.estimate())
-    assert comparison.gravity.nominal.value == 0
+    assert comparison.gravity.nominal.magnitude == 0
     assert comparison.uncertainty_budget.missing == ("c_polar", "c_polar")
 
     sensor = Quantity(750 * PRESSURE, uncertainty=0.1, name="sensor")
@@ -624,7 +644,7 @@ def test_fitted_occupation_migration_baseline():
         atol=1e-5,
     )
     np.testing.assert_allclose(
-        estimate.gravity.nominal.to_value(u.uGal) - 981000000,
+        estimate.gravity.nominal.m_as(u.uGal) - 981000000,
         33.087124,
         rtol=0,
         atol=0.001,
@@ -633,10 +653,10 @@ def test_fitted_occupation_migration_baseline():
     # One calibration enters twice with opposite signs. Its covariance
     # with gravity is (1 - 1/4) * 2² µGal², independent of the OLS fit.
     np.testing.assert_allclose(
-        estimate.gravity.covariance(common).to_value(u.uGal**2), 3, rtol=0, atol=1e-13
+        estimate.gravity.covariance(common).m_as(u.uGal**2), 3, rtol=0, atol=1e-13
     )
     np.testing.assert_allclose(
-        estimate.uncertainty_budget.std.to_value(u.uGal),
+        estimate.uncertainty_budget.std.m_as(u.uGal),
         np.hypot(2.772359, 1.5),
         rtol=0,
         atol=0.001,

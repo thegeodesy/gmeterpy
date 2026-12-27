@@ -6,10 +6,10 @@ from numbers import Integral
 
 import numpy as np
 import pandas as pd
-from astropy import units as u
+from thegeodesy import u
+from thegeodesy.metrology import Quantity, magnitude_in
 
 from gmeterpy.survey.relative import RelativeObservations, _label
-from gmeterpy.uncertainty import Quantity
 
 _UNITS = {
     **dict.fromkeys(
@@ -94,7 +94,7 @@ class ScintrexExport:
 
         Returns
         -------
-        astropy.units.Quantity
+        pint.Quantity
             Independent vector in file order, shape ``(n,)``. Reported
             scatter and standard error are distinct instrument statistics.
 
@@ -112,7 +112,7 @@ class ScintrexExport:
         ----------
         loop : str
             Physical loop label shared by all fragments of this traverse.
-        utc_offset : astropy.units.Quantity
+        utc_offset : pint.Quantity
             Instrument clock minus UTC, a constant time interval. Supply
             zero explicitly for a UTC clock. Conversion starts from the
             original clock, before any legacy GMT adjustment.
@@ -121,7 +121,7 @@ class ScintrexExport:
             For a file split after row 20, pass 21 for the second file.
         serial : str, optional
             Meter serial if missing. Must agree with any recorded serial.
-        uncertainty : astropy.units.Quantity, optional
+        uncertainty : pint.Quantity, optional
             Independent standard uncertainty of each result, scalar or
             shape (n,) in acceleration units. Defaults to unknown. Supply
             the CG-6 standard error only under an explicit noise model.
@@ -160,9 +160,9 @@ class ScintrexExport:
             serial = recorded[0]
         serial = _label(serial, "serial").lower()
 
-        if not isinstance(utc_offset, u.Quantity) or not utc_offset.isscalar:
+        if not isinstance(utc_offset, u.Quantity) or utc_offset.ndim != 0:
             raise ValueError("Supply a scalar instrument clock offset with time units")
-        seconds = utc_offset.to_value(u.s)
+        seconds = float(magnitude_in(utc_offset, u.s))
         if not np.isfinite(seconds):
             raise ValueError("Expected a finite clock offset")
         clock = pd.to_datetime(table.date + " " + table.time)

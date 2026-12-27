@@ -5,12 +5,12 @@ from numbers import Integral
 
 import numpy as np
 import pandas as pd
-from astropy import units as u
+from thegeodesy import u
+from thegeodesy.metrology import Quantity
 
 from gmeterpy.models import VerticalGravityProfile
 from gmeterpy.survey import RelativeTraverse
 from gmeterpy.survey.relative import _label
-from gmeterpy.uncertainty import Quantity
 
 from ._linear import projection, transform
 
@@ -18,7 +18,7 @@ from ._linear import projection, transform
 def _height(value):
     if isinstance(value, u.Quantity):
         value = Quantity.exact(value)
-    if not isinstance(value, Quantity) or not value.nominal.isscalar:
+    if not isinstance(value, Quantity) or value.nominal.ndim != 0:
         raise ValueError("Supply a scalar height with length units")
     return value.to(u.m)
 
@@ -26,7 +26,7 @@ def _height(value):
 def _difference(profile, coefficients, source, target, extrapolate=False):
     lo, hi = profile.height_range or (np.inf, -np.inf)
     x, y = _height(source), _height(target)
-    if not extrapolate and any(not lo <= v.nominal.value <= hi for v in (x, y)):
+    if not extrapolate and any(not lo <= v.nominal.magnitude <= hi for v in (x, y)):
         raise ValueError(f"Outside measured height range at {profile.station}")
     x, y = x / u.m, y / u.m
     # Horner evaluation of the polynomial without its arbitrary offset.
@@ -63,7 +63,7 @@ class VerticalSurveyFit:
 
         Parameters
         ----------
-        source, target : astropy.units.Quantity or gmeterpy.Quantity
+        source, target : pint.Quantity or thegeodesy.metrology.Quantity
             Scalar heights above the profile origin, positive upward.
             Ordinary lengths are exact. Reuse shared sources explicitly.
         allow_extrapolation : bool, optional
@@ -72,7 +72,7 @@ class VerticalSurveyFit:
 
         Returns
         -------
-        gmeterpy.Quantity
+        thegeodesy.metrology.Quantity
             Signed change in µGal with first-order height and fit effects.
 
         Raises
@@ -139,12 +139,12 @@ def fit_vertical_survey(
     Examples
     --------
     >>> import pandas as pd
-    >>> from astropy import units as u
+    >>> from thegeodesy import u
     >>> from gmeterpy.analysis import fit_vertical_survey
     >>> data = pd.DataFrame(dict(runn=[1,2],level_1=[0,0],level_2=[1000,1000],
     ...                          delta_g=[-301.,-299.]))
     >>> fit = fit_vertical_survey(data,station="A",height_datum="mark",degree=1)
-    >>> round(float(fit.difference(0*u.m,50*u.cm).nominal.value), 6)
+    >>> round(float(fit.difference(0*u.m,50*u.cm).nominal.magnitude), 6)
     -150.0
     """
     station = _label(station, "station")
@@ -210,7 +210,7 @@ def fit_vertical_survey(
         )
     shape = transform(gain, values)
     profile = VerticalGravityProfile(
-        (0.0, *shape.nominal.value),
+        (0.0, *shape.nominal.magnitude),
         station=station,
         height_datum=height_datum,
         height_range=(h.min(), h.max()),
@@ -244,9 +244,9 @@ class LevelledTraverse:
     def table(self):
         """Detached observations with upward heights in m and signed transfer in µGal."""
         return self.traverse.readings.table.assign(
-            sensor_m=self.heights.nominal.value,
-            height_m=self.height.nominal.value,
-            transfer_ugal=self.correction.nominal.value,
+            sensor_m=self.heights.nominal.magnitude,
+            height_m=self.height.nominal.magnitude,
+            transfer_ugal=self.correction.nominal.magnitude,
         )
 
 
@@ -263,7 +263,7 @@ def transfer_traverse(traverse, *, heights, profiles, height, height_datum):
     profiles : mapping
         Point labels to external VerticalSurveyFit or fixed VerticalGravityProfile.
         Reuse each fit across meters to retain shared coefficient effects.
-    height : astropy.units.Quantity or gmeterpy.Quantity
+    height : pint.Quantity or thegeodesy.metrology.Quantity
         Common scalar reporting height, positive upward.
     height_datum : str
         Local origin, identical to each supplied profile's datum.

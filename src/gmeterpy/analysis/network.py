@@ -9,11 +9,11 @@ from typing import TYPE_CHECKING
 
 import numpy as np
 import pandas as pd
-from astropy import units as u
+from thegeodesy import u
+from thegeodesy.metrology import Quantity
 
 from gmeterpy.survey import RelativeSurvey
 from gmeterpy.survey.relative import _label
-from gmeterpy.uncertainty import Quantity
 
 from ._linear import projection, transform
 from .differences import _directed_differences, _GravitySeries
@@ -246,9 +246,9 @@ def _state_check(first, item):
         or a.basis != b.basis
         or a.valid_from != b.valid_from
         or a.valid_until != b.valid_until
-        or delta.nominal.value != 0
+        or delta.nominal.magnitude != 0
         or delta.uncertainty.missing
-        or delta.uncertainty.std.value != 0
+        or delta.uncertainty.std.magnitude != 0
         or first.traverse.readings.active_corrections
         != item.traverse.readings.active_corrections
     ):
@@ -287,11 +287,11 @@ def _assemble(model, items, survey, blocks, epoch):
             )
         if model.weighting == "reading":
             errors = _reading_noise(item)[indices].uncertainty
-            if errors.missing or np.any(errors.std.value <= 0):
+            if errors.missing or np.any(errors.std.magnitude <= 0):
                 raise ValueError(
                     "Provide positive reading uncertainties or select equal weights"
                 )
-            variances.extend(errors.std.value**2)
+            variances.extend(errors.std.magnitude**2)
 
     if totals.keys() - available:
         raise ValueError("Unknown installation in setup weights")
@@ -458,9 +458,9 @@ class RelativeDesign:
         if self.model.weighting == "reml":
             if self.variance_fit is None:
                 raise ValueError("Estimate trial weights by adjustment first")
-            return self.variance_fit.covariance().value
+            return self.variance_fit.covariance().magnitude
         if self.model.weighting == "covariance":
-            return self.values.covariance(self.values).value
+            return self.values.covariance(self.values).magnitude
         if self.model.weighting in ("reading", "setup"):
             return np.diag(self._variances)
         return np.eye(len(self._table))
@@ -546,13 +546,13 @@ class RelativeDesign:
         centre = np.zeros(len(self.labels))
         for i, (kind, _) in enumerate(self.labels):
             if kind == "zero":
-                centre[i] = self.values.nominal.value[np.argmax(self._matrix[:, i])]
+                centre[i] = self.values.nominal.magnitude[np.argmax(self._matrix[:, i])]
         y = self.values - (self._matrix @ centre) * u.uGal
         beta = transform(gain, y)
         residuals = y - transform(self._matrix, beta)
-        residual = residuals.nominal.value
+        residual = residuals.nominal.magnitude
         data = self.table
-        data["fitted_ugal"] = self.values.nominal.value - residual
+        data["fitted_ugal"] = self.values.nominal.magnitude - residual
         data["residual_ugal"] = residual
         data["leverage"] = np.sum(self._matrix * gain.T, axis=1)
         data["residual_std_ugal"] = _standard_errors(residuals)
@@ -573,7 +573,7 @@ class NetworkTies(_GravitySeries):
     def table(self):
         """Directed ties and standard uncertainties in µGal."""
         return pd.DataFrame(self.pairs, columns=["start", "end"]).assign(
-            delta_ugal=self.gravity.nominal.value,
+            delta_ugal=self.gravity.nominal.magnitude,
             std_ugal=_standard_errors(self.gravity),
         )
 
@@ -624,7 +624,7 @@ class RelativeNetworkFit:
 
         Returns
         -------
-        gmeterpy.Quantity
+        thegeodesy.metrology.Quantity
             Scalar in µGal, or µGal/h for drift.
 
         Raises
@@ -649,7 +649,7 @@ class RelativeNetworkFit:
 
         Returns
         -------
-        astropy.units.Quantity
+        pint.Quantity
             Matrix in µGal² in parameter order, including one-hour drift
             increments. Conditions on the REML estimates as fixed and
             ignores their estimation uncertainty. ``covariance()`` uses

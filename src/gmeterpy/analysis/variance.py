@@ -3,8 +3,9 @@
 from dataclasses import dataclass
 
 import numpy as np
-from astropy import units as u
 from scipy.linalg import null_space
+from thegeodesy import u
+from thegeodesy.metrology import magnitude_in
 
 from .meter_comparison import _reading_noise
 from .network import RelativeDesign
@@ -119,7 +120,7 @@ class VarianceDesign:
 
         Returns
         -------
-        astropy.units.Quantity
+        pint.Quantity
             Full (n, n) covariance in µGal².
 
         Raises
@@ -135,7 +136,9 @@ class VarianceDesign:
             raise ValueError("Supply all variance labels exactly once")
         q = np.asarray(
             [
-                u.Quantity(coefficients[k], unit=unit).value
+                magnitude_in(coefficients[k], unit)
+                if isinstance(coefficients[k], u.Quantity)
+                else coefficients[k]
                 for k, unit in zip(self.labels, self.units, strict=True)
             ],
             dtype=float,
@@ -195,7 +198,7 @@ def variance_design(values, matrix, components, *, fixed=None):
 
     Parameters
     ----------
-    values : astropy.units.Quantity
+    values : pint.Quantity
         Finite observed gravity vector of length n. Use a common
         downward-positive convention and explicit units.
     matrix : array_like
@@ -206,7 +209,7 @@ def variance_design(values, matrix, components, *, fixed=None):
         shapes. Dimensionless shapes multiply unknown variances in
         µGal². Covariance quantities multiply dimensionless factors.
         Supply each physical source only once, with all cross-terms.
-    fixed : astropy.units.Quantity, optional
+    fixed : pint.Quantity, optional
         Known (n, n) covariance, default zero. Exclude every selected
         contribution. Use the same row order throughout.
 
@@ -230,7 +233,7 @@ def variance_design(values, matrix, components, *, fixed=None):
 
     Examples
     --------
-    >>> from astropy import units as u
+    >>> from thegeodesy import u
     >>> import numpy as np
     >>> d = variance_design([1,2,3]*u.uGal, np.ones((3,1)),
     ...                     {"reading": np.eye(3), "zero": np.ones((3,3))})
@@ -244,7 +247,7 @@ def variance_design(values, matrix, components, *, fixed=None):
         or not components
     ):
         raise ValueError("Supply a gravity vector and named components")
-    y = values.to_value(u.uGal)
+    y = magnitude_in(values, u.uGal)
     n = len(y)
     x = np.asarray(matrix, dtype=float)
     if (
@@ -257,15 +260,15 @@ def variance_design(values, matrix, components, *, fixed=None):
     base = (
         np.zeros((n, n))
         if fixed is None
-        else _covariance(u.Quantity(fixed).to_value(u.uGal**2), n)
+        else _covariance(magnitude_in(fixed, u.uGal**2), n)
     )
     shapes = []
     units = []
     for component in components.values():
         value = u.Quantity(component)
-        unit = u.one if value.unit.is_equivalent(u.one) else u.uGal**2
-        shapes.append(_covariance(value.to_value(unit), n))
-        units.append(u.uGal**2 if unit == u.one else u.one)
+        unit = u.dimensionless if value.dimensionless else u.uGal**2
+        shapes.append(_covariance(magnitude_in(value, unit), n))
+        units.append(u.uGal**2 if unit == u.dimensionless else u.dimensionless)
     shapes = np.stack(shapes)
     scale = np.linalg.norm(x, axis=0)
     k = null_space((x / np.where(scale > 0, scale, 1)).T).T
@@ -415,7 +418,7 @@ def scintrex_variances(problem, *, terms=("reading", "installation")):
                 if term == "reading":
                     block = np.eye(len(ix))
                 else:
-                    block = part.covariance(part).to_value(u.uGal**2)
+                    block = part.covariance(part).m_as(u.uGal**2)
                     if not np.any(block):
                         raise ValueError("Cannot scale a zero contribution")
             shapes.setdefault(name, np.zeros((n, n)))[np.ix_(idx, idx)] = block

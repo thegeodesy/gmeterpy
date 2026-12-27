@@ -5,8 +5,9 @@ from numbers import Integral
 
 import numpy as np
 import pandas as pd
-from astropy import units as u
 from scipy.cluster.vq import kmeans, vq
+from thegeodesy import u
+from thegeodesy.metrology import magnitude_in
 
 
 @dataclass(frozen=True, slots=True)
@@ -71,9 +72,9 @@ def _clusters(table, k, channel, seed):
 
 
 def _sequences(table, gap):
-    if not isinstance(gap, u.Quantity) or not gap.isscalar:
+    if not isinstance(gap, u.Quantity) or gap.ndim != 0:
         raise ValueError("Supply a scalar gap with time units")
-    seconds = gap.to_value(u.s)
+    seconds = magnitude_in(gap, u.s)
     if not np.isfinite(seconds) or seconds <= 0:
         raise ValueError("Expected a positive finite gap")
     result = table.sort_values("number")[["id", "number", "utc", "sid"]].reset_index(

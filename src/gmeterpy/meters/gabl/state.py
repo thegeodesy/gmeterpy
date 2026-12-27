@@ -7,7 +7,9 @@ from uuid import UUID
 
 import numpy as np
 import pandas as pd
+from thegeodesy import u
 
+from gmeterpy.io._units import read_unit
 from gmeterpy.meters.freefall import finite_speed_of_light_correction
 from gmeterpy.meters.gabl import corrections
 from gmeterpy.meters.gabl._height import HeightTransfer
@@ -206,6 +208,18 @@ class GABLFittedState:
     contributions: pd.DataFrame
     group_means: pd.DataFrame
     occupation: OccupationResult
+
+    def __post_init__(self):
+        # Standalone states and embedded revisions through version 4
+        # stored the vacuum channel scales as scalar physical quantities.
+        units = self.units.copy()
+        for key, unit in units.items():
+            if isinstance(unit, u.Quantity):
+                if unit.ndim or not np.isrealobj(unit.magnitude):
+                    raise ValueError("Invalid GABL column scale")
+                scale = float(unit.magnitude)
+                units[key] = read_unit({"scale": scale, "powers": []}) * unit.units
+        object.__setattr__(self, "units", units)
 
     @property
     def acquisition(self) -> GABLAcquisition:

@@ -4,22 +4,22 @@ This module contains the atmospheric correction to the gravity observations.
 
 """
 
-import gmeterpy.constants as c
-import gmeterpy.units as u
+from thegeodesy import u
+from thegeodesy.conventions.constants import g0
+from thegeodesy.metrology import magnitude_in
 
 
-@u.quantity_input
-def normal_pressure(height: u.m) -> u.Pa:
+def normal_pressure(height: u.Quantity) -> u.Quantity:
     r"""Normal atmospheric pressure.
 
     Parameters
     ----------
-    height : ~astropy.units.Quantity
+    height : pint.Quantity
         Height above sea level.
 
     Returns
     -------
-    pn : ~astropy.units.Quantity
+    pn : pint.Quantity
         Normal pressure.
 
     Notes
@@ -40,14 +40,21 @@ def normal_pressure(height: u.m) -> u.Pa:
        1975 Standard Atmosphere ISO 2533 1975
 
     """
-    return _pressure_pa(height.to_value(u.m)) * u.Pa
+    return _pressure_pa(magnitude_in(height, u.m)) * u.Pa
 
 
 # ISO 2533:1975. Retain the four-decimal exponent used by the reduction.
-_SEA_LEVEL_PA = c.p0.to_value(u.Pa)
-_LAPSE_K_M = c.L.to_value(u.K / u.m)
-_TEMPERATURE_K = c.Tn.to_value(u.K)
-_EXPONENT = (c.gn * c.M / c.R / c.L).to_value(u.one).round(4)
+_SEA_LEVEL_PA = 101325.0
+_LAPSE_K_M = 0.0065
+_TEMPERATURE_K = 288.15
+_MOLAR_MASS_KG_MOL = 0.028964420
+_GAS_CONSTANT_J_MOL_K = 8.31432
+_EXPONENT = round(
+    float(g0.m_as(u.m / u.s**2))
+    * _MOLAR_MASS_KG_MOL
+    / (_GAS_CONSTANT_J_MOL_K * _LAPSE_K_M),
+    4,
+)
 
 
 def _pressure_pa(height_m):
@@ -55,25 +62,26 @@ def _pressure_pa(height_m):
     return _SEA_LEVEL_PA * (1 - _LAPSE_K_M * height_m / _TEMPERATURE_K) ** _EXPONENT
 
 
-@u.quantity_input
 def atmospheric_pressure_correction(
-    height: u.m, pressure: u.Pa, barometric_factor: u.uGal / u.mbar = c.atm_sens
-) -> u.uGal:
+    height: u.Quantity,
+    pressure: u.Quantity,
+    barometric_factor: u.Quantity = 0.3 * u.uGal / u.mbar,
+) -> u.Quantity:
     r"""Atmospheric pressure correction.
 
     Parameters
     ----------
-    height : ~astropy.units.Quantity
+    height : pint.Quantity
         Height above sea level.
-    pressure : ~astropy.units.Quantity
+    pressure : pint.Quantity
         Observed atmospheric pressure.
-    barometric_factor : ~astropy.units.Quantity
+    barometric_factor : pint.Quantity
         Barometric factor.
         Default is 0.3 uGal / mBar as recommended by IAG.
 
     Returns
     -------
-    delta_g_atm : ~astropy.units.Quantity
+    delta_g_atm : pint.Quantity
         Atmospheric pressure correction.
 
     Notes
@@ -95,8 +103,8 @@ def atmospheric_pressure_correction(
     The actual value of :math:`p_n` needs to be documented.
 
     """
-    observed_pa = pressure.to_value(u.Pa)
-    reference_pa = _pressure_pa(height.to_value(u.m))
-    factor = barometric_factor.to_value(u.uGal / u.Pa)
+    observed_pa = magnitude_in(pressure, u.Pa)
+    reference_pa = _pressure_pa(magnitude_in(height, u.m))
+    factor = magnitude_in(barometric_factor, u.uGal / u.Pa)
 
     return (factor * (observed_pa - reference_pa)) * u.uGal

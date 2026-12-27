@@ -5,9 +5,8 @@ from uuid import UUID
 
 import numpy as np
 from scipy import sparse
-
-import gmeterpy.units as u
-from gmeterpy.uncertainty import Quantity, Source
+from thegeodesy import u
+from thegeodesy.metrology import Quantity, Source
 
 from .repeatability import DropRepeatability, SeriesRepeatability
 
@@ -95,7 +94,7 @@ def assign(revision, result):
         variance = None
     elif isinstance(result, SeriesRepeatability):
         estimates = list(result.drops.values())
-        variance = float(result.variance.value)
+        variance = float(result.variance.magnitude)
     else:
         raise TypeError("Expected DropRepeatability or SeriesRepeatability")
     by_id = {d._diagnostics.revision_id: d for d in estimates}

@@ -1,28 +1,29 @@
 """Dated uncertainty assignments for calibrated Scintrex observations."""
 
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from datetime import datetime
 
 import numpy as np
-from astropy import units as u
+from thegeodesy import u
+from thegeodesy.metrology import Quantity, QuantityState
 
+from gmeterpy.analysis.relative import _indications_ugal
 from gmeterpy.survey.relative import _label
-from gmeterpy.uncertainty import Quantity, QuantityState
 
 from .calibration import CalibratedTraverse, _scaled, _utc
 
 
 def _scale(value, unit, name, *, positive=False):
-    if not isinstance(value, u.Quantity) or not value.isscalar:
+    if not isinstance(value, u.Quantity) or value.ndim != 0:
         raise TypeError(f"Supply a scalar {name} with physical units")
-    converted = value.to(unit)
+    converted = value.to(unit).copy()
     if (
-        not np.isfinite(converted.value)
-        or converted.value < 0
-        or (positive and converted.value == 0)
+        not np.isfinite(converted.magnitude)
+        or converted.magnitude < 0
+        or (positive and converted.magnitude == 0)
     ):
         raise ValueError(f"Invalid {name}")
-    converted.setflags(write=False)
+    converted.magnitude.setflags(write=False)
     return converted
 
 
@@ -40,17 +41,17 @@ class NoiseRecord:
     valid_from, valid_until : str or datetime
         Inclusive start and exclusive end, ISO strings or datetimes.
         Naive timestamps denote UTC.
-    duration : astropy.units.Quantity
+    duration : pint.Quantity
         Positive integration duration of each recorded reading.
-    installation_std : astropy.units.Quantity
+    installation_std : pint.Quantity
         Nonnegative standard deviation of independent installation
         offsets shared within each setup. Supply zero explicitly if
         conditioning on no installation error.
-    reading_std : astropy.units.Quantity, optional
+    reading_std : pint.Quantity, optional
         Positive independent standard deviation to use only when the
         original independent reading error is entirely unknown. Omit
         to retain the existing errors at the nominal calibration scale.
-    serial_std, decay : astropy.units.Quantity, optional
+    serial_std, decay : pint.Quantity, optional
         Nonnegative standard deviation of additional serial variation
         (default zero) and positive exponential decay time required
         exactly when this variation is present.
@@ -75,7 +76,7 @@ class NoiseRecord:
     duration: u.Quantity
     installation_std: u.Quantity
     reading_std: u.Quantity | None = None
-    serial_std: u.Quantity = 0 * u.uGal
+    serial_std: u.Quantity = field(default_factory=lambda: 0 * u.uGal)
     decay: u.Quantity | None = None
 
     def __post_init__(self):
@@ -105,7 +106,7 @@ class NoiseRecord:
             if value is None and name in ("reading_std", "decay"):
                 continue
             object.__setattr__(self, name, _scale(value, unit, name, positive=positive))
-        if (self.serial_std.value > 0) != (self.decay is not None):
+        if (self.serial_std.magnitude > 0) != (self.decay is not None):
             raise ValueError("Specify a decay time only with a positive serial_std")
 
     @property
@@ -118,7 +119,7 @@ class NoiseRecord:
             self.valid_from.isoformat(),
             self.valid_until.isoformat(),
             *(
-                None if x is None else float(x.value)
+                None if x is None else float(x.magnitude)
                 for x in (
                     self.duration,
                     self.reading_std,
@@ -158,7 +159,7 @@ def _serial(table, record):
             uncertainty=record.serial_std,
             name="serial innovation",
         )
-        memory, scale = _serial_weights(times, record.decay.to_value(u.s))
+        memory, scale = _serial_weights(times, record.decay.m_as(u.s))
         current = innovations[0]
         for i, j in enumerate(rows.index):
             if i:
@@ -235,7 +236,7 @@ def apply_noise(item, records):
             and r.valid_from <= end
             and r.valid_until > start
             and np.isclose(
-                table.dur, r.duration.value, rtol=4 * np.finfo(float).eps, atol=0
+                table.dur, r.duration.magnitude, rtol=4 * np.finfo(float).eps, atol=0
             ).all()
         ):
             choices.append(r)
@@ -248,7 +249,7 @@ def apply_noise(item, records):
             "Need one noise record covering the full traverse and duration"
         )
     record = choices[0]
-    raw = rows.gravity.to(u.uGal)
+    raw = _indications_ugal(rows.gravity)
     if record.reading_std is None:
         if raw.uncertainty.missing:
             raise ValueError("Supply reading_std for missing independent errors")

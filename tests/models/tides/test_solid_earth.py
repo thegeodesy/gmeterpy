@@ -7,10 +7,10 @@ import numpy as np
 import pandas as pd
 import pygtide
 import pytest
-from astropy import units as u
+from astropy import units as astro_units
 from astropy.time import Time
 from astropy.utils import iers
-from astropy.utils.masked import Masked
+from thegeodesy import u
 
 from gmeterpy.models._earth_orientation import final_earth_orientation
 from gmeterpy.models.tides import _etpred, _pygtide, solid_earth_tide
@@ -32,9 +32,9 @@ def test_signed_correction_and_provenance():
 
     # PyGTide 0.9.7, 26 KSM03 groups, minus the downward signal in nm/s²
     # divided by ten, plus the direct permanent correction exactly once.
-    assert correction.quantity.unit == u.uGal
+    assert correction.quantity.units == u.uGal
     np.testing.assert_allclose(
-        correction.quantity.value,
+        correction.quantity.magnitude,
         [-76.64710036, 11.82068271, -24.81995085, -71.02434468],
         atol=2e-6,
         rtol=0,
@@ -87,7 +87,7 @@ def test_ephemeris_comparison(lat, lon, height, reference):
     # The tolerance bounds the differences at these synthetic stations.
     result = solid_earth_tide(EPOCHS, lat * u.deg, lon * u.deg, height * u.m)
 
-    np.testing.assert_allclose(result.quantity.value, reference, rtol=0, atol=0.03)
+    np.testing.assert_allclose(result.quantity.magnitude, reference, rtol=0, atol=0.03)
 
 
 def test_scalar_and_equivalent_units():
@@ -95,8 +95,8 @@ def test_scalar_and_equivalent_units():
         EPOCHS[0], np.pi / 4 * u.rad, 720 * u.arcmin, 0.1 * u.km, model="pygtide"
     )
 
-    assert value.quantity.isscalar
-    assert value.quantity.to_value(u.uGal) == pytest.approx(-76.64710036, abs=2e-6)
+    assert value.quantity.ndim == 0
+    assert value.quantity.m_as(u.uGal) == pytest.approx(-76.64710036, abs=2e-6)
     assert value.metadata["blocks"][0]["step_s"] == 3600
 
 
@@ -112,7 +112,7 @@ def test_time_order_interpolation_and_gaps():
     )
 
     result = solid_earth_tide(epochs, **STATION)
-    values = result.quantity.value
+    values = result.quantity.magnitude
 
     assert values[2] == values[4]
     assert values[2] == pytest.approx(
@@ -120,7 +120,7 @@ def test_time_order_interpolation_and_gaps():
     )
 
     assert values[1] == pytest.approx(
-        solid_earth_tide(epochs[1], **STATION).quantity.value, abs=1e-8
+        solid_earth_tide(epochs[1], **STATION).quantity.magnitude, abs=1e-8
     )
     assert [block["hours"] for block in result.metadata["blocks"]] == [6, 24]
 
@@ -139,7 +139,7 @@ def test_leap_boundary_and_offline_scope():
         assert iers.conf.auto_download
 
     np.testing.assert_allclose(
-        values.quantity.value,
+        values.quantity.magnitude,
         [110.45228396, 110.45575385, 110.45908436],
         rtol=0,
         atol=2e-6,
@@ -162,9 +162,9 @@ def test_final_grid_endpoint():
     table = final_earth_orientation()
     last = Time(table.days[-1])
 
-    result = solid_earth_tide(last - 1 * u.ns, **STATION)
+    result = solid_earth_tide(last - 1 * astro_units.ns, **STATION)
 
-    assert np.isfinite(result.quantity.value)
+    assert np.isfinite(result.quantity.magnitude)
     assert result.metadata["blocks"][0]["hours"] == 24
     with pytest.raises(ValueError, match="IERS B"):
         solid_earth_tide(last, **STATION)
@@ -220,7 +220,7 @@ def test_parallel_stations():
     def predict(latitude):
         return solid_earth_tide(
             EPOCHS, latitude * u.deg, 12 * u.deg, 100 * u.m
-        ).quantity.value
+        ).quantity.magnitude
 
     latitudes = [10, 45, -60, 10]
     expected = [predict(lat) for lat in latitudes]
@@ -253,9 +253,9 @@ def test_invalid_time(time, message):
     "kwargs, error",
     [
         ({"latitude": 45}, TypeError),
-        ({"latitude": 45 * u.m}, u.UnitsError),
+        ({"latitude": 45 * u.m}, ValueError),
         ({"latitude": [45] * u.deg}, ValueError),
-        ({"latitude": Masked(45 * u.deg, mask=True)}, ValueError),
+        ({"latitude": u.Quantity(np.ma.array(45, mask=True), u.deg)}, ValueError),
         ({"latitude": -91 * u.deg}, ValueError),
         ({"longitude": 181 * u.deg}, ValueError),
         ({"height": np.nan * u.m}, ValueError),

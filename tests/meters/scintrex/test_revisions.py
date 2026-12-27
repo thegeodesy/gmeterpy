@@ -7,8 +7,8 @@ from pathlib import Path
 
 import numpy as np
 import pytest
-from astropy import units as u
 from numpy.testing import assert_allclose, assert_array_equal
+from thegeodesy import u
 
 from gmeterpy.analysis import LoopRevision
 from gmeterpy.meters.scintrex import ScintrexCG5
@@ -29,14 +29,14 @@ def test_shared_reading_errors_and_restored_decision(traverse):
     assert delta.pairs == (("A", "B"),)
     # Change = half the difference of two A readings. Both B
     # readings cancel, giving variance 2 instead of 4 + 6.
-    assert_allclose(delta.gravity.nominal.value, [3], rtol=0, atol=2e-9)
-    assert_allclose(delta.covariance().value, [[2]], rtol=1e-13)
+    assert_allclose(delta.gravity.nominal.magnitude, [3], rtol=0, atol=2e-9)
+    assert_allclose(delta.covariance().magnitude, [[2]], rtol=1e-13)
     assert_allclose(delta.table.std_ugal, np.sqrt(2), rtol=1e-13)
     assert_allclose(base.compare(trial).table.change_ugal, [-3], rtol=0, atol=2e-9)
 
     back = trial.revise(reason="Reinstate", accept=observations.ids[-1])
-    assert_array_equal(back.compare(base).covariance().value, [[0.0]])
-    assert_array_equal(back.compare(base).gravity.nominal.value, [0.0])
+    assert_array_equal(back.compare(base).covariance().magnitude, [[0.0]])
+    assert_array_equal(back.compare(base).gravity.nominal.magnitude, [0.0])
     assert back.compare(trial).added == delta.removed
     assert base.fit.observations.table.decisions.tolist() == [()] * 4
 
@@ -52,7 +52,7 @@ def test_windows_use_immutable_sample_numbers_and_respect_existing_flags(travers
     assert change.added == obs.ids[2::3]
     assert change.removed == obs.ids[::3]
     assert obs.ids[4] not in late.fit.observations.accepted
-    assert change.drift_rate.uncertainty.std.value > 0
+    assert change.drift_rate.uncertainty.std.magnitude > 0
     assert late.fit.observations.origin == base.fit.observations.origin
     alternative = base.revise(
         reason="equal trial", weighting="equal", reference="B", drift="none"
@@ -125,8 +125,10 @@ def test_two_recipe_files_in_a_fresh_interpreter(export_file, tmp_path):
         check=True,
     )
     result = json.loads(out.stdout)
-    assert_allclose(result["delta"], expected.gravity.nominal.value, rtol=0, atol=2e-9)
-    assert_allclose(result["cov"], expected.covariance().value, rtol=0, atol=1e-12)
+    assert_allclose(
+        result["delta"], expected.gravity.nominal.magnitude, rtol=0, atol=2e-9
+    )
+    assert_allclose(result["cov"], expected.covariance().magnitude, rtol=0, atol=1e-12)
     assert result["records"] == ["all", "late"]
     assert result["layout"] == ["codes", "survey log"]
     assert result["decisions"] == [
@@ -171,7 +173,7 @@ def test_replay_verifies_the_original_inputs_and_layout(export_file):
         LoopRevision.replay(inputs, json.dumps(payload))
     reordered = LoopRevision.replay(inputs.take(reversed(inputs.ids)), text)
     assert reordered.recipe() == text
-    assert_array_equal(reordered.compare(root).covariance().value, [[0.0]])
+    assert_array_equal(reordered.compare(root).covariance().magnitude, [[0.0]])
 
 
 def test_unknown_errors_cancel_after_replaying_explicit_edits(export_file):
@@ -186,7 +188,7 @@ def test_unknown_errors_cancel_after_replaying_explicit_edits(export_file):
     back = trial.revise(accept=raw.ids[0], reason="restored")
     replay = LoopRevision.replay(raw.take(reversed(raw.ids)), back.recipe())
     assert replay.parent.compare(base).gravity.uncertainty.missing
-    assert_array_equal(replay.compare(base).covariance().value, [[0.0]])
+    assert_array_equal(replay.compare(base).covariance().magnitude, [[0.0]])
     assert [r.reason for r in replay.history] == ["all", "settling", "restored"]
 
 

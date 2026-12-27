@@ -7,13 +7,13 @@ import numpy as np
 import pandas as pd
 from networkx.utils import UnionFind
 from scipy.stats import chi2
+from thegeodesy.metrology import Quantity
 
 from gmeterpy.survey import RelativeSurvey
-from gmeterpy.uncertainty import Quantity
 
 from .differences import _GravitySeries
 from .loop_differences import LoopTies, _standard_errors
-from .relative import _fit_indications
+from .relative import _fit_indications, _indications_ugal
 
 
 def _check_levels(items):
@@ -39,8 +39,8 @@ def _check_levels(items):
             item.levels.height_datum != first.levels.height_datum
             # Only tolerate unit conversion roundoff, not a survey tolerance.
             or not np.isclose(
-                item.levels.height.nominal.value,
-                first.levels.height.nominal.value,
+                item.levels.height.nominal.magnitude,
+                first.levels.height.nominal.magnitude,
                 rtol=4 * np.finfo(float).eps,
                 atol=0,
             )
@@ -50,11 +50,12 @@ def _check_levels(items):
 
 def _reading_noise(item):
     """Propagate only the independent indication noise at the nominal scale."""
-    from astropy import units as u
-
     if item.noise is not None:
         return item.noise.reading
-    return item.traverse.readings.gravity.to(u.uGal) * item.calibration.factor.nominal
+    return (
+        _indications_ugal(item.traverse.readings.gravity)
+        * item.calibration.factor.nominal
+    )
 
 
 def fit_calibrated_traverse(item, *, drift, weighting="uncertainty", reference=None):
@@ -148,11 +149,11 @@ class MeterComparison(_GravitySeries):
 
         Standardized values are undefined for zero or missing variance.
         """
-        z = self.gravity.nominal.value
+        z = self.gravity.nominal.magnitude
         std = np.array(_standard_errors(self.gravity))
         return pd.DataFrame(self.left.pairs, columns=["start", "end"]).assign(
-            left_ugal=self.left.gravity.nominal.value,
-            right_ugal=self.right.gravity.nominal.value,
+            left_ugal=self.left.gravity.nominal.magnitude,
+            right_ugal=self.right.gravity.nominal.magnitude,
             difference_ugal=z,
             std_ugal=std,
             standardized=np.divide(z, std, where=std > 0, out=np.full_like(z, np.nan)),
@@ -186,14 +187,16 @@ class MeterComparison(_GravitySeries):
                 keep.append(i)
                 groups.union(a, b)
         contrast = self.gravity[keep]
-        cov = contrast.covariance(contrast).value
+        cov = contrast.covariance(contrast).magnitude
         std = np.sqrt(np.diag(cov))
         if not np.all(std > 0):
             raise ValueError("Unresolved or singular contrast uncertainty")
         corr = cov / std[:, None] / std
         if np.linalg.matrix_rank(corr) < len(keep):
             raise ValueError("Singular contrast covariance")
-        white = np.linalg.solve(np.linalg.cholesky(corr), contrast.nominal.value / std)
+        white = np.linalg.solve(
+            np.linalg.cholesky(corr), contrast.nominal.magnitude / std
+        )
         cost = float(white @ white)
         return MeterConsistency(
             tuple(self.left.pairs[i] for i in keep),

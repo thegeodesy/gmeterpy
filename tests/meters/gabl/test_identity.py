@@ -6,6 +6,7 @@ import zipfile
 
 import numpy as np
 import pytest
+from thegeodesy import u
 
 from gmeterpy.meters.freefall import FreeFallDrop
 from gmeterpy.meters.gabl import (
@@ -69,14 +70,25 @@ def test_manual_clock_and_samples():
         GABLAcquisition((None,), ("X" * 64,))
 
 
-def _earlier_units(value):
+def _earlier_units(value, files):
     """Recreate the unit spellings and physical metadata slot of versions 1–3."""
     if not isinstance(value, list):
         return
+    if value[:2] == ["record", "QuantityState"]:
+        items = value[2][1]
+        items[:] = [item for item in items if item[0] != "origin"]
     if value[:1] in (["physical"], ["unit"]):
         if isinstance(value[1], dict):
-            assert value[1]["scale"] == 1.0
+            scale = value[1]["scale"]
             tokens = {name: power for name, power in value[1]["powers"]}
+            if scale != 1.0:
+                # Earlier writers saved vacuum scales as physical scalars.
+                data = np.asarray(scale, dtype="<f8").tobytes()
+                key = hashlib.sha256(data).hexdigest()
+                files["arrays/" + key] = data
+                unit = {1e-5: "mmHg", 1e5: "uGal / mmHg"}[scale]
+                value[:] = ["physical", unit, ["array", "<f8", [], key], None]
+                return
             if tokens == {"m": 1, "s": -1}:
                 value[1] = "m / s"
             else:
@@ -86,7 +98,7 @@ def _earlier_units(value):
             value.append(None)
         return
     for item in value:
-        _earlier_units(item)
+        _earlier_units(item, files)
 
 
 def test_earlier_archive_does_not_invent_provenance(tmp_path, fitted_project):
@@ -96,7 +108,7 @@ def test_earlier_archive_does_not_invent_provenance(tmp_path, fitted_project):
         files = {name: archive.read(name) for name in archive.namelist()}
     manifest = json.loads(files["manifest.json"])
     manifest["version"] = 1
-    _earlier_units(manifest["state"])
+    _earlier_units(manifest["state"], files)
     # Version 1 retained fit windows only. Remove the new field on every fit.
     records = manifest["state"][1][0][1]
     assert len(records) == len(fitted_project.inventory)
@@ -113,6 +125,14 @@ def test_earlier_archive_does_not_invent_provenance(tmp_path, fitted_project):
     old = GABLRevision.load(path)
     assert old.replay().matches
     assert old.acquisition.id is None
+    np.testing.assert_array_equal(
+        old.project.quantity("vac").m_as(u.mmHg),
+        fitted_project.quantity("vac").m_as(u.mmHg),
+    )
+    np.testing.assert_array_equal(
+        old.project.quantity("aero_coeff").m_as(u.uGal / u.mmHg),
+        fitted_project.quantity("aero_coeff").m_as(u.uGal / u.mmHg),
+    )
     with pytest.raises(ValueError, match="Incomplete"):
         old.acquisition.overlap(fitted_project.acquisition)
     old.save(path, overwrite=True)
@@ -126,7 +146,7 @@ def test_previous_archive_has_no_empirical_variances(tmp_path, layered_revision)
         files = {name: archive.read(name) for name in archive.namelist()}
     manifest = json.loads(files["manifest.json"])
     manifest["version"] = 2
-    _earlier_units(manifest["state"])
+    _earlier_units(manifest["state"], files)
 
     def remove_field(value):
         if not isinstance(value, list):

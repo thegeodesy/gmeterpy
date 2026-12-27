@@ -7,17 +7,29 @@ from typing import TYPE_CHECKING
 
 import numpy as np
 import pandas as pd
-from astropy import units as u
 from scipy import sparse
+from thegeodesy import u
+from thegeodesy.metrology import Quantity, magnitude_in, propagate
 
 from gmeterpy.models import VerticalGravityProfile
 from gmeterpy.survey import RelativeObservations
-from gmeterpy.uncertainty import Quantity, propagate
 
 from .loop_differences import _closures, _ties
 
 if TYPE_CHECKING:
     from gmeterpy.meters.scintrex import CalibratedTraverse
+
+
+# Network recipes hash the binary64 indications and their signed responses.
+# Preserve the original conversion through SI. Computing the ratio of the
+# two SI factors rounds differently from a direct change of metric prefix.
+_SI = u.m / u.s**2
+_MGAL_TO_UGAL = ((1 * u.mGal).m_as(_SI) / (1 * u.uGal).m_as(_SI)) * (u.uGal / u.mGal)
+
+
+def _indications_ugal(gravity):
+    """Scale raw indications and their signed responses identically for all fits."""
+    return gravity.to(u.mGal) * _MGAL_TO_UGAL
 
 
 class LoopRankError(ValueError):
@@ -167,22 +179,22 @@ class LoopAdjustment:
         ValueError
             If a contributing source has unknown uncertainty.
         """
-        block = self.indications.covariance(self.indications).value
+        block = self.indications.covariance(self.indications).magnitude
         rate = self.drift_rate
         if rate is None:
             return block
-        cross = self.indications.covariance(rate).value[:, None]
-        return np.block([[block, cross], [cross.T, rate.covariance(rate).value]])
+        cross = self.indications.covariance(rate).magnitude[:, None]
+        return np.block([[block, cross], [cross.T, rate.covariance(rate).magnitude]])
 
 
 def _metres(value):
     if (
         not isinstance(value, u.Quantity)
-        or not value.isscalar
-        or not np.isfinite(value.value)
+        or value.ndim != 0
+        or not np.isfinite(value.magnitude)
     ):
         raise ValueError("Supply finite scalar heights with length units")
-    return float(value.to_value(u.m))
+    return float(magnitude_in(value, u.m))
 
 
 def _transfer(table, heights, datum, profiles, height, active):
@@ -282,7 +294,7 @@ def fit_relative_loop(
         or rescales the supplied uncertainties from the residuals.
     reference : str, optional
         Local gravity datum. Defaults to the first accepted point.
-    heights : mapping of int to astropy.units.Quantity, optional
+    heights : mapping of int to pint.Quantity, optional
         Fixed sensor height per setup, positive up. Omitting heights
         assumes one common level per point without assigning a value.
     height_datum : str, optional
@@ -290,7 +302,7 @@ def fit_relative_loop(
     profiles : mapping of str to VerticalGravityProfile, optional
         Fixed external profiles by point. Required to combine unequal
         levels at one point. Extrapolation is disallowed.
-    height : astropy.units.Quantity, optional
+    height : pint.Quantity, optional
         Reporting height above each local origin. With profiles, add
         profile(target) minus profile(sensor) before the fit.
 
@@ -319,7 +331,7 @@ def fit_relative_loop(
     >>> from pathlib import Path
     >>> from tempfile import TemporaryDirectory
     >>> from gmeterpy.meters.scintrex import ScintrexCG5
-    >>> from astropy import units as u
+    >>> from thegeodesy import u
     >>> header = "/ Drift: 0\n/ DriftTime Start: 00:00:00\n/ DriftDate Start: 2020-01-01\n/ Tide Correction: NO\n"
     >>> rows = "".join(f"1 {p} 0 {g} .001 0 0 0 0 60 0 0{i}:00:00 0 0 2020-01-01\n"
     ...                for i, (p,g) in enumerate([("A",10),("B",10.011),("A",10.002)]))
@@ -329,7 +341,7 @@ def fit_relative_loop(
     ...     raw = ScintrexCG5(path,use_drift=False).native
     >>> loop = raw.observations(loop="day",serial="01",utc_offset=0*u.h,uncertainty=1*u.uGal)
     >>> fit = fit_relative_loop(loop.assign(reason="Verified codes"),drift="linear")
-    >>> fit.gravity.nominal.value.round(5).tolist()
+    >>> fit.gravity.nominal.magnitude.round(5).tolist()
     [0.0, 10.0]
     """
     if (
@@ -351,7 +363,7 @@ def fit_relative_loop(
         reference = points[0]
     if reference not in points:
         raise ValueError("Reference needs an accepted reading")
-    gravity = observations.gravity[selected.index.to_numpy()].to(u.uGal)
+    gravity = _indications_ugal(observations.gravity[selected.index.to_numpy()])
     data = selected[["id", "number", "utc", "point", "setup", "sample"]].reset_index(
         drop=True
     )
@@ -396,14 +408,14 @@ def _fit_indications(
     precision = np.ones(len(data))
     if weighting == "uncertainty":
         budget = noise.uncertainty
-        if budget.missing or np.any(budget.std.to_value(u.uGal) <= 0):
+        if budget.missing or np.any(budget.std.m_as(u.uGal) <= 0):
             raise ValueError(
                 "Supply positive standard uncertainties or request equal weights"
             )
-        precision = 1 / budget.std.to_value(u.uGal)
+        precision = 1 / budget.std.m_as(u.uGal)
 
     values = values.to(u.uGal)
-    observed = values.nominal.to_value(u.uGal)
+    observed = values.nominal.m_as(u.uGal)
     gain, beta, predicted, residual, leverage = _solve(observed, design, precision)
     levels = beta[: len(points)] + observed[0]
 

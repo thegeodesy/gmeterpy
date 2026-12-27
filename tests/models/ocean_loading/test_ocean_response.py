@@ -5,10 +5,9 @@ from importlib.resources import files
 
 import numpy as np
 import pytest
-from astropy import units as u
-from astropy.utils.masked import Masked
 from numpy.polynomial.legendre import legval, legvander
 from scipy.special import roots_legendre
+from thegeodesy import u
 
 from gmeterpy.models.ocean_loading import (
     OceanLoadingResponse,
@@ -23,16 +22,16 @@ def test_uniform_shell_at_the_surface():
     height = 1 * u.cm
     mass = 4 * np.pi * radius**2 * height * (1027 * u.kg / u.m**3)
     gravitational_constant = 6.67428e-11 * u.m**3 / (u.kg * u.s**2)
-    expected = (gravitational_constant * mass / (2 * radius**2)).to_value(u.uGal)
+    expected = (gravitational_constant * mass / (2 * radius**2)).m_as(u.uGal)
 
     response = gravity_response(0)
 
     assert isinstance(response, OceanLoadingResponse)
     assert response.total.shape == (1,)
-    assert (response.direct[0] * height).to_value(u.uGal) == pytest.approx(expected)
+    assert (response.direct[0] * height).m_as(u.uGal) == pytest.approx(expected)
     assert response.h_prime[0] == -0.13273
     assert response.k_prime[0] == 0
-    assert response.total[0].to_value(u.uGal / u.cm) == pytest.approx(
+    assert response.total[0].m_as(u.uGal / u.cm) == pytest.approx(
         0.6593366708978812, abs=1e-14
     )
 
@@ -52,7 +51,7 @@ def test_degree_one_and_degree_two_downward_gravity():
     effect = response.total[1:] * load
 
     np.testing.assert_allclose(
-        effect.to_value(u.uGal),
+        effect.m_as(u.uGal),
         [0.30760177801451954, -0.26979792996963187j],
         rtol=1e-14,
     )
@@ -74,10 +73,10 @@ def test_zonal_loads_match_spatial_convolution_at_the_pole():
     elastic = scale * ((weights * q * elastic_kernel) @ loads) / 2
 
     np.testing.assert_allclose(
-        response.direct.to_value(u.uGal / u.cm), direct, rtol=0, atol=1e-12
+        response.direct.m_as(u.uGal / u.cm), direct, rtol=0, atol=1e-12
     )
     np.testing.assert_allclose(
-        response.elastic.to_value(u.uGal / u.cm), elastic, rtol=0, atol=1e-11
+        response.elastic.m_as(u.uGal / u.cm), elastic, rtol=0, atol=1e-11
     )
 
 
@@ -101,17 +100,28 @@ def test_wang_table_interpolation_extent_and_sources():
 
 def test_mass_scaling_and_input_independence():
     density = 1.027 * u.g / u.cm**3
+    original_si = 1027 * u.kg / u.m**3
     standard = gravity_response(4)
     equivalent = gravity_response(4, water_density=density)
     diluted = gravity_response(4, water_density=density / 2)
+    copied = gravity_response(4, water_density=original_si)
 
     density[...] = 1.0 * u.g / u.cm**3
+    original_si[...] = 1000 * u.kg / u.m**3
 
-    assert equivalent.water_density.unit == u.kg / u.m**3
-    assert equivalent.water_density.value == pytest.approx(1027)
-    np.testing.assert_allclose(equivalent.total, standard.total, rtol=1e-14)
-    np.testing.assert_allclose(diluted.direct, standard.direct / 2, rtol=1e-14)
-    np.testing.assert_allclose(diluted.elastic, standard.elastic / 2, rtol=1e-14)
+    assert equivalent.water_density.units == u.kg / u.m**3
+    assert equivalent.water_density.magnitude == pytest.approx(1027)
+    assert copied.water_density.magnitude == 1027
+    unit = u.uGal / u.cm
+    np.testing.assert_allclose(
+        equivalent.total.m_as(unit), standard.total.m_as(unit), rtol=1e-14
+    )
+    np.testing.assert_allclose(
+        diluted.direct.m_as(unit), standard.direct.m_as(unit) / 2, rtol=1e-14
+    )
+    np.testing.assert_allclose(
+        diluted.elastic.m_as(unit), standard.elastic.m_as(unit) / 2, rtol=1e-14
+    )
     for array in (standard.degree, standard.h_prime, standard.k_prime, standard.direct):
         assert not array.flags.writeable
 
@@ -137,10 +147,12 @@ def test_reject_invalid_density(density):
 def test_density_requires_an_unmasked_mass_per_volume():
     with pytest.raises(TypeError):
         gravity_response(2, water_density=1027)
-    with pytest.raises(u.UnitsError):
+    with pytest.raises(ValueError):
         gravity_response(2, water_density=1027 * u.kg / u.m**2)
     with pytest.raises(ValueError, match="density"):
-        gravity_response(2, water_density=Masked(1027 * u.kg / u.m**3, mask=True))
+        gravity_response(
+            2, water_density=u.Quantity(np.ma.array(1027, mask=True), u.kg / u.m**3)
+        )
 
 
 def test_reject_nonfinite_load_love_number(monkeypatch):

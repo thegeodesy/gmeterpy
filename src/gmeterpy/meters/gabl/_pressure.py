@@ -4,18 +4,18 @@ from dataclasses import dataclass
 
 import numpy as np
 import pandas as pd
+from thegeodesy import u
+from thegeodesy.metrology import Quantity, magnitude_in
 
-import gmeterpy.units as u
 from gmeterpy.meters.gabl.pressure import PressureSeries, _Alignment
 from gmeterpy.models import Measurement
 from gmeterpy.models.atmosphere import atmospheric_pressure_correction
-from gmeterpy.uncertainty import Quantity
 
 ATMOSPHERE = (
     atmospheric_pressure_correction,
     {"height": "height", "pressure": "pres", "barometric_factor": "baro_factor"},
 )
-PRESSURE = u.cds.mmHg
+PRESSURE = u.mmHg
 FACTOR = u.uGal / PRESSURE
 
 
@@ -42,8 +42,8 @@ class _Reading:
         if self.alignment is not None:
             self.alignment.check(project.time, order)
         values = self.values[order]
-        observed = project.quantity(column).to_value(values.nominal.unit)
-        if not np.array_equal(observed, values.nominal.value):
+        observed = project.quantity(column).m_as(values.nominal.units)
+        if not np.array_equal(observed, values.nominal.magnitude):
             raise ValueError(f"Revised {column} changed. Repeat revise_pressure().")
         return values
 
@@ -56,8 +56,8 @@ def _reading(value, unit, ids, order):
     if not isinstance(value, Quantity):
         raise TypeError("Expected pressure inputs with physical units")
     nominal = value.nominal
-    nominal.to(unit)
-    if nominal.isscalar:
+    magnitude_in(nominal, unit)
+    if nominal.ndim == 0:
         value = value * np.ones(len(ids))
     elif len(nominal) != len(ids):
         raise ValueError("Expected a scalar or one value per GABL drop")
@@ -92,7 +92,7 @@ def revise_pressure(project, pressure, baro_factor, drop_ids, max_gap):
         updates["pres"] = _Reading(values, ids, alignment)
     elif pressure is not None:
         updates["pres"] = _reading(pressure, PRESSURE, ids, order)
-        if np.any(updates["pres"].values.nominal.value <= 0):
+        if np.any(updates["pres"].values.nominal.magnitude <= 0):
             raise ValueError("Expected positive absolute pressure")
     if baro_factor is not None:
         updates["baro_factor"] = _reading(baro_factor, FACTOR, ids, order)

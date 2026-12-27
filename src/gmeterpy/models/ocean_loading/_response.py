@@ -7,7 +7,8 @@ from io import BytesIO
 from numbers import Integral
 
 import numpy as np
-from astropy import units as u
+from thegeodesy import u
+from thegeodesy.metrology import magnitude_in
 
 # CODATA 2006, fixed to reproduce the gravimetric loading convention used here.
 _G = 6.67428e-11 * u.m**3 / (u.kg * u.s**2)
@@ -29,9 +30,9 @@ class OceanLoadingResponse:
         Dimensionless load Love numbers for radial displacement and
         gravitational potential, respectively, in the solid Earth
         centre-of-mass frame (CE).
-    water_density : astropy.units.Quantity
+    water_density : pint.Quantity
         Constant density in kg/m³ used to convert heights to surface mass.
-    direct : astropy.units.Quantity
+    direct : pint.Quantity
         Attraction of the water at the reference surface in µGal/cm.
     source_sha256 : tuple of (str, str)
         File names and SHA-256 digests of the two load Love number tables.
@@ -71,7 +72,6 @@ def _load_table(filename):
     return h, k, (filename, sha256(raw).hexdigest())
 
 
-@u.quantity_input(water_density=u.kg / u.m**3)
 def gravity_response(max_degree, *, water_density=1027 * u.kg / u.m**3):
     r"""Compute the surface gravity effect per unit ocean height by degree.
 
@@ -85,7 +85,7 @@ def gravity_response(max_degree, *, water_density=1027 * u.kg / u.m**3):
     max_degree : int
         Highest spherical harmonic degree, inclusive. Valid values range
         from 0 to 46,300 for the Wang PREM table in pyTMD 3.1.0.
-    water_density : astropy.units.Quantity, optional
+    water_density : pint.Quantity, optional
         Finite positive scalar mass density. The default is 1,027 kg/m³.
 
     Returns
@@ -99,8 +99,6 @@ def gravity_response(max_degree, *, water_density=1027 * u.kg / u.m**3):
     ------
     TypeError
         If `max_degree` is not an integer or the density lacks units.
-    astropy.units.UnitsError
-        If the density has incompatible units.
     ValueError
         If the degree exceeds the table range, the density is invalid or
         the requested load Love numbers contain non-finite values.
@@ -145,11 +143,11 @@ def gravity_response(max_degree, *, water_density=1027 * u.kg / u.m**3):
     --------
     Compute the downward gravity coefficient of a 2 cm degree-two load.
 
-    >>> from astropy import units as u
+    >>> from thegeodesy import u
     >>> from gmeterpy.models.ocean_loading import gravity_response
     >>> response = gravity_response(2)
     >>> effect = response.total[2] * (2 * u.cm)
-    >>> print(f"{effect.to_value(u.uGal):.6f} µGal")
+    >>> print(f"{effect.m_as(u.uGal):.6f} µGal")
     0.539596 µGal
     """
     if not isinstance(max_degree, Integral) or isinstance(max_degree, bool):
@@ -157,13 +155,13 @@ def gravity_response(max_degree, *, water_density=1027 * u.kg / u.m**3):
     if max_degree < 0:
         raise ValueError("Maximum degree must be nonnegative")
 
-    density = water_density.to(u.kg / u.m**3)
+    density = magnitude_in(water_density, u.kg / u.m**3)
     if (
-        not density.isscalar
+        np.ndim(density)
         or not np.isrealobj(density)
-        or getattr(density, "mask", False)
-        or not np.isfinite(density.value)
-        or density.value <= 0
+        or np.ma.is_masked(density)
+        or not np.isfinite(density)
+        or density <= 0
     ):
         raise ValueError("Expected a finite positive scalar water density")
 
@@ -179,10 +177,11 @@ def gravity_response(max_degree, *, water_density=1027 * u.kg / u.m**3):
     if not np.isfinite(h).all() or not np.isfinite(k).all():
         raise ValueError("Non-finite load Love numbers")
 
+    density = u.Quantity(np.array(density, copy=True), u.kg / u.m**3)
     scale = (2 * np.pi * _G * density).to(u.uGal / u.cm)
     direct = scale / (2 * degree + 1)
 
-    for values in (degree, h, k, density, direct):
+    for values in (degree, h, k, density.magnitude, direct.magnitude):
         values.flags.writeable = False
 
     return OceanLoadingResponse(degree, h, k, density, direct, (wang, han))

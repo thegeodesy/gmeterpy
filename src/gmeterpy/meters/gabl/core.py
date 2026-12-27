@@ -8,10 +8,11 @@ from uuid import uuid4
 
 import numpy as np
 import pandas as pd
+from thegeodesy import u
 from tqdm import tqdm
 
-import gmeterpy.units as u
 from gmeterpy.analysis import sigma_clip_mask
+from gmeterpy.io._units import read_unit
 from gmeterpy.io.prolet import _prolet_source
 from gmeterpy.meters.freefall import (
     FreeFallDropResults,
@@ -55,6 +56,8 @@ _formatters = {
     "date": lambda t: "-" if pd.isna(t) else f"{t:%d.%m.%Y}",
 }
 
+# The native vacuum channel counts increments of 10⁻⁵ mmHg.
+_VACUUM_UNIT = read_unit({"scale": 1e-5, "powers": [["mmHg", 1]]})
 _units = {
     "g": u.uGal,
     "g_result": u.uGal,
@@ -64,16 +67,16 @@ _units = {
     "drop_duration": u.s,
     "meter_height": u.m,
     "h_eff": u.m,
-    "aero_coeff": u.uGal / (u.cds.mmHg * 10e-6),
-    "vac": u.cds.mmHg * 10e-6,
+    "aero_coeff": read_unit({"scale": 1e5, "powers": [["mmHg", -1], ["uGal", 1]]}),
+    "vac": _VACUUM_UNIT,
     "xp": u.arcsec,
     "yp": u.arcsec,
     "lat": u.deg,
     "lon": u.deg,
     "height": u.m,
-    "pres": u.cds.mmHg,
-    "temp": u.deg_C,
-    "baro_factor": u.uGal / u.cds.mmHg,
+    "pres": u.mmHg,
+    "temp": u.degC,
+    "baro_factor": u.uGal / u.mmHg,
     "wavelength": u.m,
 }
 
@@ -1128,7 +1131,7 @@ class GABLProject(Readings):
         for key in ("xp", "yp", "pres"):
             unit = _units[key]
             if self.units.get(key, unit) != unit:
-                data[key] = self.quantity(key).to_value(unit)
+                data[key] = self.quantity(key).m_as(unit)
         if self._transfer is not None:
             data = self._transfer.apply(self, data)
         return data
@@ -1458,12 +1461,12 @@ class GABLProject(Readings):
 
         Parameters
         ----------
-        pressure : astropy.units.Quantity, gmeterpy.Quantity, Measurement or PressureSeries, optional
+        pressure : pint.Quantity, thegeodesy.metrology.Quantity, Measurement or PressureSeries, optional
             Positive absolute pressure, for example in hPa or mmHg. Give
             the replacement values including any offset. Omit to retain
             the current readings and their sources. Use a
             ``gmeterpy.models.Measurement`` to record instrument metadata.
-        baro_factor : astropy.units.Quantity, gmeterpy.Quantity or Measurement, optional
+        baro_factor : pint.Quantity, thegeodesy.metrology.Quantity or Measurement, optional
             Signed coefficient in acceleration per pressure. The built-in
             correction adds this factor times measured minus normal pressure
             to downward gravity. Omit to keep the current factor.
@@ -1472,7 +1475,7 @@ class GABLProject(Readings):
             By default vectors follow the current `drop_results` order.
             Each ID is ``(seance, series, nn)``. Scalars apply to all drops.
             Omit for a PressureSeries, which uses the UTC epochs instead.
-        max_gap : astropy.units.Quantity, optional
+        max_gap : pint.Quantity, optional
             Required only for a PressureSeries. Positive upper bound on
             the elapsed interval between bracketing samples. All drops,
             including exclusions, must be covered. See `pressure_alignment`.
@@ -1498,7 +1501,7 @@ class GABLProject(Readings):
         Notes
         -----
         Unknown errors in the original inputs are replaced along with their
-        values. Ordinary Astropy replacements are exact. Use `gmeterpy.Quantity`
+        values. Ordinary Pint replacements are exact. Use `thegeodesy.metrology.Quantity`
         to retain uncertainty, including an unassessed error. Include each
         revised input's uncertainty here and omit its corresponding
         `UncertaintyInputs` field when calling `estimate`. Reuse a source to
@@ -1511,8 +1514,8 @@ class GABLProject(Readings):
 
         .. code-block:: python
 
-            from astropy import units as u
-            from gmeterpy import Quantity
+            from thegeodesy import u
+            from thegeodesy.metrology import Quantity
             from gmeterpy.meters.gabl import process_project
 
             project = process_project("sessions", tide="tide.dat", prolet_ocean="embedded")
@@ -1538,7 +1541,7 @@ class GABLProject(Readings):
 
         Parameters
         ----------
-        height : astropy.units.Quantity
+        height : pint.Quantity
             Finite scalar length above the local datum, positive upwards.
         profile : VerticalGravityProfile, optional
             Independent vertical survey of the same station. Required on
@@ -1582,7 +1585,7 @@ class GABLProject(Readings):
         Examples
         --------
         >>> import pandas as pd
-        >>> from astropy import units as u
+        >>> from thegeodesy import u
         >>> from gmeterpy.meters.gabl import GABLProject
         >>> from gmeterpy.models import VerticalGravityProfile
         >>> drops = pd.DataFrame(

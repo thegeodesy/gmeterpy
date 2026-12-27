@@ -4,11 +4,11 @@ from dataclasses import dataclass, field
 
 import numpy as np
 import pandas as pd
-from astropy import units as u
+from thegeodesy import u
+from thegeodesy.metrology import Quantity
 
 from gmeterpy.survey import RelativeSurvey
 from gmeterpy.survey.relative import _label
-from gmeterpy.uncertainty import Quantity
 
 from ._linear import projection, transform
 from .relative import fit_relative_loop
@@ -22,10 +22,10 @@ class LineControl:
     ----------
     start, end : str
         Distinct physical marks, in the reporting direction.
-    gravity : gmeterpy.Quantity
+    gravity : thegeodesy.metrology.Quantity
         Nonzero, signed scalar reference difference in acceleration units.
         Reuse this quantity for all scales based on the same evidence.
-    height : astropy.units.Quantity
+    height : pint.Quantity
         Fixed common sensor and control height above each local origin.
     height_datum, tide_system : str
         Declared origins and tidal convention for the reference.
@@ -53,19 +53,19 @@ class LineControl:
             raise ValueError("Specify distinct control marks")
         if (
             not isinstance(self.gravity, Quantity)
-            or not self.gravity.nominal.isscalar
-            or self.gravity.nominal.value == 0
+            or self.gravity.nominal.ndim != 0
+            or self.gravity.nominal.magnitude == 0
         ):
             raise ValueError("Supply one nonzero reference gravity interval")
         object.__setattr__(self, "gravity", self.gravity.to(u.uGal))
         if (
             not isinstance(self.height, u.Quantity)
-            or not self.height.isscalar
-            or not np.isfinite(self.height.value)
+            or self.height.ndim != 0
+            or not np.isfinite(self.height.magnitude)
         ):
             raise ValueError("Specify a finite common sensor height")
-        height = self.height.to(u.m)
-        height.flags.writeable = False
+        height = self.height.to(u.m).copy()
+        height.magnitude.setflags(write=False)
         object.__setattr__(self, "height", height)
 
 
@@ -95,9 +95,9 @@ class CalibrationLineFit:
                 dict(
                     traverse=item.key,
                     readings=len(loop.table),
-                    indicated_ugal=self.intervals.nominal.value[i],
-                    residual_ugal=self.residuals.nominal.value[i],
-                    factor=self.factors.nominal.value[
+                    indicated_ugal=self.intervals.nominal.magnitude[i],
+                    residual_ugal=self.residuals.nominal.magnitude[i],
+                    factor=self.factors.nominal.magnitude[
                         self.survey.meters.index(item.meter)
                     ],
                 )
@@ -117,10 +117,12 @@ class CalibrationLineFit:
         """Between-traverse weighted residual sum of squares, or None for equal weights."""
         if self.weighting == "equal":
             return None
-        residual = self.residuals.nominal.value
+        residual = self.residuals.nominal.magnitude
         return float(
             residual
-            @ np.linalg.solve(self.intervals.covariance(self.intervals).value, residual)
+            @ np.linalg.solve(
+                self.intervals.covariance(self.intervals).magnitude, residual
+            )
         )
 
     def covariance(self):
@@ -260,15 +262,15 @@ def fit_calibration_line(
         design[i, meters.index(item.meter)] = 1
 
     intervals = Quantity.stack(spans)
-    if np.any(intervals.covariance(control.gravity).value):
+    if np.any(intervals.covariance(control.gravity).magnitude):
         raise ValueError("Use an independent external control")
     cov = (
-        intervals.covariance(intervals).value
+        intervals.covariance(intervals).magnitude
         if weighting == "uncertainty"
         else np.eye(len(spans))
     )
     means = transform(projection(design, cov), intervals)
-    if np.any(intervals.nominal.value * control.gravity.nominal.value <= 0):
+    if np.any(intervals.nominal.magnitude * control.gravity.nominal.magnitude <= 0):
         raise ValueError("Check interval direction and nonzero scale leverage")
     return CalibrationLineFit(
         control,

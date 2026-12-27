@@ -4,9 +4,8 @@ from dataclasses import dataclass
 
 import numpy as np
 import pandas as pd
-from astropy import units as u
-
-from gmeterpy.uncertainty import Quantity
+from thegeodesy import u
+from thegeodesy.metrology import Quantity, magnitude_in
 
 from .diagnostics import _inventory
 from .loop_differences import _standard_errors
@@ -47,9 +46,9 @@ class ReadingNoise:
 
 
 def _seconds(gap):
-    if not isinstance(gap, u.Quantity) or not gap.isscalar:
+    if not isinstance(gap, u.Quantity) or gap.ndim != 0:
         raise TypeError("Supply max_gap as a scalar time interval")
-    seconds = gap.to_value(u.s)
+    seconds = float(magnitude_in(gap, u.s))
     if not np.isfinite(seconds) or seconds <= 0:
         raise ValueError("Expected a positive finite max_gap")
     return seconds
@@ -92,7 +91,7 @@ def estimate_reading_noise(problem, *, max_gap):
         Bound Scintrex network, including at least one raw traverse.
         The selected pre-drift readings must be comparable within each
         run. Review changes of settings and known steps before pooling.
-    max_gap : astropy.units.Quantity
+    max_gap : pint.Quantity
         Positive scalar time. Split on larger gaps, duplicate times, exclusions, UTC date,
         installation, integration or modelled step changes. A file boundary alone has
         no effect. The median observed spacing labels each run.
@@ -152,7 +151,7 @@ def estimate_reading_noise(problem, *, max_gap):
             i.traverse.readings.active_corrections,
             i.calibration.basis,
             i.calibration.key,
-            float(i.calibration.factor.nominal.value),
+            float(i.calibration.factor.nominal.magnitude),
         )
         for i in problem.traverses
     }
@@ -211,7 +210,7 @@ def estimate_reading_noise(problem, *, max_gap):
         differences = problem.values[end] - problem.values[end - 1]
         data["start_id"] = active.id.to_numpy()[end - 1]
         data["end_id"] = active.id.to_numpy()[end]
-        data["delta_ugal"] = differences.nominal.value
+        data["delta_ugal"] = differences.nominal.magnitude
         data["std_ugal"] = _standard_errors(differences)
         for (key, lag), p in data.groupby(["group", "lag_s"], sort=False):
             a, b = p.left_ugal.to_numpy(), p.right_ugal.to_numpy()

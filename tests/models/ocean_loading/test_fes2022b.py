@@ -142,8 +142,8 @@ def test_cli_mixed_files_preserve_source_and_prediction(
     assert correction.metadata["mass_policy"] == policy
     assert correction.metadata["attribution"] == direct.attribution
     np.testing.assert_allclose(
-        correction.quantity.value,
-        ocean_loading(epochs, direct).quantity.value,
+        correction.quantity.magnitude,
+        ocean_loading(epochs, direct).quantity.magnitude,
         atol=1e-13,
         rtol=0,
     )

@@ -1,22 +1,22 @@
 """Effective measurement position along a downward free-fall trajectory."""
 
-import gmeterpy.units as u
+from thegeodesy import u
+from thegeodesy.metrology import magnitude_in
 
 
-@u.quantity_input(initial_velocity=u.m / u.s, drop_duration=u.s)
 def free_fall_effective_measurement_height(initial_velocity, drop_duration):
     """Find the effective measurement position below the first crossing.
 
     Parameters
     ----------
-    initial_velocity : astropy.units.Quantity
+    initial_velocity : pint.Quantity
         Downward speed at the first crossing, convertible to m/s.
-    drop_duration : astropy.units.Quantity
+    drop_duration : pint.Quantity
         Positive time between the first and last crossings.
 
     Returns
     -------
-    astropy.units.Quantity
+    pint.Quantity
         Downward distance in the product of the supplied speed and time
         units, with the broadcast shape of the inputs.
         Subtract this distance from the starting height for an upward datum.
@@ -34,16 +34,16 @@ def free_fall_effective_measurement_height(initial_velocity, drop_duration):
 
     Examples
     --------
-    >>> from gmeterpy import units as u
+    >>> from thegeodesy import u
     >>> height = free_fall_effective_measurement_height(0.4412051*u.m/u.s,
     ...                                                 236.6589*u.ms)
-    >>> round(float(height.to_value(u.m)), 6)
+    >>> round(float(height.m_as(u.m)), 6)
     0.144878
     """
-    velocity = initial_velocity.to_value(u.m / u.s)
-    duration = drop_duration.to_value(u.s)
+    velocity = magnitude_in(initial_velocity, u.m / u.s)
+    duration = magnitude_in(drop_duration, u.s)
     distance = _effective_distance(velocity, duration) * u.m
-    return distance.to(initial_velocity.unit * drop_duration.unit)
+    return distance.to(initial_velocity.units * drop_duration.units)
 
 
 def _effective_distance(v0, T):
@@ -73,7 +73,6 @@ def _effective_distance(v0, T):
     return h_eff
 
 
-@u.quantity_input(initial_velocity=u.m / u.s, gravity=u.m / u.s**2)
 def tod_to_t0_distance(initial_velocity, gravity):
     r"""Distance to the starting position of the drop (z=0) from t=0.
 
@@ -83,14 +82,14 @@ def tod_to_t0_distance(initial_velocity, gravity):
 
     Parameters
     ----------
-    initial_velocity : ~astropy.units.Quantity
+    initial_velocity : pint.Quantity
         Initial velocity of the drop.
-    gravity : ~astropy.units.Quantity
+    gravity : pint.Quantity
         Gravity from the solution of free fall equation.
 
     Returns
     -------
-    distance: ~astropy.units.Quantity
+    distance: pint.Quantity
         The distance to the starting position of the drop from the starting
         position of data acquisition.
 
@@ -106,7 +105,7 @@ def tod_to_t0_distance(initial_velocity, gravity):
 
     """
 
-    velocity = initial_velocity.to_value(u.m / u.s)
-    acceleration = gravity.to_value(u.m / u.s**2)
+    velocity = magnitude_in(initial_velocity, u.m / u.s)
+    acceleration = magnitude_in(gravity, u.m / u.s**2)
     distance = (0.5 * velocity**2 / acceleration) * u.m
-    return distance.to(initial_velocity.unit**2 / gravity.unit)
+    return distance.to(initial_velocity.units**2 / gravity.units)

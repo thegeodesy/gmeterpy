@@ -1,13 +1,14 @@
 """Finite travel time of the optical signal in absolute gravimetry."""
 
-import gmeterpy.constants as const
-import gmeterpy.units as u
+from thegeodesy import u
+from thegeodesy.conventions.constants import c
+from thegeodesy.metrology import magnitude_in
+
 from gmeterpy.models.measurement import Measurement
 
 LIGHT_SAMPLING = ("esd", "est")
 
 
-@u.quantity_input(gravity=u.m / u.s**2, initial_velocity=u.m / u.s, drop_duration=u.s)
 def finite_speed_of_light_correction(
     gravity, initial_velocity, drop_duration, beam_splitter_above=False, schema="est"
 ):
@@ -18,11 +19,11 @@ def finite_speed_of_light_correction(
 
     Parameters
     ----------
-    gravity : ~astropy.units.Quantity
+    gravity : pint.Quantity
         Fitted acceleration, positive downwards, convertible to m/s².
-    initial_velocity : ~astropy.units.Quantity
+    initial_velocity : pint.Quantity
         Downward velocity at the first retained crossing, in speed units.
-    drop_duration : ~astropy.units.Quantity
+    drop_duration : pint.Quantity
         Positive elapsed time from the first to the last retained crossing.
     beam_splitter_above : bool, optional
         True for a splitter above the falling reflector. The default
@@ -40,8 +41,10 @@ def finite_speed_of_light_correction(
 
     Raises
     ------
+    TypeError
+        If a physical input is not a quantity from the shared registry.
     ValueError
-        If the sampling schema is unknown.
+        If the sampling schema is unknown or the physical units are incompatible.
 
     Notes
     -----
@@ -60,26 +63,26 @@ def finite_speed_of_light_correction(
 
     Examples
     --------
-    >>> from astropy import units as u
+    >>> from thegeodesy import u
     >>> from gmeterpy.meters.freefall import finite_speed_of_light_correction
     >>> correction = finite_speed_of_light_correction(
     ...     9.81 * u.m / u.s**2, 0.45 * u.m / u.s, 0.2359014785 * u.s, schema="esd"
     ... )
-    >>> float(correction.quantity.to_value(u.uGal).round(3))
+    >>> float(correction.quantity.m_as(u.uGal).round(3))
     -16.618
     """
     acceleration = u.m / u.s**2
     speed = u.m / u.s
     # Preserve complex inputs used to differentiate the trajectory model.
     correction = _light_acceleration(
-        gravity.to_value(acceleration),
-        initial_velocity.to_value(speed),
-        drop_duration.to_value(u.s),
-        const.c.to_value(speed),
+        magnitude_in(gravity, acceleration),
+        magnitude_in(initial_velocity, speed),
+        magnitude_in(drop_duration, u.s),
+        c.m_as(speed),
         1 if beam_splitter_above else -1,
         schema,
     )
-    output_unit = gravity.unit / const.c.unit * initial_velocity.unit
+    output_unit = gravity.units / c.units * initial_velocity.units
     fsol = (correction * acceleration).to(output_unit)
 
     metadata = {

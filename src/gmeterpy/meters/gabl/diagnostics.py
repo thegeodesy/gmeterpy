@@ -8,9 +8,8 @@ from uuid import UUID
 import numpy as np
 import pandas as pd
 from scipy import sparse
-
-import gmeterpy.units as u
-from gmeterpy.uncertainty import Quantity
+from thegeodesy import u
+from thegeodesy.metrology import Quantity
 
 from .repeatability import DropRepeatability, drop_repeatability
 from .sessions import SessionEffects, session_effects
@@ -51,7 +50,7 @@ class GABLLevel:
 
         Returns
         -------
-        astropy.units.Quantity
+        pint.Quantity
             Dense (n, n) matrix in table order. For large drop sets,
             select rows of `gravity` before requesting their covariance.
 
@@ -79,7 +78,7 @@ class GABLDiagnostics:
     membership : pandas.DataFrame
         All recorded contributions with original IDs, exclusions and
         zero weights for rejected observations.
-    reference_height : astropy.units.Quantity or None
+    reference_height : pint.Quantity or None
         Reporting height above the local datum in metres. None indicates
         values at the original effective heights.
     repeatability_assigned : bool
@@ -194,7 +193,7 @@ def _project(gravity, groups, normalized):
         (np.concatenate(normalized), np.concatenate(groups), np.r_[0, sizes.cumsum()]),
         shape=(len(groups), sizes.sum()),
     )
-    values = gravity.nominal.value
+    values = gravity.nominal.magnitude
     first = np.array([ix[0] for ix in groups])
     # Center before averaging to retain small differences in large gravity values.
     offsets = values[first]
@@ -256,7 +255,7 @@ def _aggregate(drops, all_rows, keys):
 
     gravity = _project(drops.gravity, groups, weights)
     table = pd.DataFrame(records)
-    table["gravity_ugal"] = gravity.nominal.value
+    table["gravity_ugal"] = gravity.nominal.magnitude
     return GABLLevel(gravity, table)
 
 

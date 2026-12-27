@@ -7,8 +7,7 @@ from typing import TYPE_CHECKING
 
 import numpy as np
 import pandas as pd
-
-from gmeterpy.uncertainty import Quantity
+from thegeodesy.metrology import Quantity
 
 if TYPE_CHECKING:
     from .occupations import Occupations
@@ -28,7 +27,7 @@ class _GravitySeries:
 
         Returns
         -------
-        astropy.units.Quantity
+        pint.Quantity
             Square (n, n) matrix, possibly singular. Redundant differences
             and exactly shared effects can reduce rank.
 
@@ -54,7 +53,7 @@ class _GravitySeries:
         ValueError
             If any contributing source is unresolved.
         """
-        covariance = self.covariance().value
+        covariance = self.covariance().magnitude
         std = np.sqrt(np.diag(covariance))
         scale = np.outer(std, std)
         return np.divide(
@@ -154,9 +153,9 @@ class OccupationDifferences(_GravitySeries):
                 dict(
                     start=start,
                     end=end,
-                    delta_ugal=delta.nominal.value,
-                    known_std_ugal=budget.known_std.value,
-                    std_ugal=np.nan if budget.missing else budget.std.value,
+                    delta_ugal=float(delta.nominal.magnitude),
+                    known_std_ugal=float(budget.known_std.magnitude),
+                    std_ugal=np.nan if budget.missing else float(budget.std.magnitude),
                     missing=budget.missing,
                 )
             )

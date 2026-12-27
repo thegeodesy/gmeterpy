@@ -9,9 +9,9 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 import pytest
+from thegeodesy import u
+from thegeodesy.metrology import Quantity, SourceRegistry
 
-import gmeterpy.units as u
-from gmeterpy import Quantity
 from gmeterpy.io import _gabl
 from gmeterpy.meters.freefall import FreeFallDrop
 from gmeterpy.meters.gabl import (
@@ -25,9 +25,8 @@ from gmeterpy.meters.gabl import (
     UncertaintyInputs,
 )
 from gmeterpy.models import VerticalGravityProfile
-from gmeterpy.uncertainty import SourceRegistry
 
-PRESSURE = u.cds.mmHg
+PRESSURE = u.mmHg
 KEY = ("first", 1, 2)
 
 
@@ -139,15 +138,18 @@ def test_independent_revisions_and_continued_review(
     assert back.record.added == (KEY,)
     assert back.gravity == old.gravity
     assert (
-        back.estimate().compare(new.parent.estimate()).uncertainty_budget.std.value == 0
+        back.estimate().compare(new.parent.estimate()).uncertainty_budget.std.magnitude
+        == 0
     )
     assert back.estimate().compare(
         old.estimate()
-    ).uncertainty_budget.std.value == pytest.approx(0.5886, abs=1e-5)
+    ).uncertainty_budget.std.magnitude == pytest.approx(0.5886, abs=1e-5)
     back.save(second, overwrite=True)
     again = GABLRevision.load(second, sources=sources)
     assert again.history == back.history
-    assert again.estimate().compare(back.estimate()).uncertainty_budget.std.value == 0
+    assert (
+        again.estimate().compare(back.estimate()).uncertainty_budget.std.magnitude == 0
+    )
     higher = again.transfer(height=1.3 * u.m, reason="New reporting level")
     assert higher.gravity == back.transfer(height=1.3 * u.m, reason="Compare").gravity
 
@@ -163,7 +165,7 @@ def test_resumed_pressure_reuses_original_correlation(tmp_path, fitted_project):
 
     assert child.gravity == before.gravity
     change = child.estimate().compare(before.estimate())
-    assert change.uncertainty_budget.std.value == pytest.approx(0.06, abs=1e-15)
+    assert change.uncertainty_budget.std.magnitude == pytest.approx(0.06, abs=1e-15)
     assert child.project.pressure_alignment is None
     assert restored.project.pressure_series.reference == "recorder"
     assert before.decision_history.empty
@@ -191,15 +193,15 @@ def test_replay_offline_in_fresh_interpreters(fitted_project, tmp_path):
         report = json.loads(completed.stdout)
 
         assert report["history"] == [str(record.id) for record in new.history]
-        assert report["gravity"] == [r.gravity.nominal.value for r in results]
+        assert report["gravity"] == [r.gravity.nominal.magnitude for r in results]
         assert report["budgets"] == [
             r.uncertainty_budget.table().to_json(double_precision=15) for r in results
         ]
         assert (
             report["cross"]
-            == expected.after.gravity.covariance(expected.before.gravity).value
+            == expected.after.gravity.covariance(expected.before.gravity).magnitude
         )
-        assert report["std"] == expected.uncertainty_budget.std.value
+        assert report["std"] == expected.uncertainty_budget.std.magnitude
         # The new common offset contributes 0.3 µGal/mmHg times 0.2 mmHg.
         assert report["pressure_std"] == pytest.approx(0.06, rel=0, abs=1e-15)
 
@@ -223,7 +225,7 @@ def test_split_missing_terms_and_reordered_drops(tmp_path, fitted_project):
         == current.estimate().uncertainty_budget.missing
     )
     assert (
-        repeated.estimate().compare(current.estimate()).uncertainty_budget.std.value
+        repeated.estimate().compare(current.estimate()).uncertainty_budget.std.magnitude
         == 0
     )
     key = current.drop_review.id.iloc[0]
@@ -268,7 +270,8 @@ def test_replay_reports_changed_interpolation_without_mixing_inputs(
     assert replay.differences == ("pressure", "pressure_alignment")
     assert replay.project.gravity == before.gravity
     np.testing.assert_array_equal(
-        replay.estimate.pressure.nominal, before.estimate().pressure.nominal
+        replay.estimate.pressure.nominal.m_as(PRESSURE),
+        before.estimate().pressure.nominal.m_as(PRESSURE),
     )
 
 
@@ -306,7 +309,9 @@ def test_replay_recalculates_without_replacing_saved_results(fitted_project, tmp
     assert check.matches, check.differences
     assert check.revision_id == after.record.id
     assert check.project.gravity == after.gravity
-    assert check.estimate.compare(after.estimate()).uncertainty_budget.std.value == 0
+    assert (
+        check.estimate.compare(after.estimate()).uncertainty_budget.std.magnitude == 0
+    )
     assert check.estimate.compare(before.estimate()).uncertainty_budget.std == (
         after.estimate().compare(before.estimate()).uncertainty_budget.std
     )
@@ -347,7 +352,7 @@ def test_replay_detects_inconsistent_tables_and_signed_effects(
         check.estimate.uncertainty_budget.std
         == restored.estimate().uncertainty_budget.std
     )
-    assert check.estimate.gravity.covariance(restored.estimate().gravity).value < 0
+    assert check.estimate.gravity.covariance(restored.estimate().gravity).magnitude < 0
     assert check.project.gravity == restored.gravity
 
 

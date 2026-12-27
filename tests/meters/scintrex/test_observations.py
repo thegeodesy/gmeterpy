@@ -3,8 +3,8 @@
 import numpy as np
 import pandas as pd
 import pytest
-from astropy import units as u
 from numpy.testing import assert_allclose, assert_array_equal
+from thegeodesy import u
 
 from gmeterpy.survey import RelativeObservations
 
@@ -32,9 +32,11 @@ def test_split_files_and_source_lines(export_file):
     assert joined.table.source.nunique() == 2
     for row in joined.table.itertuples():
         assert row.sid in joined.source(row.id).lines[row.source_line - 1].split()
-    assert_array_equal(joined.gravity.nominal, whole.gravity.nominal)
+    assert_array_equal(
+        joined.gravity.nominal.m_as(u.mGal), whole.gravity.nominal.m_as(u.mGal)
+    )
     assert_allclose(
-        joined.gravity.uncertainty.std.to_value(u.uGal), [1, 2, 3, 4], rtol=1e-14
+        joined.gravity.uncertainty.std.m_as(u.uGal), [1, 2, 3, 4], rtol=1e-14
     )
 
 
@@ -58,10 +60,10 @@ def test_reorder_with_reasons_and_common_sources(export_file):
     )
     assert trial.table.decisions.iloc[0] == ((False, "settling"),)
     assert_array_equal(
-        (baseline.gravity - restored.gravity).uncertainty.std.value, np.zeros(4)
+        (baseline.gravity - restored.gravity).uncertainty.std.magnitude, np.zeros(4)
     )
     assert_allclose(
-        a.gravity.covariance(baseline.gravity).to_value(u.uGal**2),
+        a.gravity.covariance(baseline.gravity).m_as(u.uGal**2),
         np.eye(4)[[2, 1]],
         rtol=1e-14,
     )

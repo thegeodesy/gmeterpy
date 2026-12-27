@@ -5,10 +5,10 @@ from collections import defaultdict
 from hashlib import sha256
 
 import numpy as np
-from astropy import units as u
+from thegeodesy import u
+from thegeodesy.metrology import QuantityState
 
 from gmeterpy.models import VerticalGravityProfile
-from gmeterpy.uncertainty import QuantityState
 
 _FORMAT = "gmeterpy.relative-loop/1"
 
@@ -25,7 +25,7 @@ def _basis(obs):
         if not effect.known:
             missing |= np.diff(effect.indptr) > 0
     table["missing"] = missing
-    table["sigma"] = obs.gravity.uncertainty.known_std.to_value(u.mGal)
+    table["sigma"] = obs.gravity.uncertainty.known_std.m_as(u.mGal)
     rows = [
         (
             r.id,

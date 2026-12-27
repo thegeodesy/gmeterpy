@@ -3,8 +3,7 @@
 import numpy as np
 from scipy import sparse
 from scipy.linalg import solve_triangular
-
-from gmeterpy.uncertainty import propagate
+from thegeodesy.metrology import propagate
 
 
 def projection(design, covariance):
@@ -34,4 +33,7 @@ def projection(design, covariance):
 
 def transform(matrix, values):
     """Apply a fixed linear map to nominal values and signed error responses."""
-    return propagate(matrix @ values.nominal, (values, sparse.csr_matrix(matrix)))
+    return propagate(
+        (matrix @ values.nominal.magnitude) * values.nominal.units,
+        (values, sparse.csr_matrix(matrix)),
+    )

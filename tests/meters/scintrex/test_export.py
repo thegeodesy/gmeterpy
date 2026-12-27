@@ -2,8 +2,8 @@
 
 import pandas as pd
 import pytest
-from astropy import units as u
 from numpy.testing import assert_allclose
+from thegeodesy import u
 
 from gmeterpy.meters.scintrex import ScintrexCG5, ScintrexExport
 
@@ -39,9 +39,9 @@ def test_native_indications(export_file, tide, drift):
     assert data.g_result.iloc[0] == 90 + 2 * tide - 0.5 * drift
     assert data.header_drift.tolist() == [-0.5, -0.5]
     assert data.c_tide.tolist() == [2, 2]
-    assert native.quantity("dur").to_value(u.min).tolist() == [1, 1]
+    assert native.quantity("dur").m_as(u.min).tolist() == [1, 1]
     assert_allclose(
-        native.quantity("stdev").to_value(u.uGal),
+        native.quantity("stdev").m_as(u.uGal),
         1 if isinstance(reader, ScintrexCG5) else 8,
     )
     with pytest.raises(KeyError):
@@ -61,7 +61,7 @@ def test_native_indications(export_file, tide, drift):
         assert data.g_vendor.tolist() == [92, 93]
         assert data.epoch.iloc[0] == pd.Timestamp("2020-01-02 00:00")
         assert data.lat_gps.isna().all()
-        assert_allclose(native.quantity("stderr").to_value(u.uGal), 1)
+        assert_allclose(native.quantity("stderr").m_as(u.uGal), 1)
 
 
 def test_snapshot_independent_of_working_table_and_output(export_file, tmp_path):

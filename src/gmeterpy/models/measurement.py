@@ -3,7 +3,7 @@
 from copy import deepcopy
 from dataclasses import dataclass, field
 
-from astropy import units as u
+from thegeodesy import u
 
 
 @dataclass(frozen=True, eq=False)
@@ -12,7 +12,7 @@ class Measurement:
 
     Parameters
     ----------
-    quantity : astropy.units.Quantity
+    quantity : pint.Quantity
         Scalar or array with its original units. Use this field for unit
         conversion and arithmetic. A signed correction is added to gravity.
     metadata : dict, optional
@@ -23,7 +23,8 @@ class Measurement:
     Raises
     ------
     TypeError
-        If the value lacks physical units or metadata is not a dictionary.
+        If the quantity is not from the shared unit registry or metadata is
+        not a dictionary.
 
     Notes
     -----
@@ -33,10 +34,10 @@ class Measurement:
 
     Examples
     --------
-    >>> from astropy import units as u
+    >>> from thegeodesy import u
     >>> from gmeterpy.models import Measurement
     >>> bias = Measurement(20 * u.nm / u.s**2, {"source": "certificate"})
-    >>> round(float(bias.quantity.to_value(u.uGal)), 6)
+    >>> round(float(bias.quantity.m_as(u.uGal)), 6)
     2.0
     >>> bias.metadata["source"]
     'certificate'
@@ -47,7 +48,9 @@ class Measurement:
 
     def __post_init__(self):
         if not isinstance(self.quantity, u.Quantity):
-            raise TypeError("Expected a quantity with physical units")
+            raise TypeError(
+                "Expected a physical quantity from the shared unit registry"
+            )
         if not isinstance(self.metadata, dict):
             raise TypeError("Expected a metadata dictionary")
         object.__setattr__(self, "quantity", self.quantity.copy())

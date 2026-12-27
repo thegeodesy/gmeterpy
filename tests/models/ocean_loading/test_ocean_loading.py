@@ -6,9 +6,9 @@ from dataclasses import replace
 import numpy as np
 import pandas as pd
 import pytest
-from astropy import units as u
 from astropy.time import Time
 from astropy.utils import iers
+from thegeodesy import u
 
 from gmeterpy.io import BLQTable, read_blq, write_blq
 from gmeterpy.models.ocean_loading import OceanLoadingHarmonics, ocean_loading
@@ -68,7 +68,7 @@ def test_ten_waves_across_a_leap_second(monkeypatch):
     result = ocean_loading(epochs, STATION)
 
     np.testing.assert_allclose(
-        result.quantity.to_value(u.uGal), expected, atol=2e-9, rtol=0
+        result.quantity.m_as(u.uGal), expected, atol=2e-9, rtol=0
     )
     np.testing.assert_array_equal(epochs.delta_ut1_utc, 0.9)
     assert result.metadata["earth_orientation"]["source"] == "IERS B"
@@ -90,9 +90,9 @@ def test_solar_semidiurnal_sign_phase_and_time_order():
     values = ocean_loading(epochs, station)
     single = ocean_loading(epochs[1], station)
 
-    np.testing.assert_allclose(values.quantity.value, expected, atol=2e-10, rtol=0)
-    assert single.quantity.isscalar and single.quantity.unit == u.uGal
-    assert single.quantity.value == pytest.approx(expected[1], abs=2e-10)
+    np.testing.assert_allclose(values.quantity.magnitude, expected, atol=2e-10, rtol=0)
+    assert single.quantity.ndim == 0 and single.quantity.units == u.uGal
+    assert single.quantity.magnitude == pytest.approx(expected[1], abs=2e-10)
     assert values.quantity[0] == values.quantity[2]
 
 
@@ -106,7 +106,7 @@ def test_solar_semiannual_argument_at_j2000():
 
     result = ocean_loading(epoch, ssa)
 
-    assert result.quantity.to_value(u.uGal) == pytest.approx(expected, abs=1e-10)
+    assert result.quantity.m_as(u.uGal) == pytest.approx(expected, abs=1e-10)
     assert result.metadata["constituents"] == ("SSA",)
 
 
@@ -137,11 +137,14 @@ def test_admittance_against_independent_station_expansion(mode, expected, count)
     result = ocean_loading(epochs, STATION, admittance=mode)
 
     np.testing.assert_allclose(
-        result.quantity.to_value(u.uGal), expected, atol=4e-5, rtol=0
+        result.quantity.m_as(u.uGal), expected, atol=4e-5, rtol=0
     )
     # Resolve the leap second more closely than the reference tolerance.
     np.testing.assert_allclose(
-        np.diff(result.quantity.value[1:4]), np.diff(expected[1:4]), atol=1e-6, rtol=0
+        np.diff(result.quantity.magnitude[1:4]),
+        np.diff(expected[1:4]),
+        atol=1e-6,
+        rtol=0,
     )
     np.testing.assert_array_equal(epochs.delta_ut1_utc, 0.9)
     meta = result.metadata
@@ -173,11 +176,13 @@ def test_short_expansion_preserves_explicit_long_periods():
     assert short.metadata["line_count"] == 263
     assert short.metadata["nodal"] == "explicit satellites"
     np.testing.assert_allclose(
-        mixed.quantity.value, short.quantity.value + supplied.quantity.value, atol=1e-13
+        mixed.quantity.magnitude,
+        short.quantity.magnitude + supplied.quantity.magnitude,
+        atol=1e-13,
     )
     np.testing.assert_array_equal(
-        ocean_loading(epochs, STATION, admittance="off").quantity,
-        ocean_loading(epochs, STATION).quantity,
+        ocean_loading(epochs, STATION, admittance="off").quantity.m_as(u.uGal),
+        ocean_loading(epochs, STATION).quantity.m_as(u.uGal),
     )
 
 
@@ -215,12 +220,12 @@ def test_missing_and_zero_ssa_remain_distinct_through_blq(tmp_path):
         result = ocean_loading(epoch, restored, admittance="full")
         expected = ocean_loading(epoch, station, admittance="full")
 
-        assert result.quantity.isscalar
-        assert result.quantity.value == pytest.approx(
-            expected.quantity.value, abs=1e-12
+        assert result.quantity.ndim == 0
+        assert result.quantity.magnitude == pytest.approx(
+            expected.quantity.magnitude, abs=1e-12
         )
         assert result.metadata["constituents"] == restored.constituents
-        results.append(result.quantity.value)
+        results.append(result.quantity.magnitude)
 
     assert abs(results[0] - results[1]) > 0.01
 
@@ -240,7 +245,10 @@ def test_admittance_order_blocks_and_single_long_period():
     actual = ocean_loading(epochs[order], reversed_station, admittance="full")
 
     np.testing.assert_allclose(
-        actual.quantity.value, expected.quantity.value[order], atol=1e-13, rtol=0
+        actual.quantity.magnitude,
+        expected.quantity.magnitude[order],
+        atol=1e-13,
+        rtol=0,
     )
 
 
@@ -272,7 +280,7 @@ def test_register_as_one_correction_in_observation_units():
     data = pd.DataFrame({"g": 20.0, "c_tide": -1.0}, index=times)
     unit = u.nm / u.s**2
     rows = Readings(data, units={"g": unit, "c_tide": unit})
-    expected = ocean_loading(rows.time, STATION).quantity.to_value(unit)
+    expected = ocean_loading(rows.time, STATION).quantity.m_as(unit)
 
     rows.set_correction("c_ocean", ocean_loading, time="time", harmonics=STATION)
     rows.refresh_corrections("c_ocean")

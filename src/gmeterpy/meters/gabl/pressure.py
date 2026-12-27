@@ -6,9 +6,8 @@ import numpy as np
 import pandas as pd
 from astropy.time import Time
 from scipy import sparse
-
-import gmeterpy.units as u
-from gmeterpy.uncertainty import Quantity, propagate
+from thegeodesy import u
+from thegeodesy.metrology import Quantity, magnitude_in, propagate
 
 _DAY_NS = 86_400_000_000_000
 
@@ -41,10 +40,10 @@ def _elapsed(time, origin):
 
 
 def _gap_limit(value):
-    if not isinstance(value, u.Quantity) or not value.isscalar:
+    if not isinstance(value, u.Quantity) or value.ndim != 0:
         raise TypeError("Supply a scalar max_gap with time units")
-    ns = value.to_value(u.ns)
-    if np.any(getattr(value, "mask", False)) or not np.isfinite(ns) or np.rint(ns) < 1:
+    ns = magnitude_in(value, u.ns)
+    if np.ma.is_masked(ns) or not np.isfinite(ns) or np.rint(ns) < 1:
         raise ValueError("Expected a positive finite max_gap at nanosecond resolution")
     return int(np.rint(ns))
 
@@ -58,9 +57,9 @@ class PressureSeries:
     time : astropy.time.Time or pandas.DatetimeIndex
         Strictly increasing UTC, TAI or TT sample epochs. A naive pandas
         index is UTC. A timezone-aware index is converted to UTC.
-    pressure : gmeterpy.Quantity or astropy.units.Quantity
+    pressure : thegeodesy.metrology.Quantity or pint.Quantity
         Positive absolute pressures, one per epoch, in any pressure unit.
-        Astropy values are exact. Use `gmeterpy.Quantity` to declare
+        Pint values are exact. Use `thegeodesy.metrology.Quantity` to declare
         measurement errors or unknown uncertainty.
     sample_ids : sequence of str, optional
         Unique, nonblank identifiers. Defaults to zero-based row numbers
@@ -81,16 +80,16 @@ class PressureSeries:
     has zero uncertainty.
 
     >>> import pandas as pd
-    >>> from astropy import units as u
-    >>> from gmeterpy import Quantity
+    >>> from thegeodesy import u
+    >>> from thegeodesy.metrology import Quantity
     >>> from gmeterpy.meters.gabl import PressureSeries
     >>> epochs = pd.date_range("2025-01-01", periods=3, freq="30s")
     >>> p = Quantity([990., 994.] * u.hPa, uncertainty=0.2)
     >>> series = PressureSeries(epochs[::2], p)
     >>> mid = series.align(epochs[[1, 1]], max_gap=1*u.min)
-    >>> mid.nominal.value.tolist()
+    >>> mid.nominal.magnitude.tolist()
     [992.0, 992.0]
-    >>> float((mid[0] - mid[1]).uncertainty.std.value)
+    >>> float((mid[0] - mid[1]).uncertainty.std.magnitude)
     0.0
     """
 
@@ -111,7 +110,7 @@ class PressureSeries:
             pressure = Quantity.exact(pressure)
         if not isinstance(pressure, Quantity):
             raise TypeError("Supply pressure values with physical units")
-        values = pressure.nominal.to_value(u.Pa)
+        values = magnitude_in(pressure.nominal, u.Pa)
         if values.shape != time.shape or np.any(values <= 0):
             raise ValueError("Expected one positive absolute pressure per epoch")
         if sample_ids is None:
@@ -145,13 +144,13 @@ class PressureSeries:
         time : astropy.time.Time or pandas.DatetimeIndex
             Nonempty target vector in any order. Repeated epochs are allowed.
             Time scales follow the same rules as the sample epochs.
-        max_gap : astropy.units.Quantity
+        max_gap : pint.Quantity
             Positive upper bound on elapsed time between bracketing samples.
             Exact matches require no interpolation and use a single sample.
 
         Returns
         -------
-        gmeterpy.Quantity
+        thegeodesy.metrology.Quantity
             One pressure per target, in the source unit and target order.
             Linear weights act on both values and signed sensitivities.
             Timing and interpolation model errors are outside this calculation.
@@ -200,7 +199,7 @@ class PressureSeries:
         weights.sum_duplicates()
         nominal = self.pressure.nominal
         result = propagate(
-            (weights @ nominal.value) * nominal.unit, (self.pressure, weights)
+            (weights @ nominal.magnitude) * nominal.units, (self.pressure, weights)
         )
         alignment = _Alignment(self, target, left, right, fraction, gap, limit)
         return result, alignment

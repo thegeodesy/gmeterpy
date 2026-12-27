@@ -5,8 +5,8 @@ Test finite speed of light corrections module.
 
 import numpy as np
 import pytest
+from thegeodesy import u
 
-import gmeterpy.units as u
 from gmeterpy.meters.freefall import FreeFallDrop, finite_speed_of_light_correction
 
 
@@ -31,7 +31,7 @@ def test_light_sampling_against_simulated_reception_times(above):
         correction = finite_speed_of_light_correction(
             *inputs, beam_splitter_above=above, schema=schema
         )
-        corrected = fit["g0"] + correction.quantity.to_value(u.uGal)
+        corrected = fit["g0"] + correction.quantity.m_as(u.uGal)
 
         # The continuum ESD expression misses the finite grid by 0.002 µGal.
         assert corrected == pytest.approx(g * 1e8, rel=0, abs=0.0022)
@@ -39,7 +39,7 @@ def test_light_sampling_against_simulated_reception_times(above):
             historical = finite_speed_of_light_correction(
                 *inputs, beam_splitter_above=above
             )
-            bias = fit["g0"] + historical.quantity.to_value(u.uGal) - g * 1e8
+            bias = fit["g0"] + historical.quantity.m_as(u.uGal) - g * 1e8
             assert bias == pytest.approx(-sign * 0.839675, abs=0.0002)
 
 
@@ -64,15 +64,15 @@ def test_finite_speed_of_light_correction():
         g0, v0, T, beam_splitter_above=True, schema="esd"
     ).quantity.to("uGal")
 
-    assert np.all(fsof_above.value >= 0.0)
-    assert np.all(fsof.value <= 0.0)
+    assert np.all(fsof_above.magnitude >= 0.0)
+    assert np.all(fsof.magnitude <= 0.0)
 
-    np.testing.assert_array_almost_equal(fsof.value, -fsof_above.value)
+    np.testing.assert_array_almost_equal(fsof.magnitude, -fsof_above.magnitude)
 
     # test numerical value
     fsof_ref = -12.67  # uGal
 
-    np.testing.assert_array_almost_equal(fsof.value, fsof_ref, decimal=2)
+    np.testing.assert_array_almost_equal(fsof.magnitude, fsof_ref, decimal=2)
 
     # TEST EST
 
@@ -87,15 +87,15 @@ def test_finite_speed_of_light_correction():
         g0, v0, T, beam_splitter_above=True, schema="est"
     ).quantity.to("uGal")
 
-    assert np.all(fsof_above.value >= 0.0)
-    assert np.all(fsof.value <= 0.0)
+    assert np.all(fsof_above.magnitude >= 0.0)
+    assert np.all(fsof.magnitude <= 0.0)
 
-    np.testing.assert_array_almost_equal(fsof.value, -fsof_above.value)
+    np.testing.assert_array_almost_equal(fsof.magnitude, -fsof_above.magnitude)
 
     # test numerical value
     fsof_ref = -15.90  # uGal
 
-    np.testing.assert_array_almost_equal(fsof.value, fsof_ref, decimal=2)
+    np.testing.assert_array_almost_equal(fsof.magnitude, fsof_ref, decimal=2)
 
 
 def test_light_time_mixed_units_and_velocity_response():
@@ -104,9 +104,9 @@ def test_light_time_mixed_units_and_velocity_response():
     speed = (37.5 + 1e-24j) * u.cm / u.s
 
     result = finite_speed_of_light_correction(acceleration, speed, 156.25 * u.ms)
-    response = result.quantity.to_value(u.m / u.s**2).imag / 1e-26
+    response = result.quantity.m_as(u.m / u.s**2).imag / 1e-26
 
-    assert result.quantity.unit == u.cm**2 / (u.m * u.s**2)
+    assert result.quantity.units == u.cm**2 / (u.m * u.s**2)
     assert result.metadata["schema"] == "est"
     # A few floating-point operations plus two scale conversions.
     np.testing.assert_allclose(

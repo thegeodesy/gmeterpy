@@ -8,8 +8,9 @@ from uuid import UUID
 import numpy as np
 import pandas as pd
 from scipy import sparse
+from thegeodesy import u
+from thegeodesy.metrology import Quantity, Source, UncertaintyBudget, propagate
 
-import gmeterpy.units as u
 from gmeterpy.meters.freefall import finite_speed_of_light_correction
 from gmeterpy.meters.freefall.effective_height import (
     free_fall_effective_measurement_height,
@@ -20,7 +21,6 @@ from gmeterpy.meters.gabl.calibration import CalibrationSchedule, assignment_tab
 from gmeterpy.meters.gabl.comparison import GABLComparison
 from gmeterpy.meters.gabl.corrections import _vacuum
 from gmeterpy.models.atmosphere import normal_pressure
-from gmeterpy.uncertainty import Quantity, Source, UncertaintyBudget, propagate
 
 _SPEED = u.m / u.s
 _ACCEL = u.m / u.s**2
@@ -75,7 +75,7 @@ class UncertaintyInputs:
     The default budget tracks omitted instrument and correction errors
     separately for each fitted drop so they cannot cancel across rows.
     Supply a scalar for an explicitly common error. Use `Quantity.exact`
-    or ordinary Astropy quantities to explicitly condition on known inputs.
+    or ordinary Pint quantities to explicitly condition on known inputs.
     Reuse a quantity to preserve correlations. Distinct supplied quantities
     are independent even when labelled identically. Uncertainty inputs
     describe errors about the existing reduction. Revise observations or
@@ -110,14 +110,14 @@ class GABLEstimate:
     gravity : Quantity
         Downward gravity in µGal at the effective heights or transferred
         to ``reference_height``. Its nominal value is the production result.
-    statistical_error : astropy.units.Quantity
+    statistical_error : pint.Quantity
         Original scatter-based standard error in µGal, reported separately.
     drop_gravity, group_gravity : Quantity
         Corrected gravity vectors for accepted drops and contributing
         groups. Use ``covariance`` with another quantity to inspect dependence.
     drop_ids, group_ids : tuple
         Identifiers in the order of the corresponding vector.
-    reference_height : astropy.units.Quantity or None
+    reference_height : pint.Quantity or None
         Common height in metres, if a transfer was applied.
     reference : str
         Description supplied with the uncertainty inputs.
@@ -193,7 +193,7 @@ class GABLEstimate:
         .. code-block:: python
 
             from dataclasses import replace
-            from gmeterpy import Quantity
+            from thegeodesy.metrology import Quantity
             from gmeterpy.meters.gabl import UncertaintyInputs
 
             initial = UncertaintyInputs(clock_scale=Quantity(1, uncertainty=1e-9))
@@ -218,7 +218,7 @@ def _error(value, unit, name, *, nominal=0, scope=None, size=None):
     elif not isinstance(value, Quantity):
         value = Quantity.exact(value)
     value = value.to(unit)
-    if np.any(value.nominal.value != nominal):
+    if np.any(value.nominal.magnitude != nominal):
         raise ValueError(f"{name} must have nominal value {nominal} in {unit}")
     if size is not None and value.nominal.shape != (size,):
         raise ValueError(f"Expected {size} elements for {name}")
@@ -268,7 +268,7 @@ class _Inputs:
             )
             return errors[self.positions]
         result = _error(term, unit, name, nominal=nominal)
-        if result.nominal.isscalar:
+        if result.nominal.ndim == 0:
             return result
         if self.index is None or len(self.index) != result.nominal.size:
             raise ValueError(f"Supply drop_ids for the vector of {name} errors")
@@ -321,8 +321,8 @@ def _trajectory_errors(project, rows, inputs):
 
     # At fixed fringe indices and counter readings g scales as LF²,
     # v as LF and duration as 1/F. L and F denote wavelength and frequency.
-    laser = inputs.error("laser_scale", u.one, nominal=1)
-    clock = inputs.error("clock_scale", u.one, nominal=1)
+    laser = inputs.error("laser_scale", u.dimensionless, nominal=1)
+    clock = inputs.error("clock_scale", u.dimensionless, nominal=1)
     g = project.quantity("g").to(_ACCEL)
     v = project.quantity("v0").to(_SPEED)
     t = project.quantity("drop_duration").to(u.s)
@@ -338,8 +338,8 @@ def _differentiate(function, arguments, errors, unit):
     for i, error in enumerate(errors):
         args = list(arguments)
         step = 1e-24
-        args[i] = args[i] + 1j * step * args[i].unit
-        derivative = function(*args).to_value(unit).imag / step
+        args[i] = args[i] + 1j * step * args[i].units
+        derivative = function(*args).m_as(unit).imag / step
         terms.append((error, sparse.diags(derivative, format="csr")))
     return propagate(np.zeros(len(arguments[0])) * unit, *terms)
 
@@ -359,11 +359,11 @@ def _geometry(project, arguments, errors):
         (np.ones(n), (np.arange(n), groups)), shape=(n, len(keys))
     )
     average = sparse.diags(1 / np.bincount(groups)) @ membership.T
-    ratio = (average @ v.value) / (average @ g.value)
+    ratio = (average @ v.magnitude) / (average @ g.magnitude)
     # H = mean(setup) - mean(v)²/(2 mean(g)) - mean(fall distance).
-    levels = project.quantity("meter_height").to_value(u.m)
-    fall = free_fall_effective_measurement_height(v, t).to_value(u.m)
-    expected = average @ (levels - fall) - 0.5 * ratio * (average @ v.value)
+    levels = project.quantity("meter_height").m_as(u.m)
+    fall = free_fall_effective_measurement_height(v, t).m_as(u.m)
+    expected = average @ (levels - fall) - 0.5 * ratio * (average @ v.magnitude)
     # The sparse and pandas means accumulate terms in different orders.
     if not np.allclose(
         project._transfer.heights(project), expected[groups], rtol=0, atol=1e-12
@@ -385,7 +385,7 @@ def _height_error(project, inputs, rows, geometry):
     settings = inputs.settings
     vertical = project.height_profile
     source = rows.h_eff.to_numpy()
-    target = project.reference_height.to_value(u.m)
+    target = project.reference_height.m_as(u.m)
     setups = settings.setup_errors
     if isinstance(setups, Mapping) or setups is None:
         setups = {} if setups is None else setups
@@ -399,14 +399,14 @@ def _height_error(project, inputs, rows, geometry):
                 f"setup {session}",
                 scope=(inputs.scope, f"setup {session}"),
             )
-            if not offset.nominal.isscalar:
+            if offset.nominal.ndim != 0:
                 raise ValueError("Expected scalar setup errors")
             geometry = geometry + offset * (rows.seance.to_numpy() == session).astype(
                 float
             )
     else:
         offset = _error(setups, u.m, "setup")
-        if not offset.nominal.isscalar:
+        if offset.nominal.ndim != 0:
             raise ValueError("Expected a scalar setup error")
         geometry = geometry + offset
 
@@ -415,7 +415,7 @@ def _height_error(project, inputs, rows, geometry):
     result = geometry * (-gradient(source) * u.uGal / u.m)
     if settings.target_error is not None:
         level = _error(settings.target_error, u.m, "target height")
-        if not level.nominal.isscalar:
+        if level.nominal.ndim != 0:
             raise ValueError("Expected a scalar target error")
         result = result + level * (gradient(target) * u.uGal / u.m)
 
@@ -522,7 +522,11 @@ def _physical_terms(project, inputs, arguments, errors):
         remaining.remove("c_dop")
 
     if inputs.pressure is not None:
-        reference = normal_pressure(project.quantity("height")).to(PRESSURE)
+        # Archive replay compares each signed response exactly. Keep the
+        # original reciprocal of Pa per mmHg before multiplying the values.
+        pa_to_mmhg = 1.0 / float((1 * PRESSURE).m_as(u.Pa))
+        reference_pa = normal_pressure(project.quantity("height")).m_as(u.Pa)
+        reference = (reference_pa * pa_to_mmhg) * PRESSURE
         atmosphere = inputs.baro_factor * (inputs.pressure - reference)
         result = result + (atmosphere - atmosphere.nominal)
         remaining.remove("c_atm")

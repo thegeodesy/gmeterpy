@@ -4,12 +4,12 @@ from dataclasses import replace
 
 import numpy as np
 import pytest
-from astropy import units as u
 from numpy.testing import assert_allclose, assert_array_equal
+from thegeodesy import u
+from thegeodesy.metrology import Quantity
 
 from gmeterpy.analysis import NetworkRevision, RelativeGravityModel
 from gmeterpy.meters.scintrex import NoiseRecord, ScintrexCG5, ScintrexCG6, apply_noise
-from gmeterpy.uncertainty import Quantity
 
 
 def record(item, **options):
@@ -40,7 +40,7 @@ def test_correlated_readings(prepared, meter):
     r = record(item, reading_std=1 * u.uGal)
     data = apply_noise(item, [replace(r, configuration="other"), r])
     assert item.noise is None and item.values.uncertainty.missing
-    assert_array_equal(data.values.nominal.value, item.values.nominal.value)
+    assert_array_equal(data.values.nominal.magnitude, item.values.nominal.magnitude)
     model = RelativeGravityModel(reference="A", drift="linear", weighting="covariance")
     root = NetworkRevision.start(
         [data], model=model, epoch="test", reason="dated study"
@@ -66,7 +66,9 @@ def test_correlated_readings(prepared, meter):
         NetworkRevision.replay([altered], back.recipe())
     fresh = apply_noise(item, [r])
     restored = NetworkRevision.replay([fresh], back.recipe())
-    assert_allclose(restored.fit.covariance().value, back.fit.covariance().value)
+    assert_allclose(
+        restored.fit.covariance().magnitude, back.fit.covariance().magnitude
+    )
     with pytest.raises(ValueError, match="inputs"):
         NetworkRevision.replay(
             [apply_noise(item, [replace(r, reference="other")])], back.recipe()
@@ -80,17 +82,19 @@ def test_preserve_shared_terms(prepared):
     noisy = apply_noise(a, [r])
     drift = noisy.values - a.values
     assert_allclose(
-        drift.covariance(drift).value, 4 * np.equal.outer([0, 1, 1, 2], [0, 1, 1, 2])
+        drift.covariance(drift).magnitude,
+        4 * np.equal.outer([0, 1, 1, 2], [0, 1, 1, 2]),
     )
-    assert_allclose(noisy.noise.reading.uncertainty.std.value, 1.01)
+    assert_allclose(noisy.noise.reading.uncertainty.std.magnitude, 1.01)
     assert_allclose(
-        noisy.values.covariance(a.values).value, a.values.covariance(a.values).value
+        noisy.values.covariance(a.values).magnitude,
+        a.values.covariance(a.values).magnitude,
     )
     b = prepared("ABBA", [0, 12, 13, 2], scale=scale, error=None)
     result = apply_noise(b, [replace(r, reading_std=1.01 * u.uGal)])
     assert_allclose(
-        result.values.covariance(result.values).value,
-        noisy.values.covariance(noisy.values).value,
+        result.values.covariance(result.values).magnitude,
+        noisy.values.covariance(noisy.values).magnitude,
     )
 
 
@@ -135,5 +139,5 @@ def test_reduced_provenance(prepared):
     block = RelativeTieBlock.from_loop(ties, name="short", epoch="t")
     assert data.noise.record.reference in block.reference
     assert_allclose(
-        block.gravity.covariance(block.gravity).value, ties.covariance().value
+        block.gravity.covariance(block.gravity).magnitude, ties.covariance().magnitude
     )

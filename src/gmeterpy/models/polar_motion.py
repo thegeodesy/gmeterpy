@@ -3,11 +3,12 @@
 import warnings
 
 import numpy as np
-from astropy import units as u
 from astropy.time import Time
 from astropy.utils import iers
+from thegeodesy import u
+from thegeodesy.conventions.constants import omega
+from thegeodesy.metrology import magnitude_in
 
-from gmeterpy.constants import omega
 from gmeterpy.models.measurement import Measurement
 
 from ._earth_orientation import select_earth_orientation
@@ -50,7 +51,7 @@ def get_polar_motion_auto(time, return_status=False):
 
     Returns
     -------
-    xp, yp : astropy.units.Quantity
+    xp, yp : pint.Quantity
         Terrestrial pole coordinates in arcseconds, shaped like the input.
     status : list of str, optional
         Flat list in observation order when requested. The legacy labels
@@ -66,15 +67,18 @@ def get_polar_motion_auto(time, return_status=False):
     Examples
     --------
     >>> from astropy.time import Time
+    >>> from thegeodesy import u
     >>> from astropy.utils import iers
     >>> from gmeterpy.models import get_polar_motion_auto
     >>> epoch = Time("2020-06-01", scale="utc")
     >>> with iers.conf.set_temp("auto_download", False):
     ...     xp, yp, status = get_polar_motion_auto(epoch, return_status=True)
-    >>> str(xp.unit), str(yp.unit), status
-    ('arcsec', 'arcsec', ['IERS_B'])
+    >>> xp.units == yp.units == u.arcsec, status
+    (True, ['IERS_B'])
     """
     xp, yp, status = iers.IERS_Auto.open().pm_xy(time, return_status=True)
+    xp = u.Quantity(xp.to_value("arcsec"), u.arcsec)
+    yp = u.Quantity(yp.to_value("arcsec"), u.arcsec)
 
     if np.any(status != iers.FROM_IERS_B):
         warnings.warn(_NOT_FROM_IERS_B, stacklevel=2)
@@ -142,11 +146,12 @@ def get_polar_motion(time, return_status=False, *, earth_orientation="final"):
     Examples
     --------
     >>> from astropy.time import Time
+    >>> from thegeodesy import u
     >>> from gmeterpy.models.polar_motion import get_polar_motion
     >>> epochs = Time(["2020-06-01T12:00:00", "2020-06-02T00:00:00"], scale="utc")
     >>> xp, yp, status = get_polar_motion(epochs, return_status=True)
-    >>> xp.quantity.shape, str(yp.quantity.unit), status
-    ((2,), 'arcsec', ['IERS_B', 'IERS_B'])
+    >>> xp.quantity.shape, yp.quantity.units == u.arcsec, status
+    ((2,), True, ['IERS_B', 'IERS_B'])
     >>> xp, yp = get_polar_motion(epochs, earth_orientation="predicted")
     >>> xp.metadata["earth_orientation"]["status"]
     'final'
@@ -183,7 +188,6 @@ def get_polar_motion(time, return_status=False, *, earth_orientation="final"):
     return xp, yp
 
 
-@u.quantity_input(xp=u.rad, yp=u.rad, lat=u.deg, lon=u.deg, radius=u.m)
 def polar_motion_correction(xp, yp, lat, lon, radius=6378136 * u.m, delta=1.164):
     r"""Calculate the additive gravity correction for polar motion.
 
@@ -193,16 +197,16 @@ def polar_motion_correction(xp, yp, lat, lon, radius=6378136 * u.m, delta=1.164)
 
     Parameters
     ----------
-    xp, yp : astropy.units.Quantity
+    xp, yp : pint.Quantity
         Terrestrial pole coordinates as angles in the IERS convention.
         Pass the ``quantity`` fields of the measurements from
         `get_polar_motion` or independently determined coordinates.
-    lat : astropy.units.Quantity
+    lat : pint.Quantity
         Geocentric station latitude, positive north, from -90 to 90 degrees.
         Convert geodetic latitude to geocentric latitude before calling.
-    lon : astropy.units.Quantity
+    lon : pint.Quantity
         Station longitude, positive east of Greenwich.
-    radius : astropy.units.Quantity, optional
+    radius : pint.Quantity, optional
         Geocentric distance of the observation point. The default is the
         conventional equatorial radius of 6 378 136 m used by gMeterPy.
     delta : float, optional
@@ -211,7 +215,7 @@ def polar_motion_correction(xp, yp, lat, lon, radius=6378136 * u.m, delta=1.164)
 
     Returns
     -------
-    correction : astropy.units.Quantity
+    correction : pint.Quantity
         Additive correction in microgals (µGal). Scalar inputs give a scalar.
         Array inputs follow NumPy broadcasting rules.
 
@@ -219,10 +223,9 @@ def polar_motion_correction(xp, yp, lat, lon, radius=6378136 * u.m, delta=1.164)
     ------
     TypeError
         If an angle or the radius is supplied without a unit.
-    astropy.units.UnitsError
-        If the units are incompatible with an angle or a length.
     ValueError
-        If the input shapes cannot be broadcast together.
+        If the units are incompatible with an angle or a length, or the
+        input shapes cannot be broadcast together.
 
     Notes
     -----
@@ -247,21 +250,21 @@ def polar_motion_correction(xp, yp, lat, lon, radius=6378136 * u.m, delta=1.164)
 
     Examples
     --------
-    >>> from astropy import units as u
+    >>> from thegeodesy import u
     >>> from gmeterpy.models.polar_motion import polar_motion_correction
     >>> correction = polar_motion_correction(
     ...     0.1375 * u.arcsec, 0.3944 * u.arcsec, 55.855 * u.deg, 37.516 * u.deg
     ... )
-    >>> round(float(correction.to_value(u.uGal)), 2)
+    >>> round(float(correction.m_as(u.uGal)), 2)
     2.33
     """
     correction = _polar_acceleration(
-        xp.to_value(u.rad),
-        yp.to_value(u.rad),
-        lat.to_value(u.rad),
-        lon.to_value(u.rad),
-        radius.to_value(u.m),
-        omega.to_value(u.rad / u.s),
+        magnitude_in(xp, u.rad),
+        magnitude_in(yp, u.rad),
+        magnitude_in(lat, u.rad),
+        magnitude_in(lon, u.rad),
+        magnitude_in(radius, u.m),
+        omega.m_as(u.rad / u.s),
         delta,
     )
     return (correction * u.m / u.s**2).to(u.uGal)

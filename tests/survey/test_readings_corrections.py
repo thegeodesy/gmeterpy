@@ -3,9 +3,8 @@
 import numpy as np
 import pandas as pd
 import pytest
-from astropy import units as u
 from astropy.time import Time
-from astropy.utils.masked import Masked
+from thegeodesy import u
 
 from gmeterpy.models import Measurement
 from gmeterpy.models.tides import solid_earth_tide
@@ -121,7 +120,7 @@ def test_utc_binding_uses_current_rows_and_preserves_nanoseconds(readings):
 
     def model(epochs):
         assert epochs.scale == "utc"
-        return (epochs - midnight).to_value(u.ns) * u.uGal
+        return (epochs - midnight).to_value("ns") * u.uGal
 
     readings.set_correction("c_clock", model, epochs="time")
     np.testing.assert_allclose(readings.data.c_clock, [1, -1, 1], atol=0.02)
@@ -155,10 +154,13 @@ def test_tide_model_receives_utc_and_retains_provenance(readings):
 
     tide = readings.measurement("c_tide")
     np.testing.assert_allclose(
-        tide.quantity.value, [11.82068271, -76.64710036, 11.82068271], atol=2e-6, rtol=0
+        tide.quantity.magnitude,
+        [11.82068271, -76.64710036, 11.82068271],
+        atol=2e-6,
+        rtol=0,
     )
     np.testing.assert_allclose(
-        readings.data.g_result, readings.data.g + tide.quantity.value
+        readings.data.g_result, readings.data.g + tide.quantity.magnitude
     )
     assert tide.metadata["earth_orientation"]["status"] == "final"
     assert len(tide.metadata["inputs_sha256"]["iers_b"]) == 64
@@ -175,8 +177,8 @@ def test_quantity_metadata_is_copied_on_input_and_removed_on_replacement(reading
 
     source.metadata["station"]["name"] = "B"
     original = readings.measurement("c_ref")
-    assert original.quantity.unit == u.uGal
-    np.testing.assert_allclose(original.quantity.value, [1, 2, 3])
+    assert original.quantity.units == u.uGal
+    np.testing.assert_allclose(original.quantity.magnitude, [1, 2, 3])
     assert original.metadata == {"station": {"name": "A"}}
 
     readings.set_correction("c_ref", -1.0)
@@ -278,7 +280,7 @@ def test_relative_readings_keep_numeric_scale_and_self_columns():
 
     np.testing.assert_allclose(rows.data.g_result, [100.42, 199.42, 300.62])
     np.testing.assert_array_equal(rows.data.setup, [1, 1, 2])
-    assert rows.quantity("c_bias").unit == u.mGal
+    assert rows.quantity("c_bias").units == u.mGal
 
 
 def test_imported_column_converted_once_to_declared_gravity_unit():
@@ -290,8 +292,8 @@ def test_imported_column_converted_once_to_declared_gravity_unit():
     rows.set_correction("c_other", 1.5)
     rows.add_quantity_column("g", [2000, 1000] * u.uGal)
 
-    assert rows.quantity("c_bias").unit == u.mGal
-    assert rows.quantity("g_result").unit == u.mGal
+    assert rows.quantity("c_bias").units == u.mGal
+    assert rows.quantity("g_result").units == u.mGal
     np.testing.assert_allclose(rows.data.c_bias, [1, 2])
     np.testing.assert_allclose(rows.data.g_result, [4.5, 4.5])
 
@@ -309,7 +311,7 @@ def test_no_feedback_from_corrected_gravity(readings):
 
 
 def test_masked_values_are_never_treated_as_observations(readings):
-    masked = Masked([8, 9, 10] * u.uGal, mask=[False, True, False])
+    masked = u.Quantity(np.ma.array([8, 9, 10], mask=[False, True, False]), u.uGal)
     with pytest.raises(ValueError, match="Masked"):
         readings.add_quantity_column("aux", masked)
     with pytest.raises(ValueError, match="Masked"):
@@ -373,7 +375,9 @@ def test_measurement_and_metadata_copies_are_independent(readings):
     readings.refresh_corrections()
 
     assert readings.metadata("c_bias") == {"source": {"file": "a"}}
-    np.testing.assert_array_equal(readings.quantity("c_bias").value, [1.0, 2.0, 3.0])
+    np.testing.assert_array_equal(
+        readings.quantity("c_bias").magnitude, [1.0, 2.0, 3.0]
+    )
     with pytest.raises(KeyError):
         readings.metadata("missing")
     with pytest.raises(TypeError, match="physical"):

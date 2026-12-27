@@ -59,8 +59,8 @@ def run(paths):
             physical = physical.with_revision(label, visit.revision.parent)
         drop_only, both = assess(physical)
         shared = both.changes_from(saved)
-        np.testing.assert_array_equal(shared.nominal.value, 0)
-        np.testing.assert_array_equal(shared.uncertainty.std.value, 0)
+        np.testing.assert_array_equal(shared.nominal.magnitude, 0)
+        np.testing.assert_array_equal(shared.uncertainty.std.magnitude, 0)
         assert original.chi_square == both.consistency().chi_square
         assert (
             saved.source_table("A", "C").set_index("source").loc["reference", "cancels"]
@@ -74,8 +74,8 @@ def run(paths):
         )
         _, trial = assess(revised)
         delta = trial.changes_from(saved, [("A", "B"), ("A", "C"), ("B", "C")])
-        assert delta.nominal.value[0] != 0 and delta.nominal.value[1] == 0
-        assert delta.nominal.value[0] == -delta.nominal.value[2]
+        assert delta.nominal.magnitude[0] != 0 and delta.nominal.magnitude[1] == 0
+        assert delta.nominal.magnitude[0] == -delta.nominal.magnitude[2]
         assert trial["B"].revision.replay().matches
 
         return [v.consistency().chi_square for v in (physical, drop_only, both, trial)]
