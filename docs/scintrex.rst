@@ -350,6 +350,17 @@ gravity tables and reduced differences. Use ``gmeterpy.analysis.tie_closures``
 for cycles of averaged ties. Keep the original observations for a
 visit-by-visit return check.
 
+For a joint adjustment with absolute station observations, use
+``gmeterpy.analysis.TableNetwork``. With both tables in mGal,
+``TableNetwork().add_data(values).add_data(ties).adjust()`` estimates
+station gravity in mGal. The default is unit weight per observation.
+Use ``w_col`` for relative inverse variances. For independent ties with
+positive standard deviations, first construct the ``Ties`` object, then
+set ``ties.data["precision"] = 1 / ties.data["stdev"]**2`` and pass
+``w_col="precision"`` when adding it. This fit assumes independence
+and does not propagate the shared errors of ties derived from the same
+readings.
+
 Assemble a survey
 -----------------
 

@@ -11,7 +11,6 @@ __all__ = [
     "analysis",
     "cli",
     "constants",
-    "core",
     "io",
     "meters",
     "models",

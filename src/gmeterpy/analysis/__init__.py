@@ -35,6 +35,7 @@ _EXPORTS = {
     "RelativeGravityModel": "network",
     "RelativeNetworkFit": "network",
     "RelativeTieBlock": "reduced",
+    "TableNetwork": "table_network",
     "VarianceDesign": "variance",
     "VerticalSurveyFit": "vertical",
     "arithmetic_mean": "averaging",
