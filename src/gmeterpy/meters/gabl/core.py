@@ -12,7 +12,6 @@ from tqdm import tqdm
 
 import gmeterpy.units as u
 from gmeterpy.analysis import sigma_clip_mask
-from gmeterpy.core import Readings
 from gmeterpy.io.prolet import _prolet_source
 from gmeterpy.meters.freefall import (
     FreeFallDropResults,
@@ -31,6 +30,7 @@ from gmeterpy.meters.gabl.uncertainty import GABLEstimate, UncertaintyInputs, es
 from gmeterpy.models.ocean_loading import ocean_loading
 from gmeterpy.models.polar_motion import polar_motion_correction
 from gmeterpy.models.vgrad import VerticalGravityProfile
+from gmeterpy.survey import Readings
 
 GROUPS = {
     "series": ["azimuth", "seance", "series"],

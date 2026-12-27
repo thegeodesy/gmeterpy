@@ -11,7 +11,7 @@ from statsmodels.robust.robust_linear_model import RLM
 
 from gmeterpy.analysis.adjustment import AdjustmentResults
 from gmeterpy.analysis.dmatrices import dmatrix_relative_gravity_readings, dmatrix_ties
-from gmeterpy.core.readings import Readings
+from gmeterpy.survey import Readings
 
 
 def _closures(df, root=None):

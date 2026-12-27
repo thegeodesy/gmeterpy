@@ -1,12 +1,23 @@
 """Observation collections and field decisions."""
 
-from .relative import RelativeObservations
-from .stations import StationAssignment
-from .traverses import RelativeSurvey, RelativeTraverse
+from gmeterpy import _resolve
 
-__all__ = [
-    "RelativeObservations",
-    "RelativeSurvey",
-    "RelativeTraverse",
-    "StationAssignment",
-]
+_EXPORTS = {
+    "Readings": "readings",
+    "RelativeObservations": "relative",
+    "RelativeSurvey": "traverses",
+    "RelativeTraverse": "traverses",
+    "StationAssignment": "stations",
+}
+__all__ = sorted(_EXPORTS)
+
+
+def __getattr__(name):
+    """Load the requested survey type without importing other collections."""
+    value = _resolve(__name__, _EXPORTS, name)
+    globals()[name] = value
+    return value
+
+
+def __dir__():
+    return sorted(set(globals()) | set(__all__))

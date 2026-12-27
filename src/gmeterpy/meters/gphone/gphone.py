@@ -2,8 +2,8 @@
 
 from typing import ClassVar
 
-from gmeterpy.core import Readings
 from gmeterpy.io import read_tsf
+from gmeterpy.survey import Readings
 
 _GPHONE_DAT_COLUMNS = [
     "year",

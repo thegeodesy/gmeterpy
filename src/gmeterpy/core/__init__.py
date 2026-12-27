@@ -5,7 +5,6 @@ from gmeterpy import _resolve
 _EXPORTS = {
     "GravityValues": "values",
     "Network": "network",
-    "Readings": "readings",
     "RelativeReadings": "relative",
     "Ties": "relative",
 }

@@ -26,7 +26,7 @@ assert "freefall" in dir(gm.meters)
 assert callable(gm.meters.freefall.FreeFallDrop)
 assert "gmeterpy.meters.gabl" not in sys.modules
 assert gm.meters.GABLProject is gm.meters.gabl.GABLProject
-assert issubclass(gm.meters.GABLProject, gm.core.Readings)
+assert issubclass(gm.meters.GABLProject, gm.survey.Readings)
 assert "gmeterpy.io.resources" not in sys.modules
 assert callable(gm.io.read_prolet)
 from gmeterpy.io import resources
@@ -49,6 +49,7 @@ assert "gmeterpy.plotting.absolute" not in sys.modules
         "core.adjustment",
         "core.dmatrices",
         "core.gvalues",
+        "core.readings",
         "corrections",
         "data",
         "meters.tsoft",
@@ -96,6 +97,11 @@ def test_fit_and_evaluate_vertical_profile():
             ["meters", "models", "survey", "analysis.network", "analysis.reml"],
         ),
         (
+            "from gmeterpy.survey import Readings\n"
+            "assert gm.survey.Readings is Readings",
+            ["survey.stations", "survey.relative", "meters", "models", "analysis"],
+        ),
+        (
             "assert callable(gm.io.resources.check)",
             ["io.blq", "io.prolet", "io.tsoft", "meters", "models", "analysis"],
         ),
@@ -120,7 +126,8 @@ for module in ('matplotlib.pyplot','statsmodels.api','gmeterpy.cli'):
 
 
 @pytest.mark.parametrize(
-    "package", [gm.analysis, gm.models, gm.meters, gm.meters.scintrex, gm.core]
+    "package",
+    [gm.analysis, gm.models, gm.meters, gm.meters.scintrex, gm.survey, gm.core],
 )
 def test_public_names_resolve(package):
     assert set(package.__all__) <= set(dir(package))
@@ -128,3 +135,17 @@ def test_public_names_resolve(package):
         assert getattr(package, name) is getattr(package, name)
     with pytest.raises(AttributeError, match="absent_name"):
         _ = package.absent_name
+
+
+def test_instruments_share_one_readings_class():
+    from gmeterpy.survey.readings import Readings
+
+    assert gm.survey.Readings is Readings
+    assert "Readings" not in dir(gm.core)
+    for instrument in (
+        gm.meters.ScintrexCG5,
+        gm.meters.ScintrexCG6,
+        gm.meters.GABLProject,
+        gm.meters.gPhone,
+    ):
+        assert issubclass(instrument, Readings)
