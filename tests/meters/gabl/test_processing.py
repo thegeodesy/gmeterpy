@@ -269,6 +269,136 @@ def test_azimuth_weights_use_series_across_sessions():
     assert final.err == pytest.approx(1.5)
     assert (final["set"], final.accepted, final.rejected) == (4, 8, 4)
 
+    project = core.GABLProject(corrections={})
+    project.data = drops
+    rows = project.reprocess().drop_contributions
+    assert rows.id.isna().all()
+    expected = np.repeat([1 / 9, 1 / 9, 1 / 4, 1 / 36], 2)
+    np.testing.assert_allclose(
+        rows.loc[rows.accepted, "weight"], expected, rtol=0, atol=1e-16
+    )
+    with pytest.raises(ValueError, match="Uncorrected gravity"):
+        _ = project.correction_summary
+
+
+def test_drop_contributions_with_unequal_counts_and_an_incomplete_pair():
+    # The north groups have corrected values [0, 2] and [4, 10, 10],
+    # hence means 1 and 8 with SEMs 1 and 2. South has mean 5. East
+    # alone represents its direction with mean 13. All epochs coincide.
+    drops = pd.DataFrame(
+        dict(
+            seance=["A", "A", "B", "B", "B", "S", "S", "E", "E", "W", "W", "A"],
+            azimuth=list("nnnnnsseewwn"),
+            series=1,
+            nn=[1, 2, 1, 2, 3, 1, 2, 1, 2, 1, 2, 3],
+            g=[1, 1, 4, 10, 10, 2, 4, 14, 16, 1, np.inf, 10000],
+            err=np.arange(1, 13),
+            c_tide=[1, 3, 2, 2, 2, 4, 4, 0, 0, np.nan, 1, 100],
+            c_bias=-2,
+            accepted=[True] * 11 + [False],
+            doy=1,
+            year=2025,
+            xp=0,
+            yp=0,
+            pres=750,
+            temp=20,
+            h_eff=0.8,
+            v0=0.45,
+        ),
+        index=pd.DatetimeIndex(["2025-01-01"] * 12),
+    )
+    project = core.GABLProject(data=drops).reprocess()
+
+    rows = project.drop_contributions
+    summary = project.correction_summary
+
+    # North and south each get 1/4. Split north 4:1, then divide each
+    # share by its own accepted count. East gets the entire other half.
+    weights = [1 / 10] * 2 + [1 / 60] * 3 + [1 / 8] * 2 + [1 / 4] * 2 + [0] * 3
+    assert rows.id.tolist() == list(
+        zip(drops.seance, drops.series, drops.nn, strict=True)
+    )
+    np.testing.assert_allclose(rows.weight, weights, rtol=0, atol=1e-16)
+    assert rows.loc[~rows.accepted, "id"].tolist() == [
+        ("W", 1, 1),
+        ("W", 1, 2),
+        ("A", 1, 3),
+    ]
+    assert (rows.loc[~rows.accepted, ["weight", "contribution"]] == 0).all().all()
+    np.testing.assert_allclose(
+        rows.contribution,
+        [0, 0.2, 4 / 60, 10 / 60, 10 / 60, 0.5, 0.75, 3, 3.5, 0, 0, 0],
+        rtol=0,
+        atol=1e-16,
+    )
+
+    # ((2.4 + 5) / 2 + 13) / 2 = 8.35 µGal. Allow a few rounding
+    # units when adding the independently calculated signed terms.
+    assert summary.index.tolist() == ["g", "c_tide", "c_bias"]
+    np.testing.assert_allclose(summary, [8.85, 1.5, -2], rtol=0, atol=4e-15)
+    np.testing.assert_allclose(
+        [
+            project.occupation.final.g_result.item(),
+            rows.contribution.sum(),
+            summary.sum(),
+        ],
+        8.35,
+        rtol=0,
+        atol=4e-15,
+    )
+
+
+@pytest.mark.parametrize("edit", ["accepted", "g", "c_tide", "batch", "nn"])
+def test_contributions_detect_edits_to_reviewed_data(edit):
+    drops = reviewed_drops([("first", " N ", 1, 1, 1), ("second", " N ", 1, 5, 2)])
+    drops["g"] = drops.g_result - drops.c_tide
+    drops["batch"] = [1, 1, 1, 2, 2, 2]
+    project = core.GABLProject(data=drops)
+    project.mean(by=["batch", "azimuth"], corrections=False)
+    project._set.proc()
+    np.testing.assert_allclose(
+        project.drop_contributions.weight,
+        [0.4, 0.4, 0, 0.1, 0.1, 0],
+        rtol=0,
+        atol=1e-16,
+    )
+
+    if edit == "accepted":
+        project.data["accepted"] = [False, True, True] * 2
+    elif edit == "nn":
+        project.data["nn"] = [1, 2, 3] * 2
+    else:
+        project.data.loc[drops.index[0], edit] += 1
+
+    with pytest.raises(ValueError, match="Recalculate the occupation"):
+        _ = project.drop_contributions
+    with pytest.raises(ValueError, match="Recalculate the occupation"):
+        _ = project.correction_summary
+
+
+@pytest.mark.parametrize("name", ["weight", "contribution"])
+def test_contributions_cannot_replace_active_correction_columns(name):
+    drops = reviewed_drops([("first", "n", 1, 0, 1)])
+    project = core.GABLProject(data=drops.assign(g=drops.g_result), corrections={})
+    project.set_correction(name, -1.0)
+    project.reprocess()
+
+    with pytest.raises(ValueError, match=name):
+        _ = project.drop_contributions
+
+
+def test_correction_summary_checks_supplied_gravity_terms():
+    drops = reviewed_drops([("first", "n", 1, 0, 1)])
+    project = core.GABLProject(data=drops.assign(g=drops.g_result), corrections={})
+    project.reprocess()
+    assert project.correction_summary.to_dict() == {"g": 0.0}
+
+    project.data["g_result"] += 1
+    project.reprocess()
+
+    with pytest.raises(ValueError, match="do not sum"):
+        _ = project.correction_summary
+
 
 def test_azimuth_only_grouping_preserves_legacy_welch_decision():
     project = core.GABLProject(corrections={"c_tide": None})

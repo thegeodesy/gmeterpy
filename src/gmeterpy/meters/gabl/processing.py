@@ -321,6 +321,36 @@ def _direction_means(azimuths):
     return directions.reset_index()
 
 
+def _drop_weights(data, means, directions):
+    """Expand the completed occupation's group weights in observation order."""
+    # Weight the original groups across sessions for each azimuth. Scaling
+    # by the smallest SEM cancels in the ratio and keeps a lone group's
+    # share at one even if its inverse squared SEM would overflow.
+    active = means.loc[means.accepted > 0]
+    minimum = active.err.groupby(level="azimuth", observed=True).transform("min")
+    precision = (minimum / active.err) ** 2
+    totals = precision.groupby(level="azimuth", observed=True).transform("sum")
+    group_share = precision / totals
+
+    # Each represented direction gets an equal share. Divide it among
+    # its contributing azimuths, then divide each group among its drops.
+    bearings = directions.set_index("azimuth").azimuths
+    pairs = active.index.get_level_values("azimuth").map(_PAIRS)
+    pair_share = 1 / (bearings > 0).sum()
+    azimuth_share = pair_share / bearings.loc[pairs].to_numpy()
+    per_drop = azimuth_share * group_share / active.accepted
+
+    # Epochs may repeat. Look up the actual averaging keys by row position
+    # and leave rejected drops at zero, even in wholly rejected groups.
+    accepted = data.accepted.to_numpy(dtype=bool)
+    keys = data.loc[accepted, list(means.index.names)].copy()
+    keys["azimuth"] = keys.azimuth.astype(str).str.strip().str.lower()
+    index = pd.MultiIndex.from_frame(keys) if means.index.nlevels > 1 else keys.azimuth
+    weights = np.zeros(len(data))
+    weights[accepted] = per_drop.loc[index].to_numpy()
+    return weights
+
+
 def process_occupation(means):
     """Reduce reviewed group means to one downward gravity estimate.
 

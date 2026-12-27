@@ -140,6 +140,8 @@ def test_reprocess_reconsiders_automatic_exclusions_only():
     project.data.loc[manual, "accepted"] = False
     project.reprocess()
     assert project.occupation.final.accepted.item() == 79
+    before = project.drop_contributions
+    assert (before.loc[before.nn == 11, "weight"] == 0).all()
 
     # With 11 finite drops per series none can be outside four sigma.
     project.reprocess(sigma=4, mean_by="seance")
@@ -148,6 +150,12 @@ def test_reprocess_reconsiders_automatic_exclusions_only():
     assert rows.loc[~rows.accepted, "id"].tolist() == [("north_1", 1, 1)]
     assert len(project.get_drops()) == project.occupation.final.accepted.item() == 87
     assert project.group_means.index.names == ["azimuth", "seance"]
+    after = project.drop_contributions
+    pd.testing.assert_series_equal(after.id, before.id)
+    assert (after.loc[after.nn == 11, "weight"] > 0).all()
+    assert after.loc[~after.accepted, "weight"].item() == 0
+    # South now has a single group of 22 drops across both series.
+    assert (after.loc[after.azimuth == "s", "weight"] == 1 / 88).all()
 
     project.set_correction("offset", 1.0)
     project.reprocess()
@@ -162,6 +170,8 @@ def test_reprocess_remembers_independent_filter_and_mean_settings():
     keys = ["seance", "series"]
     project.filter(by=keys, sigma=4).mean(by="azimuth", corrections=False)
     expected = project.group_means.copy()
+    assert project.drop_contributions is None
+    assert project.correction_summary is None
 
     keys.clear()
     project.reprocess()
@@ -169,6 +179,8 @@ def test_reprocess_remembers_independent_filter_and_mean_settings():
     pd.testing.assert_frame_equal(project.group_means, expected, check_exact=True)
     assert project.occupation.final.accepted.item() == 88
     assert project.occupation.seances is None
+    assert (project.drop_contributions.weight == 1 / 88).all()
+    assert project.correction_summary.index.tolist() == ["g", "c_tide", "c_ocean"]
 
 
 def test_failed_reprocess_retains_fits_results_and_settings():
@@ -183,6 +195,7 @@ def test_failed_reprocess_retains_fits_results_and_settings():
     accepted = project.get_drops()
     means = project.group_means
     final = project.occupation.final
+    contributions = project.drop_contributions
 
     with pytest.raises(ValueError, match=r"north_1.*one accepted drop"):
         project.reprocess(sigma=3, mean_by="series")
@@ -191,6 +204,9 @@ def test_failed_reprocess_retains_fits_results_and_settings():
     assert project.get_drops() == accepted
     assert project.group_means is means
     assert project.occupation.final is final
+    pd.testing.assert_frame_equal(
+        project.drop_contributions, contributions, check_exact=True
+    )
 
     project.reprocess()
 
@@ -217,6 +233,43 @@ def test_drop_flags_follow_individual_fits_at_repeated_epochs():
     project.del_correction("c_tide")
     project.reprocess()
     assert len(project.get_drops(seance="north_1")) == 11
+
+
+def test_contributions_follow_fits_when_labels_and_row_order_change():
+    project, _, _ = make_occupation(we_shift=0)
+    assert project.drop_contributions is None
+    # Keep original inventory IDs through a relabelling. Give drops of
+    # different weights, including exclusions, the same observation time.
+    project.data.loc[project.data.seance == "north_1", "series"] = 9
+    project.data.index = pd.DatetimeIndex([START] * len(project.data))
+    project.set_correction("offset", -1.0)
+    project.set_correction("c_old", 12.0)
+    project.del_correction("c_old", drop=False)
+    project.reprocess()
+    before = project.drop_contributions
+    relabelled = before.loc[before.series == 9]
+    assert relabelled.id.tolist() == [("north_1", 1, nn) for nn in range(1, 12)]
+    assert before.weight.nunique() > 2
+
+    project.data = project.data.iloc[::-1].copy()
+    rows = project.drop_contributions
+    summary = project.correction_summary
+
+    pd.testing.assert_frame_equal(
+        rows, before.iloc[::-1].reset_index(drop=True), check_exact=True
+    )
+    pd.testing.assert_frame_equal(
+        rows[project.drop_results.columns], project.drop_results, check_exact=True
+    )
+    assert "c_old" in project.data and "c_old" not in rows
+    assert summary.index.tolist() == ["g", "offset"]
+    assert summary["offset"] == pytest.approx(-1, abs=1e-15)
+
+    rows.loc[:, ["g", "weight"]] = 0.0
+    summary.loc["offset"] = 123.0
+    assert project.drop_contributions.g.iloc[0] == before.g.iloc[-1]
+    assert project.drop_contributions.weight.sum() == pytest.approx(1, abs=1e-15)
+    assert project.correction_summary["offset"] == pytest.approx(-1, abs=1e-15)
 
 
 @pytest.mark.parametrize("failure", ["missing", "duplicate", "float"])
@@ -246,10 +299,12 @@ def test_deliberate_split_preserves_only_the_selected_fits():
     assert len(groups) == 5
     for group in groups:
         assert group.occupation is None
+        assert group.drop_contributions is None
         group.reprocess()
         final = group.occupation.final.iloc[0]
         assert final.accepted == len(group.get_drops())
         assert final.accepted + final.rejected == len(group.get_drops(accepted=False))
+        assert group.drop_contributions.weight.sum() == pytest.approx(1, abs=1e-15)
     assert len(project.get_drops()) == 80
 
 
@@ -293,6 +348,10 @@ def test_report_counts_rejected_sessions_without_averaging_them(tmp_path, monkey
     project.data.loc[project.data.azimuth != "n", "accepted"] = False
     project.filter().mean()
     project._set.proc()
+
+    rows = project.drop_contributions
+    assert (rows.loc[rows.azimuth != "n", "weight"] == 0).all()
+    assert rows.loc[rows.azimuth == "n", "weight"].sum() == pytest.approx(1, abs=1e-15)
 
     monkeypatch.chdir(tmp_path)
     with pd.option_context("display.float_format", None):
@@ -530,6 +589,19 @@ def test_occupation_with_tides(we_shift, passes, expected_error):
     assert (final.accepted, final.rejected) == (80, 8)
     assert abs(final.g_result - GRAVITY - we_shift / 2) < 0.001
     assert abs(final.err - expected_error) < 0.001
+
+    # Both Welch outcomes retain the same averaging rule. Allow eight
+    # floating-point spacings at full gravity for the different sum orders.
+    rows = project.drop_contributions
+    np.testing.assert_allclose(
+        rows.groupby("azimuth").weight.sum(), 0.25, rtol=0, atol=1e-15
+    )
+    np.testing.assert_allclose(
+        [rows.contribution.sum(), project.correction_summary.sum()],
+        final.g_result,
+        rtol=0,
+        atol=8 * np.spacing(GRAVITY),
+    )
 
 
 @pytest.mark.parametrize(

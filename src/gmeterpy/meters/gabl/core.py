@@ -449,6 +449,10 @@ class GABLProject(Readings):
         ):
             raise RuntimeError("Load GABL drops and call proc_drops() first.")
 
+        return self._result_rows()
+
+    def _result_rows(self):
+        """Assemble detached drop rows from fits or a reviewed table."""
         fit_columns = ["seance", "azimuth", "series", "nn", "g", "err"]
         result_columns = ["g_result", "accepted"]
         reserved = {"id", "time", "_drop_index", "_sigma_rejected"}
@@ -460,12 +464,19 @@ class GABLProject(Readings):
                 f"Correction names conflict with drop results: {sorted(conflicts)}"
             )
 
-        # Match by position within this project, even when epochs coincide.
-        self._check_drop_indices()
-        ids = self.inventory.id.iloc[self._data["_drop_index"]]
+        if not self._drops:
+            fit_columns = [name for name in fit_columns if name in self._data]
         columns = [*fit_columns, *self.corrections, *result_columns]
         rows = self._data[columns].reset_index(names="time").copy()
-        rows.insert(0, "id", ids.to_numpy())
+        if self._drops:
+            # Match by position within this project, even when epochs coincide.
+            self._check_drop_indices()
+            ids = self.inventory.id.iloc[self._data["_drop_index"]].to_numpy()
+        elif "nn" in rows:
+            ids = list(zip(rows.seance, rows.series, rows.nn, strict=True))
+        else:
+            ids = None
+        rows.insert(0, "id", ids)
         return rows
 
     def fit_for(self, drop_id):
@@ -1009,17 +1020,34 @@ class GABLProject(Readings):
         return data
 
     def _drop_decisions(self):
-        """Retain drop identity as well as counts so swaps cannot go unnoticed."""
+        """Retain the drop identities, grouping and gravity terms used in the mean."""
         keys = [
             "_drop_index",
             "seance",
             "azimuth",
             "series",
             "nn",
+            *self._set._data.index.names,
+            "g",
+            "err",
+            *self.corrections,
             "g_result",
             "accepted",
         ]
-        return self._data[[key for key in keys if key in self._data]]
+        return self._data[[key for key in dict.fromkeys(keys) if key in self._data]]
+
+    def _check_occupation_rows(self):
+        """Allow a row permutation while guarding against stale occupation weights."""
+        current = self._drop_decisions()
+        saved = self._set._decisions
+        if current.equals(saved):
+            return
+
+        identity = ["_drop_index"] if self._drops else ["seance", "series", "nn"]
+        if set(identity) <= set(current) & set(saved):
+            if current.sort_values(identity).equals(saved.sort_values(identity)):
+                return
+        raise ValueError("GABL drop data changed. Recalculate the occupation first.")
 
     def mean(self, by=None, corrections=True):
         """Summarise accepted drops using their current corrected gravity.
@@ -1095,8 +1123,10 @@ class GABLProject(Readings):
         -------
         GABLProject
             This project with time-ordered drops, updated acceptance flags,
-            `group_means` and `occupation`. Call `report` to write the new
-            tables. A failed reduction leaves the project as it was at entry.
+            `group_means` and `occupation`. Inspect `drop_contributions` and
+            `correction_summary` to trace the result. Call `report` to write
+            the occupation tables. A failed reduction leaves the project
+            as it was at entry.
 
         Raises
         ------
@@ -1145,6 +1175,12 @@ class GABLProject(Readings):
         980000000.0
         >>> original.occupation.final.g_result.item()
         980000002.0
+        >>> revised.drop_contributions.weight.tolist()
+        [0.5, 0.5]
+        >>> revised.drop_contributions.contribution.sum().item()
+        980000000.0
+        >>> revised.correction_summary.to_dict()
+        {'g': 980000002.0, 'c_bias': -2.0}
         """
         if self._data.empty or not all(
             isinstance(drop, FreeFallDropResults) for drop in self._drops
@@ -1208,6 +1244,121 @@ class GABLProject(Readings):
             groups._t_test,
             groups._final,
         )
+
+    @property
+    def drop_contributions(self) -> pd.DataFrame | None:
+        """Trace each drop's share of the current occupation gravity.
+
+        Returns
+        -------
+        pandas.DataFrame or None
+            A detached copy of `drop_results` with two additional columns.
+            The dimensionless ``weight`` values sum to one. Each
+            ``contribution`` is the weight times downward-positive
+            ``g_result`` in µGal. Both are zero for rejected drops, even
+            when their gravity is nonfinite. The contributions sum to
+            ``occupation.final.g_result`` up to rounding.
+
+            A reviewed table without fits must supply gravity in µGal.
+            Unavailable fit columns are omitted. The ID is the supplied
+            ``(seance, series, nn)`` or missing if no drop numbers were
+            supplied. Returns None until the current occupation is processed.
+
+        Raises
+        ------
+        ValueError
+            If drop data changed since averaging, rows cannot be matched
+            to fits or a correction name conflicts with an output column.
+
+        Notes
+        -----
+        Accepted drops share their group weight equally. Within each
+        azimuth, groups across all sessions receive weights proportional
+        to the inverse squared standard error of their mean. Each available
+        direction has equal weight, shared equally by its contributing
+        azimuths. The Welch comparison affects only the reported error.
+
+        These coefficients describe the current solution. `reprocess` can
+        change both the accepted drops and the group standard errors.
+        See `correction_summary` for the signed gravity terms.
+
+        Examples
+        --------
+        Inspect the largest weights after reducing a directory of sessions.
+
+        .. code-block:: python
+
+            from gmeterpy.meters.gabl import GABLProject
+
+            project = GABLProject.load("sessions")
+            project.proc_drops(progress=False)
+            rows = project.reprocess().drop_contributions
+            print(rows.nlargest(5, "weight")[["id", "weight", "contribution"]])
+        """
+        occupation = self.occupation
+        if occupation is None:
+            return None
+
+        self._check_occupation_rows()
+        conflicts = self.corrections.keys() & {"weight", "contribution"}
+        if conflicts:
+            raise ValueError(
+                f"Correction names conflict with drop contributions: {sorted(conflicts)}"
+            )
+
+        rows = self._result_rows()
+        rows["weight"] = processing._drop_weights(
+            self._reporting_data(), self.group_means, occupation.directions
+        )
+        gravity = rows.g_result.where(rows.accepted.astype(bool), 0.0)
+        rows["contribution"] = rows.weight * gravity
+        return rows
+
+    @property
+    def correction_summary(self) -> pd.Series | None:
+        """Decompose the current occupation gravity into signed terms in µGal.
+
+        Returns
+        -------
+        pandas.Series or None
+            A detached series of weighted sums, starting with uncorrected
+            downward gravity (``g``) followed by each active signed
+            correction in application order. Positive terms increase
+            gravity. The sum gives the final occupation gravity up to
+            rounding. Returns None until the current occupation is available.
+
+        Raises
+        ------
+        ValueError
+            If `drop_contributions` cannot be assembled or the accepted
+            drops lack a consistent decomposition of corrected gravity.
+
+        Notes
+        -----
+        Uses the stored terms and `drop_contributions` weights, even if
+        `mean` omitted correction columns. No model is evaluated again.
+        Changing a correction can also change the weights and rejection
+        decisions. Use `reprocess` to measure that change. Uncertainty
+        propagation requires a separate analysis.
+        """
+        rows = self.drop_contributions
+        if rows is None:
+            return None
+        if "g" not in rows:
+            raise ValueError(
+                "Uncorrected gravity 'g' is required for a correction summary."
+            )
+
+        accepted = rows.loc[rows.accepted.astype(bool)]
+        total = accepted.g
+        for name in self.corrections:
+            total = total + accepted[name]
+        if not np.array_equal(total, accepted.g_result):
+            raise ValueError("GABL gravity and corrections do not sum to g_result.")
+
+        terms = accepted[["g", *self.corrections]]
+        weighted = terms.mul(accepted.weight, axis="index")
+        return weighted.sum(skipna=False).rename("contribution_uGal")
 
     def get_residuals(self, by=None):
         if by is None:
