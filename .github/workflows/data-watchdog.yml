@@ -19,6 +19,11 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 0
-      - run: python3 .github/scripts/heartbeat.py
+      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        with:
+          python-version: "3.14"
+          activate-environment: true
+      - run: uv pip install "thegeodesy>=0.0.5"
+      - run: python .github/scripts/heartbeat.py
         env:
           GH_TOKEN: ${{ github.token }}

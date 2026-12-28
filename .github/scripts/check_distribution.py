@@ -64,7 +64,7 @@ def main():
                             "import sys; from gmeterpy.io import resources; "
                             "assert resources.DATASETS and 'pooch' not in sys.modules; "
                             + (
-                                "import pooch"
+                                "from importlib.util import find_spec; assert find_spec('pooch') is not None"
                                 if name == "fetch"
                                 else "from importlib.util import find_spec; assert find_spec('pooch') is None"
                             ),

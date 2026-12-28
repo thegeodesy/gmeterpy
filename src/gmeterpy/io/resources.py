@@ -3,13 +3,11 @@
 import os
 import stat
 from dataclasses import dataclass
-from hashlib import file_digest
 from pathlib import Path
-from tempfile import TemporaryDirectory
 from types import MappingProxyType
 
 import platformdirs
-from thegeodesy.data import DatasetFile
+from thegeodesy.data import DatasetFile, TransferError
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -217,23 +215,16 @@ def check(name, path=None, *, cache_dir=None):
     # gMeterPy accepts existing links to archives on removable drives.
     # Validate their targets and return the original caller-visible path.
     target = path.resolve(strict=True)
-    if target.name == dataset.filename:
-        try:
-            _entry(name, dataset, dataset.filename).verify(target.parent)
-        except ValueError as exc:
-            raise ValueError(
-                f"Size or SHA-256 mismatch for {dataset.title} at {path}"
-            ) from exc
-    else:
-        # External files may have local names forbidden in portable manifests.
-        with target.open("rb") as stream:
-            if (
-                target.stat().st_size != dataset.size_bytes
-                or file_digest(stream, "sha256").hexdigest() != dataset.sha256
-            ):
-                raise ValueError(
-                    f"Size or SHA-256 mismatch for {dataset.title} at {path}"
-                )
+    entry = _entry(name, dataset, dataset.filename)
+    try:
+        if target.name == dataset.filename:
+            entry.verify(target.parent)
+        else:
+            entry.verify_path(target)
+    except ValueError as exc:
+        raise ValueError(
+            f"Size or SHA-256 mismatch for {dataset.title} at {path}"
+        ) from exc
     return path
 
 
@@ -298,31 +289,12 @@ def fetch(name, *, cache_dir=None, progress=False):
         return check(name, cached)
 
     try:
-        import pooch
+        return _entry(name, dataset, dataset.filename).fetch(root, progress=progress)
     except ImportError as exc:
         raise ImportError(
             "Install gmeterpy[fetch] to download missing archives"
         ) from exc
-    # Check atomic publication support before requesting a large archive.
-    root.mkdir(parents=True, exist_ok=True)
-    with TemporaryDirectory(dir=root) as folder:
-        probe = Path(folder) / "probe"
-        probe.touch()
-        try:
-            os.link(probe, Path(folder) / "link")
-        except OSError as exc:
-            raise OSError(
-                "Select a writable cache supporting hard links with --cache-dir"
-            ) from exc
-
-    downloader = pooch.HTTPDownloader(
-        progressbar=progress, chunk_size=1024 * 1024, timeout=60
-    )
-    try:
-        return _entry(name, dataset, dataset.filename).fetch(
-            root, downloader=downloader
-        )
-    except OSError as exc:
+    except TransferError as exc:
         # Preserve the original transfer and integrity errors for CLI callers.
         if isinstance(exc.__cause__, (ValueError, OSError)):
             raise exc.__cause__ from None

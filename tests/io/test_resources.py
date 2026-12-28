@@ -294,7 +294,7 @@ def test_shared_verifier_and_downloader(downloads):
         assert resources.check("EOT20", archive) == archive
     assert fetch.call_count == 1 and verify.call_count == 2
     assert fetch.call_args.args[0].sha256 == resources.DATASETS["eot20"].sha256
-    assert isinstance(fetch.call_args.kwargs["downloader"], pooch.HTTPDownloader)
+    assert fetch.call_args.kwargs == {"progress": False}
 
 
 def test_existing_local_filename_outside_portable_manifest(tmp_path, downloads):

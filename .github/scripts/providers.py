@@ -8,9 +8,9 @@ import subprocess
 import sys
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from urllib.error import HTTPError
 from urllib.parse import urlsplit
-from urllib.request import HTTPRedirectHandler, Request, build_opener
+
+from thegeodesy.data import probes
 
 PROJECT = "gmeterpy"
 
@@ -77,13 +77,6 @@ def inventory():
     return resources
 
 
-class _HTTPS(HTTPRedirectHandler):
-    def redirect_request(self, req, fp, code, msg, headers, newurl):
-        if urlsplit(newurl).scheme != "https":
-            raise PermissionError("Unexpected redirect")
-        return super().redirect_request(req, fp, code, msg, headers, newurl)
-
-
 def _eot_metadata(item):
     """Match the corrected EOT20 distribution to its HTTP attachment headers.
 
@@ -91,15 +84,9 @@ def _eot_metadata(item):
     and HEAD match confirms reachability only. The monthly job still uses
     the installed downloader to verify the complete SHA-256.
     """
-    opener = build_opener(_HTTPS())
-    headers = {
-        "Accept-Encoding": "identity",
-        "User-Agent": "gMeterPy source monitor/1.0 (+https://github.com/thegeodesy/gmeterpy)",
-    }
-    with opener.open(Request(_SEANOE, headers=headers), timeout=20) as response:
-        raw = response.read(262145)
-        if response.status != 200 or len(raw) > 262144:
-            raise RuntimeError("Unexpected SEANOE catalogue response")
+    _, raw = probes.discover(
+        _SEANOE, project="gMeterPy", max_bytes=262144, complete=True
+    )
     records = re.findall(
         rb'<script[^>]*type=["\']application/ld\+json["\'][^>]*>(.*?)</script>',
         raw,
@@ -117,60 +104,29 @@ def _eot_metadata(item):
         for doc in map(json.loads, records)
     ):
         raise ValueError("SEANOE distribution changed")
-    request = Request(item.url, headers=headers, method="HEAD")
-    with opener.open(request, timeout=20) as response:
-        disposition = response.headers.get("Content-Disposition", "")
-        if (
-            response.status != 200
-            or response.headers.get("Content-Length") != str(item.size_bytes)
-            or not re.fullmatch(
-                r'attachment;\s*filename=(?:85762\.zip|"85762\.zip")', disposition, re.I
-            )
-        ):
-            raise ValueError("EOT20 attachment changed")
+    headers = probes.metadata(item.url, project="gMeterPy")
+    disposition = headers.get("Content-Disposition", "")
+    if headers.get("Content-Length") != str(item.size_bytes) or not re.fullmatch(
+        r'attachment;\s*filename=(?:85762\.zip|"85762\.zip")', disposition, re.I
+    ):
+        raise ValueError("EOT20 attachment changed")
 
 
 def _sample(key, item):
-    # A full 200 response is acceptable if the server ignores Range. Only
-    # consume one block and close before any independent integrity transfer.
-    headers = {"Accept-Encoding": "identity"}
-    if item:
-        headers["Range"] = f"bytes=0-{_SAMPLE - 1}"
-    request = Request(item.url if item else _FES, headers=headers)
-    try:
-        response = build_opener(_HTTPS()).open(request, timeout=20)
-    except HTTPError as error:
-        error.close()
-        if error.code in {401, 403, 407, 451}:
-            raise PermissionError("Access changed") from None
-        # The monitoring runner handles HTTP status codes and Retry-After.
-        raise
-
-    with response:
-        data = response.read(_SAMPLE)
-        if response.status not in {200, 206}:
-            raise OSError("Expected HTTP success")
-        if not item:
-            if b"html" not in data.lower() or b"login" in data.lower():
-                raise RuntimeError("Unexpected discovery document")
-            return
-        if response.status == 206:
-            expected = f"bytes 0-{_SAMPLE - 1}/{item.size_bytes}"
-            if response.headers.get("Content-Range") != expected:
-                raise ValueError("Unexpected archive range")
-        elif (
-            int(response.headers.get("Content-Length", item.size_bytes))
-            != item.size_bytes
-        ):
-            raise ValueError("Archive size changed")
-        if len(data) != _SAMPLE:
-            raise OSError("Incomplete sample")
-        if key == "re14":
-            valid = data[257:262] == b"ustar"
-        else:
-            valid = data.startswith(b"\x1f\x8b" if key == "got5.5" else b"PK\x03\x04")
-        if not valid:
-            raise RuntimeError("Unexpected archive signature")
+    if not item:
+        _, data = probes.discover(_FES, project="gMeterPy", max_bytes=_SAMPLE)
+        if b"html" not in data.lower() or b"login" in data.lower():
+            raise RuntimeError("Unexpected discovery document")
+        return
+    data = probes.sample(
+        item.url, project="gMeterPy", max_bytes=_SAMPLE, size=item.size_bytes
+    )
+    if key == "re14":
+        valid = data[257:262] == b"ustar"
+    else:
+        valid = data.startswith(b"\x1f\x8b" if key == "got5.5" else b"PK\x03\x04")
+    if not valid:
+        raise RuntimeError("Unexpected archive signature")
 
 
 # Bound temporary file size in the child running the installed gmeterpy-data

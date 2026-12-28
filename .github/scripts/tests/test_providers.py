@@ -15,6 +15,9 @@ import providers
 
 
 class Response(io.BytesIO):
+    def geturl(self):
+        return "https://example.invalid/catalogue"
+
     def __init__(self, data, status=206):
         super().__init__(data)
         self.status = status
@@ -50,7 +53,7 @@ class LoadingChecks(unittest.TestCase):
             patch.object(providers, "_datasets", return_value=self.catalogue)
         )
         self.http = self.enterContext(
-            patch.object(providers, "build_opener")
+            patch("thegeodesy.data.probes.build_opener")
         ).return_value
         self.http.open.return_value = Response(b"PK\x03\x04" + bytes(508))
 
