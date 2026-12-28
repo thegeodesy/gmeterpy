@@ -177,3 +177,15 @@ def test_mixed_longitude_grids_count_only_distinct_meridians():
     assert spectral_response(grids, 62).degree[-1] == 62
     with pytest.raises(ValueError, match="exceeds 62"):
         spectral_response(grids, 63)
+
+
+@pytest.mark.parametrize("sign", [-1, 1])
+def test_polar_station_has_no_longitude_dependence(sign):
+    latitude = np.deg2rad([-90, -38, 19, 63, 90])
+    longitude = np.deg2rad(np.arange(1, 361))
+    response = gravity_response(60)
+    a = surface_kernel(latitude, longitude, sign * np.pi / 2, 0.0, response)
+    b = surface_kernel(latitude, longitude, sign * np.pi / 2, 0.78, response)
+
+    np.testing.assert_array_equal(a, b)
+    np.testing.assert_array_equal(a, np.broadcast_to(a[:, :1], a.shape))
