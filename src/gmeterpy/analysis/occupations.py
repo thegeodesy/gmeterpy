@@ -5,7 +5,6 @@ from __future__ import annotations
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from datetime import datetime
-from re import fullmatch
 from typing import TYPE_CHECKING
 
 import numpy as np
@@ -13,6 +12,8 @@ import pandas as pd
 from thegeodesy import u
 from thegeodesy.conventions import tide_system as normalize_tide_system
 from thegeodesy.metrology import Quantity, SourceRegistry
+
+from gmeterpy.survey.instruments import InstrumentHistory, _epoch
 
 from .consistency import OccupationConsistency, consistency
 from .differences import (
@@ -25,24 +26,6 @@ from .differences import (
 
 if TYPE_CHECKING:
     from gmeterpy.meters.gabl import GABLRevision
-
-
-def _epoch(value):
-    if isinstance(value, str):
-        if not fullmatch(
-            r"\d{4}-\d\d-\d\d(?:[ T]\d\d:\d\d(?::\d\d(?:\.\d{1,9})?)?"
-            r"(?:Z|[+-](?:[01]\d|2[0-3]):[0-5]\d)?)?",
-            value,
-        ):
-            raise ValueError(
-                "Expected an ISO calendar epoch with at most nine fractional digits"
-            )
-    elif not isinstance(value, datetime):
-        raise TypeError("Supply an ISO timestamp or datetime for the occupation")
-    epoch = pd.Timestamp(value)
-    if pd.isna(epoch):
-        raise ValueError("Missing occupation epoch")
-    return epoch.tz_localize("UTC") if epoch.tz is None else epoch.tz_convert("UTC")
 
 
 def _label(value, name):
@@ -282,6 +265,40 @@ class AbsoluteOccupation:
         )
         object.__setattr__(result, "revision", revision)
         return result
+
+    def instrument_configuration(self, history):
+        """Check a fitted GABL visit against its physical instrument log.
+
+        Parameters
+        ----------
+        history : gmeterpy.survey.InstrumentHistory
+            Log with the persistent ID supplied when forming the visit.
+            The log supplies the serial independently of the drop files.
+
+        Returns
+        -------
+        gmeterpy.survey.InstrumentConfiguration
+            Entry covering the complete occupation, including rejected
+            drops. Each applied certificate must be approved explicitly.
+
+        Raises
+        ------
+        ValueError
+            For absent fit evidence, a different instrument, a change
+            during observation or an unapproved component calibration.
+        """
+        if self.revision is None:
+            raise ValueError("A fitted GABL revision is required")
+        if (
+            not isinstance(history, InstrumentHistory)
+            or history.model != "GABL"
+            or history.id != self.instrument
+        ):
+            raise ValueError("Expected the GABL instrument named by the occupation")
+        config = history.at(self.start, self.end)
+        for row in self.revision.calibration_assignments.itertuples():
+            config._require(row.parameter, row.instrument, row)
+        return config
 
     def locate(self, mark, *, epoch=None, height=None):
         """Locate the reported gravity above a dated physical mark.

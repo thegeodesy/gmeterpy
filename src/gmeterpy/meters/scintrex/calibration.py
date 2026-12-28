@@ -146,6 +146,35 @@ class CalibratedTraverse:
         """Original reviewed traverse."""
         return self.levels.traverse
 
+    def instrument_configuration(self, history):
+        """Check the applied scale against the recorded deployment.
+
+        Parameters
+        ----------
+        history : gmeterpy.survey.InstrumentHistory
+            Log covering every reading of this CG-5 or CG-6 traverse.
+
+        Returns
+        -------
+        gmeterpy.survey.InstrumentConfiguration
+            Operating state with an explicit approval for the applied
+            scale document and version.
+
+        Raises
+        ------
+        ValueError
+            For an inconsistent meter, state, date or certificate identity.
+        """
+        config = self.traverse.instrument_configuration(history)
+        scale = self.calibration
+        times = self.traverse.readings.table.utc
+        if scale.meter != self.traverse.meter or not (
+            scale.valid_from <= times.min() and times.max() < scale.valid_until
+        ):
+            raise ValueError("Inapplicable scale calibration")
+        config._require("scale", history.serial, scale)
+        return config
+
     @property
     def values(self):
         """Indications at the reporting level with first-order shared errors."""
