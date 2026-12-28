@@ -40,7 +40,7 @@ class _Reading:
         """Check that later observation edits did not detach a calibration."""
         order = drop_order(self.ids, current, subset=True)
         if self.alignment is not None:
-            self.alignment.check(project.time, order)
+            self.alignment.check(project.index, order)
         values = self.values[order]
         observed = project.quantity(column).m_as(values.nominal.units)
         if not np.array_equal(observed, values.nominal.magnitude):
@@ -88,7 +88,7 @@ def revise_pressure(project, pressure, baro_factor, drop_ids, max_gap):
     order = None if drop_ids is None else drop_order(drop_ids, ids)
     updates = {}
     if external:
-        values, alignment = pressure._align(project.time, max_gap)
+        values, alignment = pressure._align(project.index, max_gap)
         updates["pres"] = _Reading(values, ids, alignment)
     elif pressure is not None:
         updates["pres"] = _reading(pressure, PRESSURE, ids, order)

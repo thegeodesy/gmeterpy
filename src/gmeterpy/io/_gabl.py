@@ -20,9 +20,9 @@ from uuid import UUID
 
 import numpy as np
 import pandas as pd
-from astropy.time import Time
 from thegeodesy import u
 from thegeodesy.metrology import Quantity, QuantityState, SourceEffect, SourceRegistry
+from thegeodesy.referencing import Epoch, epoch_record, restore_epoch
 
 from gmeterpy import __version__
 from gmeterpy.meters.gabl._height import HeightTransfer
@@ -41,8 +41,8 @@ from gmeterpy.models.ocean_loading import OceanLoadingDiagnostic, OceanLoadingHa
 from ._unit_text import legacy_record
 from ._units import read_unit, unit_record
 
-_VERSION = 5
-# Fixed wire identifiers also cover the original versions 1–4.
+_VERSION = 6
+# Fixed wire identifiers also cover the original versions 1–5.
 # An internal class rename must not change the archive vocabulary.
 _RECORDS = {
     "FittedDrop": FittedDrop,
@@ -138,16 +138,9 @@ class _Writer:
         if isinstance(value, Quantity):
             return ["uncertain", self.pack(QuantityState.capture(value))]
         if isinstance(value, PressureSeries):
-            # Keep the two-part Julian date. A single float loses close
-            # samples and a UTC datetime cannot represent a leap second.
-            time = value.time
             return [
                 "pressure",
-                self.pack(time.jd1),
-                self.pack(time.jd2),
-                time.scale,
-                time.format,
-                time.precision,
+                epoch_record(value.time),
                 self.pack(value.pressure),
                 self.pack(value.sample_ids),
                 value.reference,
@@ -276,12 +269,20 @@ class _Reader:
                     raise ValueError("Invalid uncertainty record")
                 return record.restore(self.sources)
             case "pressure":
-                first, second, scale, fmt, precision, pressure, ids, reference = args
-                time = Time(
-                    self.unpack(first), self.unpack(second), format="jd", scale=scale
-                )
-                time.format = fmt
-                time.precision = precision
+                if self.version >= 6:
+                    record, pressure, ids, reference = args
+                    time = restore_epoch(record)
+                else:
+                    # The original display format did not affect the split JD.
+                    first, second, scale, _fmt, precision, pressure, ids, reference = (
+                        args
+                    )
+                    time = Epoch(
+                        self.unpack(first),
+                        self.unpack(second),
+                        scale=scale,
+                        precision=precision,
+                    )
                 return PressureSeries(
                     time,
                     self.unpack(pressure),
@@ -475,7 +476,7 @@ def load(path, kind, *, sources=None):
             if manifest["format"] != "gmeterpy.gabl" or manifest["kind"] != kind:
                 raise ValueError(f"Expected a GABL {kind} archive")
             version = manifest["version"]
-            if type(version) is not int or version not in (1, 2, 3, 4, _VERSION):
+            if type(version) is not int or version not in (1, 2, 3, 4, 5, _VERSION):
                 raise ValueError("Unsupported GABL archive version")
             reader = _Reader(
                 archive, SourceRegistry() if sources is None else sources, version

@@ -11,6 +11,7 @@ import pandas as pd
 import pytest
 from thegeodesy import u
 from thegeodesy.metrology import Quantity, SourceRegistry
+from thegeodesy.referencing import Epoch
 
 from gmeterpy.io import _gabl
 from gmeterpy.meters.freefall import FreeFallDrop
@@ -48,7 +49,9 @@ def _pair(project):
     root = target.snapshot(inputs)
     offset = Quantity(0 * PRESSURE, uncertainty=0.3, name="gauge")
     pressure = PressureSeries(
-        project.time[[0, 6, -1]].tai,
+        Epoch.from_datetime64(
+            project.index[[0, 6, -1]].to_numpy(), scale="utc"
+        ).to_scale("tai"),
         Quantity([750.0, 750.2, 750.1] * PRESSURE, uncertainty=0.1) + offset,
         sample_ids=["a", "b", "c"],
         reference="recorder",
