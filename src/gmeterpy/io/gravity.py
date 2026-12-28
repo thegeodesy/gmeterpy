@@ -4,6 +4,7 @@ from collections.abc import Mapping
 from math import isclose, isfinite
 
 import numpy as np
+from scipy.sparse import csr_matrix
 from thegeodesy import u
 from thegeodesy.analysis import ObservationOperator, ObservationRow
 from thegeodesy.conventions import tide_system
@@ -551,15 +552,19 @@ def gravity_corrections(record, field):
     Raises
     ------
     TypeError, ValueError
-        For invalid geometry, directions, weights, units, masks or IDs.
+        For invalid geometry, directions, weights, units, masks or IDs,
+        or inconsistent reduced values or signed uncertainty responses.
 
     Notes
     -----
     The function leaves the record unchanged. It evaluates a prescribed
     change at the reported locations. It cannot replace a correction to
     individual drops or readings that would require a new adjustment.
-    Use a trusted record. This checks the declared rows and geometry
-    without re-estimating the network or authenticating its ancestry.
+    For a network, check each saved difference against the fitted
+    endpoints and the centred parent readings. The recorded coefficients
+    act on signed responses without centring because the numerical offsets
+    are fixed. This checks consistency without refitting the network or
+    authenticating its ancestry. Use a trusted record.
     See `occupation_record` for a runnable example.
     """
     if not isinstance(field, ScalarField):
@@ -601,65 +606,160 @@ def gravity_corrections(record, field):
     )
 
 
+def _check_reduction(
+    name, saved, predicted, inputs, matrix, terms, endpoints=None, conversion=0
+):
+    """Bound rounding per output and per signed source column."""
+    delta = predicted - saved
+    eps = 32 * np.finfo(float).eps * terms
+    weights = abs(matrix)
+    scale = weights @ abs(inputs.nominal.magnitude)
+    extra = {}
+    if endpoints is not None:
+        # The fitted endpoints were rounded separately before subtraction.
+        # A small net reading coefficient can hide two large contributions.
+        incidence, parameters = endpoints
+        scale += abs(incidence) @ abs(parameters.nominal.magnitude)
+        extra = parameters.responses
+
+    if not np.all(abs(delta.nominal.magnitude) <= eps * scale + conversion):
+        raise ValueError(f"{name} gravity disagrees with the declared reduction")
+
+    sources = inputs.responses
+    for source, effect in delta.responses.items():
+        if source not in sources:
+            raise ValueError(f"{name} has an unexplained uncertainty source")
+        bound = weights @ abs(sources[source])
+        if source in extra:
+            bound += abs(incidence) @ abs(extra[source])
+        if (abs(effect) - eps * bound).max() > 0:
+            raise ValueError(
+                f"{name} uncertainty disagrees with the declared reduction"
+            )
+
+
 def _verify_reduction(record, operator):
     """Check that field weights describe the archived gravity observations."""
     parents = record["parents"]
     if not isinstance(parents, ObservationVector) or any(parents.mask):
         raise ValueError("Expected active parent observations")
-
-    reduction = record["reduction"]
-    if reduction["kind"] == "network":
-        # The fitted map must pass a unit change at a point to the
-        # signed incidence column of every reported difference. Allow
-        # for numerical round-off in the least-squares projection.
-        a = np.asarray(reduction["coefficients"], dtype=float)
-        if (
-            a.shape != (len(operator.rows), len(parents.ids))
-            or not np.isfinite(a).all()
-        ):
-            raise ValueError("Invalid network coefficients")
-        groups = {}
-        for i, key in enumerate(parents.ids):
-            entry = record["evidence"][key]
-            if not entry["accepted"]:
-                raise ValueError("Rejected network parent")
-            groups.setdefault(entry["point"], []).append(i)
-        expected = operator.matrix.tocsc()
-        columns = {key: i for i, key in enumerate(operator.ids)}
-        for point in groups.keys() | columns.keys():
-            incidence = (
-                expected[:, columns[point]].toarray().ravel()
-                if point in columns
-                else 0.0
-            )
-            if not np.allclose(
-                a[:, groups.get(point, [])].sum(axis=1), incidence, rtol=0, atol=1e-10
-            ):
-                raise ValueError(
-                    "Network coefficients disagree with the reporting direction"
-                )
+    saved = record["observations"].values.to(u.uGal)
+    if record["reduction"]["kind"] == "network":
+        _verify_network(record, operator, parents, saved)
         return
 
     inputs = parents.take(operator.ids, require_all=True)
-    expected = operator.apply(inputs).values.to(u.uGal)
-    saved = record["observations"].values.to(u.uGal)
-    delta = expected - saved
+    predicted = operator.apply(inputs).values.to(u.uGal)
     # Earlier exports used a different summation order for means.
-    # Bound rounding by the magnitudes of the terms in each row.
-    matrix = abs(operator.matrix)
-    eps = 32 * np.finfo(float).eps * max(len(r.samples) for r in operator.rows.values())
-    q = inputs.values.to(u.uGal)
-    if np.any(abs(delta.nominal.magnitude) > eps * (matrix @ abs(q.nominal.magnitude))):
-        raise ValueError("Occupation gravity disagrees with the declared reduction")
-    sources = q.responses
-    for source, effect in delta.responses.items():
-        if (
-            source not in sources
-            or (abs(effect) - eps * (matrix @ abs(sources[source]))).max() > 0
+    terms = max(len(r.samples) for r in operator.rows.values())
+    _check_reduction(
+        "Occupation", saved, predicted, inputs.values.to(u.uGal), operator.matrix, terms
+    )
+
+
+def _network_numbers(values):
+    """Check before NumPy can discard units, masks or imaginary parts."""
+    if isinstance(values, (tuple, list)):
+        for item in values:
+            _network_numbers(item)
+    elif (
+        hasattr(values, "units")
+        or hasattr(values, "unit")
+        or np.ma.isMaskedArray(values)
+        or np.asarray(values).dtype.kind not in "iuf"
+    ):
+        raise ValueError("Expected bare real network coefficients and centres")
+
+
+def _verify_network(record, operator, parents, saved):
+    """Replay the directed contrasts from two archived stages of the fit."""
+    from gmeterpy.analysis._linear import transform
+
+    reduction = record["reduction"]
+    _network_numbers(reduction["coefficients"])
+    _network_numbers(reduction["centres_ugal"])
+    a = np.asarray(reduction["coefficients"], dtype=float)
+    centres = np.asarray(reduction["centres_ugal"], dtype=float)
+    if (
+        a.shape != (len(operator.rows), len(parents.ids))
+        or centres.shape != (len(parents.ids),)
+        or not np.isfinite(a).all()
+        or not np.isfinite(centres).all()
+    ):
+        raise ValueError("Invalid network coefficients or centres")
+
+    evidence = record["evidence"]
+    if {key for key, item in evidence.items() if item["accepted"]} != set(parents.ids):
+        raise ValueError("Network parents must match the accepted readings")
+    points, states = {}, {}
+    for i, key in enumerate(parents.ids):
+        entry = evidence[key]
+        points.setdefault(entry["point"], []).append(i)
+        states.setdefault(entry["state"], []).append(i)
+
+    # A unit change at a point must map to its signed incidence column.
+    # Each instrument zero must cancel, including its numerical centre.
+    expected = operator.matrix.tocsc()
+    columns = {key: i for i, key in enumerate(operator.ids)}
+    for point in points.keys() | columns.keys():
+        incidence = (
+            expected[:, columns[point]].toarray().ravel() if point in columns else 0.0
+        )
+        if not np.allclose(
+            a[:, points.get(point, [])].sum(axis=1), incidence, rtol=0, atol=1e-10
         ):
             raise ValueError(
-                "Occupation uncertainty disagrees with the declared reduction"
+                "Network coefficients disagree with the reporting direction"
             )
+    for indices in states.values():
+        if not np.all(centres[indices] == centres[indices[0]]) or not np.allclose(
+            a[:, indices].sum(axis=1), 0, rtol=0, atol=1e-10
+        ):
+            raise ValueError("Network contrast depends on an instrument zero")
+
+    labels = reduction["labels"]
+    parameters = reduction["parameters"].to(u.uGal)
+    datum = reduction["datum"]
+    gravity = {key: i for i, (kind, key) in enumerate(labels) if kind == "gravity"}
+    if (
+        parameters.nominal.shape != (len(labels),)
+        or len(gravity) != sum(kind == "gravity" for kind, _ in labels)
+        or datum not in points
+        or set(gravity) != points.keys() - {datum}
+    ):
+        raise ValueError("Inconsistent network gravity parameters or datum")
+    # The datum is exactly zero and has no fitted gravity column.
+    selection = np.zeros((len(operator.ids), len(labels)))
+    for i, point in enumerate(operator.ids):
+        if point != datum:
+            selection[i, gravity[point]] = 1
+    endpoints = csr_matrix(operator.matrix @ selection)
+    _check_reduction(
+        "Network", saved, transform(endpoints, parameters), parameters, endpoints, 2
+    )
+
+    readings = parents.values.to(u.uGal)
+    centred = readings - centres * u.uGal
+    projection = csr_matrix(a)
+    conversion = 0
+    if parents.values.nominal.units != u.uGal:
+        # Allow two unit scalings and rounded conversion factors before
+        # centring. The native µGal record incurs no such allowance.
+        conversion = (
+            4
+            * np.finfo(float).eps
+            * (abs(projection) @ abs(readings.nominal.magnitude))
+        )
+    _check_reduction(
+        "Network",
+        saved,
+        transform(projection, centred),
+        centred,
+        projection,
+        len(parents.ids),
+        endpoints=(endpoints, parameters),
+        conversion=conversion,
+    )
 
 
 def _replay_geometry(record):
