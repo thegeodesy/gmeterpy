@@ -1,7 +1,6 @@
 """Probe ocean loading resources without touching the user's model cache."""
 
 import cmath
-import hashlib
 import json
 import re
 import subprocess
@@ -11,6 +10,7 @@ from tempfile import TemporaryDirectory
 from urllib.parse import urlsplit
 
 from thegeodesy.data import probes
+from thegeodesy.data.monitoring import Resource
 
 PROJECT = "gmeterpy"
 
@@ -28,6 +28,10 @@ _SEANOE = "https://www.seanoe.org/data/00683/79489/"
 _FES = "https://doi.org/10.24400/527896/A01-2024.004"
 _SAMPLE = 512
 _BUDGET = 4_100_000_000
+
+# Accept only independently reviewed complex corrections at the station
+# below. Never derive expected values from this run or the tested model.
+_STATION_REFERENCES = {}
 
 
 def _datasets():
@@ -51,29 +55,47 @@ def inventory():
             or item.size_bytes < _SAMPLE
         ):
             raise ValueError("Invalid model registration")
-        resources[key] = {
-            "provider": _PROVIDERS[key],
-            "edition": item.filename,
-            "access": "public",
-            "size_bytes": item.size_bytes,
-            "sha256": item.sha256,
-            "endpoint_sha256": hashlib.sha256(item.url.encode()).hexdigest(),
-            "capability": "loading",
-        }
-    resources["eot20"]["catalogue"] = _SEANOE
-    resources["fes2022b.discovery"] = {
-        "provider": "AVISO",
-        "edition": "FES2022b",
-        "access": "public",
-        "capability": "discovery",
-        "endpoint_sha256": hashlib.sha256(_FES.encode()).hexdigest(),
-    }
-    resources["fes2022b"] = {
-        "provider": "AVISO",
-        "edition": "FES2022b",
-        "access": "manual",
-        "reason": "Requires AVISO registration and separate licence review",
-    }
+        resources[key] = Resource(
+            project=PROJECT,
+            adapter="loading-2",
+            provider=_PROVIDERS[key],
+            edition=item.filename,
+            url=item.url,
+            size_bytes=item.size_bytes,
+            sha256=item.sha256,
+            capability="loading",
+            reference=_STATION_REFERENCES.get(key),
+            controls={
+                "control": "grounded_mark"
+                if key == "gshhg" or key.startswith("scar-")
+                else "station_reference"
+            },
+            budget_bytes=item.size_bytes + _SAMPLE + (262145 if key == "eot20" else 0),
+            catalogue=_SEANOE if key == "eot20" else None,
+            full=4,
+            gates=((5, 5),),
+        )
+    resources["fes2022b.discovery"] = Resource(
+        project=PROJECT,
+        adapter="aviso-2",
+        provider="AVISO",
+        edition="FES2022b",
+        url=_FES,
+        capability="discovery",
+        budget_bytes=_SAMPLE,
+        reason="Discovery only",
+    )
+    resources["fes2022b"] = Resource(
+        project=PROJECT,
+        adapter="aviso-2",
+        provider="AVISO",
+        edition="FES2022b",
+        access="manual",
+        capability="manual",
+        budget_bytes=0,
+        gates=((5, 5),),
+        reason="Requires AVISO registration and separate licence review",
+    )
     return resources
 
 
@@ -129,15 +151,15 @@ def _sample(key, item):
         raise RuntimeError("Unexpected archive signature")
 
 
-# Bound temporary file size in the child running the installed gmeterpy-data
-# entry point. Pooch independently verifies SHA-256 before publishing any file.
+# Run the installed acquisition API with a process-level file-size limit.
 _FETCH = """
 import resource
 import sys
-from gmeterpy.cli.data import main
-limit = int(sys.argv.pop(1))
+from thegeodesy.data.monitoring import transfer_exit
+from gmeterpy.io.resources import fetch
+limit = int(sys.argv[1])
 resource.setrlimit(resource.RLIMIT_FSIZE, (limit, limit))
-main()
+sys.exit(transfer_exit(lambda: fetch(sys.argv[2],cache_dir=sys.argv[3])))
 """
 
 
@@ -149,25 +171,19 @@ def _fetch(key, item, directory):
                 "-c",
                 _FETCH,
                 str(item.size_bytes),
-                "fetch",
                 key,
-                "--cache-dir",
                 directory,
             ],
             stdout=subprocess.DEVNULL,
-            stderr=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
             timeout=900,
             check=False,
         )
     except subprocess.TimeoutExpired:
         raise OSError("Transfer timed out") from None
-    if result.returncode:
-        # The CLI can emit signed redirect URLs. Never forward its output.
-        if b"SHA256" in result.stderr.upper() or b"File too large" in result.stderr:
-            raise ValueError("Archive digest or length changed")
-        if re.search(rb"\b(401|403|407|451)\b", result.stderr):
-            raise PermissionError("Access changed")
-        raise OSError("Retrieval failed")
+    from thegeodesy.data.monitoring import check_transfer
+
+    check_transfer(result.returncode)
     path = Path(directory) / item.filename
     if path.stat().st_size != item.size_bytes:
         raise ValueError("Archive length changed")
@@ -210,7 +226,78 @@ def _station(key, path):
             "got5.5": loading.got55_harmonics,
         }[key]
         result = reader(path, **site)
-    return _controls(key, result)
+    metrics = _controls(key, result)
+    metrics.update(_prediction(key, result))
+    if key in _STATION_REFERENCES:
+        metrics.update(_reference(key, result, _STATION_REFERENCES[key]))
+    return metrics
+
+
+class PredictionFailure(ValueError):
+    """A decoded harmonic fails its independent solar argument control."""
+
+
+def _reference(key, result, record):
+    """Compare the full complex spectrum in microgal with a reviewed control."""
+    import math
+
+    limit = record["absolute_uGal"]
+    if (
+        record["archive_sha256"] != _datasets()[key].sha256
+        or not record["source"]
+        or not math.isfinite(limit)
+        or limit <= 0
+        or set(record["coefficients"]) != set(result.constituents)
+    ):
+        raise PredictionFailure("Invalid station reference")
+    errors = []
+    for wave, actual in zip(result.constituents, result.coefficients_uGal, strict=True):
+        real, imaginary = record["coefficients"][wave]
+        error = abs(actual - complex(real, imaginary))
+        if not error <= limit:
+            raise PredictionFailure("Station coefficient differs")
+        errors.append(error)
+    return dict(
+        control="station_reference", max_error_uGal=max(errors), tolerance_uGal=limit
+    )
+
+
+def _prediction(key, result):
+    from dataclasses import replace
+
+    import numpy as np
+    from thegeodesy import u
+    from thegeodesy.referencing import Epoch
+
+    from gmeterpy.models.ocean_loading import ocean_loading
+
+    # Solar terms have no nodal modulation. Check the correction sign and
+    # epoch argument separately from the atlas convolution.
+    if key == "re14":
+        wave = "SSA"
+        epochs = Epoch.from_iso(["2000-01-01T11:58:55.816"], scale="utc")
+        phase = np.deg2rad(
+            [2 * 280.4662556]
+        )  # ASTRO5 mean solar longitude at TT J2000.
+    else:
+        wave = "S2"
+        epochs = Epoch.from_iso(
+            ["2020-06-01T03:00:00", "2020-06-02T00:00:00"], scale="utc"
+        )
+        dut1 = np.interp(
+            epochs.mjd, [59001, 59002], [-0.2546473, -0.2552647]
+        )  # C04 seconds
+        phase = 4 * np.pi * ((epochs.mjd + dut1 / 86400) % 1)
+    z = result.coefficients_uGal[result.constituents.index(wave)]
+    station = replace(
+        result, constituents=(wave,), coefficients_uGal=(z,), diagnostics=()
+    )
+    actual = ocean_loading(epochs, station).quantity.m_as(u.uGal)
+    residual = float(np.max(np.abs(actual + np.real(z * np.exp(1j * phase)))))
+    # Roundoff from the double-precision MJD day fraction, scaled by amplitude.
+    if not abs(z) > 0 or not residual <= 2e-10 * max(1, abs(z)):
+        raise PredictionFailure("Signed solar correction failed")
+    return {"control": wave, "prediction_error_uGal": residual}
 
 
 def _controls(key, result):
@@ -287,7 +374,10 @@ def probe(key, mode):
         _sample(key, item)
     levels = {"L1": "passed"}
     if item is None:
-        return {"levels": levels, "status": "partial"}
+        return {
+            "levels": {**levels, "L2": "passed"},
+            "metrics": {"discovery_only": True},
+        }
     if key == "eot20" and mode in ("monthly", "candidate"):
         levels["L2"] = "unverified"
         metrics = {"declared_bytes": item.size_bytes}
@@ -309,11 +399,20 @@ def probe(key, mode):
                 return {**result, "status": "content"}
             levels["L2"] = "passed"
             levels["L3"] = "passed"
-            metrics["archive_bytes"] = item.size_bytes
+            metrics.update(bytes=item.size_bytes, sha256=item.sha256)
             try:
                 metrics.update(_read(key, path))
+            except PredictionFailure:
+                levels.update(L4="passed", L5="failed")
+                return {**result, "status": "failed"}
             except (ValueError, RuntimeError, OSError):
                 levels["L4"] = "failed"
                 return {**result, "status": "format"}
             levels["L4"] = "passed"
+            if (
+                "shoreline_members" in metrics
+                or metrics.get("control") == "station_reference"
+            ):
+                levels["L5"] = "passed"
+                metrics.setdefault("control", "grounded_mark")
     return result

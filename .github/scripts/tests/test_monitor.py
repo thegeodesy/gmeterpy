@@ -66,3 +66,17 @@ def test_installed_entry_points(monkeypatch):
     )
     runpy.run_path(str(scripts / "heartbeat.py"), run_name="__main__")
     watchdog.assert_called_once_with()
+
+
+def test_release_requires_qualified_distributions():
+    workflows = Path(__file__).resolve().parents[2] / "workflows"
+    release = (workflows / "release.yml").read_text()
+    assert "needs: [checks, qualify]" in release
+    assert "needs: [publish, qualify]" in release
+    assert "heartbeat.py --release" in release
+    assert "monitor.py candidate --distributions dist" in release
+    assert release.count("needs.qualify.outputs.manifest") == 2
+    assert "environment: source-review" in release
+    for job in ("data-watchdog", "data-sources", "data-integrity"):
+        workflow = (workflows / (job + ".yml")).read_text()
+        assert workflow.index("inventory --manifest") < workflow.index("heartbeat.py")

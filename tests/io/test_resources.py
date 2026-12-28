@@ -47,7 +47,7 @@ def downloads(monkeypatch):
 
     def download(self, url, output_file, pooch):
         requests.append(url)
-        Path(output_file).write_bytes(contents[url])
+        output_file.write(contents[url])
 
     monkeypatch.setattr(resources, "DATASETS", registry)
     monkeypatch.setattr(pooch.HTTPDownloader, "__call__", download)
@@ -190,7 +190,7 @@ def test_failed_transfer_leaves_no_cached_file(
     monkeypatch, tmp_path, capsys, interrupted
 ):
     def incomplete(self, url, output_file, pooch):
-        Path(output_file).write_bytes(b"truncated archive")
+        output_file.write(b"truncated archive")
         if interrupted:
             raise OSError("connection closed")
 
@@ -202,7 +202,7 @@ def test_failed_transfer_leaves_no_cached_file(
     assert exc.value.code == 2
     assert not result.out
     assert "scar-7.13" in result.err
-    message = "connection closed" if interrupted else "SHA256"
+    message = "connection closed" if interrupted else "Incomplete transfer"
     assert message in result.err
     assert not list((tmp_path / "cache").iterdir())
 

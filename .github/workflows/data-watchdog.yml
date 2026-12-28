@@ -23,7 +23,15 @@ jobs:
         with:
           python-version: "3.14"
           activate-environment: true
-      - run: uv pip install "thegeodesy>=0.0.5"
+      - run: uv pip install .
+      - run: python .github/scripts/monitor.py inventory --manifest source-inventory.json
       - run: python .github/scripts/heartbeat.py
         env:
           GH_TOKEN: ${{ github.token }}
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: source-status
+          path: status.json
+          if-no-files-found: error
+          retention-days: 90

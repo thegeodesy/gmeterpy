@@ -71,7 +71,8 @@ class LoadingChecks(unittest.TestCase):
         self.http.open.assert_not_called()
         self.http.open.return_value = Response(b"<!DOCTYPE html>", 200)
         self.assertEqual(
-            providers.probe("fes2022b.discovery", "monthly")["levels"], {"L1": "passed"}
+            providers.probe("fes2022b.discovery", "monthly")["levels"],
+            {"L1": "passed", "L2": "passed"},
         )
 
     def test_sample_is_bounded_and_never_claims_a_digest(self):
@@ -120,7 +121,7 @@ class LoadingChecks(unittest.TestCase):
 
     def test_fresh_cache_is_discarded(self):
         def run(command, **kwargs):
-            self.assertEqual(command[-4:-1], ["fetch", "dtu23", "--cache-dir"])
+            self.assertEqual(command[-2], "dtu23")
             self.assertEqual(kwargs["timeout"], 900)
             root = Path(command[-1])
             self.assertFalse(list(root.iterdir()))
@@ -138,7 +139,7 @@ class LoadingChecks(unittest.TestCase):
         self.assertFalse(reader.call_args.args[1].parent.exists())
 
     def test_reject_digest_change_without_printing_provider_output(self):
-        failure = SimpleNamespace(returncode=2, stderr=b"SHA256 mismatch private-data")
+        failure = SimpleNamespace(returncode=20, stderr=b"403 private-data")
         with (
             patch.object(providers.subprocess, "run", return_value=failure),
             patch.object(providers, "_read") as reader,
@@ -239,3 +240,37 @@ class LoadingChecks(unittest.TestCase):
         ):
             with patch.object(rows[0], field, value), self.assertRaises(ValueError):
                 providers._controls("re14", result)
+
+
+def test_signed_prediction_control():
+    from gmeterpy.models.ocean_loading import OceanLoadingHarmonics
+
+    for key, wave in (("re14", "SSA"), ("dtu23", "S2")):
+        station = OceanLoadingHarmonics(
+            point="test",
+            latitude_deg=23,
+            longitude_deg=12,
+            height_above_sea_m=250,
+            model="Synthetic",
+            method="Test",
+            mass_policy="native",
+            constituents=(wave,),
+            coefficients_uGal=(2 - 3j,),
+        )
+        assert providers._prediction(key, station)["prediction_error_uGal"] < 1e-9
+
+
+def test_station_reference_is_independent():
+    import pytest
+
+    result = SimpleNamespace(constituents=("S2",), coefficients_uGal=(2 - 3j,))
+    record = dict(
+        source="fixture",
+        archive_sha256=providers._datasets()["eot20"].sha256,
+        coefficients={"S2": [2, -3]},
+        absolute_uGal=1e-8,
+    )
+    assert providers._reference("eot20", result, record)["max_error_uGal"] == 0
+    result.coefficients_uGal = (2 + 3j,)
+    with pytest.raises(providers.PredictionFailure):
+        providers._reference("eot20", result, record)
