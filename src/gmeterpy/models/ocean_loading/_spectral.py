@@ -14,16 +14,10 @@ array of global coefficients for every wave.
 from numbers import Integral
 
 import numpy as np
-from scipy.fft import irfft
 from thegeodesy import u
+from thegeodesy.numerics import longitude_count, longitude_synthesis, zonal_orders
 
 from ._response import gravity_response
-
-
-def _longitude_count(longitude):
-    """Count distinct meridians on a regular global grid in radians."""
-    repeated = np.isclose(longitude[-1] - longitude[0], 2 * np.pi)
-    return longitude.size - int(repeated)
 
 
 def spectral_response(grids, degree):
@@ -36,7 +30,7 @@ def spectral_response(grids, degree):
     for grid in grids:
         # Both sine and cosine orders are required. At the longitude
         # Nyquist frequency the samples cannot distinguish them.
-        count = _longitude_count(np.deg2rad(grid.longitude))
+        count = longitude_count(np.deg2rad(grid.longitude))
         limit = min(grid.latitude.size - 1, (count - 1) // 2)
         if degree > limit:
             waves = ", ".join(grid.waves)
@@ -47,44 +41,6 @@ def spectral_response(grids, degree):
     return gravity_response(int(degree))
 
 
-def _orders(latitude, station_latitude, coefficients):
-    """Sum degrees by Clenshaw recurrence in the longitude Fourier basis.
-
-    At each latitude, cos(angular distance) = a + 2 b cos(delta_lon).
-    Multiplying by this expression couples order m to m-1 and m+1.
-    The real even series has equal coefficients for negative and positive
-    orders, so only nonnegative orders and one zero padding row are needed.
-    """
-    a = np.sin(station_latitude) * np.sin(latitude)
-    b = 0.5 * np.cos(station_latitude) * np.cos(latitude)
-    degree = len(coefficients) - 1
-    shape = (degree + 2, latitude.size)
-    next_term = np.zeros(shape)
-    next_term[0] = coefficients[degree]
-    result = np.zeros(shape)
-    product = np.empty(shape)
-
-    for n in range(degree - 1, -1, -1):
-        order = degree - n
-        active = slice(0, order + 1)
-
-        # Multiply the next term by cos(angular distance). For order
-        # zero both adjacent coefficients equal the order-one value.
-        product[1 : order + 1] = next_term[:order]
-        product[0] = next_term[1]
-        product[:order] += next_term[1 : order + 1]
-        product[active] *= b
-        product[active] += a * next_term[active]
-
-        # B_n = c_n + (2n+1)/(n+1) x B_{n+1} - (n+1)/(n+2) B_{n+2}.
-        result[active] *= -(n + 1) / (n + 2)
-        result[active] += ((2 * n + 1) / (n + 1)) * product[active]
-        result[0] += coefficients[n]
-        next_term, result = result, next_term
-
-    return next_term[:-1].T
-
-
 def surface_kernel(latitude, longitude, lat, lon, response):
     """Synthesize the surface response in µGal/cm on a latitude strip.
 
@@ -92,8 +48,8 @@ def surface_kernel(latitude, longitude, lat, lon, response):
     areas, including the two half cells on grids that repeat Greenwich.
     """
     factors = response.total.m_as(u.uGal / u.cm) * (2 * response.degree + 1)
-    orders = _orders(latitude, lat, factors)
-    return _synthesize(orders, longitude, lon, response.degree)
+    orders = zonal_orders(latitude, lat, factors)
+    return longitude_synthesis(orders, longitude, origin=lon)
 
 
 def direct_kernel(latitude, longitude, lat, lon, response):
@@ -106,22 +62,9 @@ def direct_kernel(latitude, longitude, lat, lon, response):
     orders = np.empty((latitude.size, factors.size))
     for start in range(0, latitude.size, 96):
         rows = slice(start, start + 96)
-        orders[rows] = _orders(latitude[rows], lat, factors)
+        orders[rows] = zonal_orders(latitude[rows], lat, factors)
 
     def kernel(rows):
-        return _synthesize(orders[rows], longitude, lon, response.degree)
+        return longitude_synthesis(orders[rows], longitude, origin=lon)
 
-    return kernel
-
-
-def _synthesize(orders, longitude, lon, degree):
-    """Evaluate one strip of real Fourier orders at the grid meridians."""
-
-    # The first meridian need not be Greenwich. The unscaled inverse FFT
-    # supplies both signs of each order for this real station kernel.
-    phase = np.exp(1j * degree * (longitude[0] - lon))
-    count = _longitude_count(longitude)
-    kernel = irfft(orders * phase, n=count, axis=1, norm="forward")
-    if count != longitude.size:
-        kernel = np.column_stack((kernel, kernel[:, 0]))
     return kernel
