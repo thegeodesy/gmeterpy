@@ -95,7 +95,10 @@ def _diagnostics(fit):
     table = fit.table
     n = int(rows.accepted.sum())
     fitted = table.iloc[:n].set_index("id")
-    for name in ("residual_ugal", "residual_std_ugal", "leverage", "fitted_ugal"):
+    fields = ("residual_ugal", "residual_std_ugal", "leverage", "fitted_ugal")
+    if fit.huber is not None:
+        fields += ("huber_group", "huber_cutoff", "huber_radius", "huber_weight")
+    for name in fields:
         rows[name] = rows.id.map(fitted[name])
 
     setups = _summary(
