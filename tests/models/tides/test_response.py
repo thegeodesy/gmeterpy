@@ -2,7 +2,6 @@
 
 import numpy as np
 import pytest
-from astropy.time import Time
 from scipy.special import lpmv
 
 from gmeterpy.models.tides._response import gravimetric_factor, station_response
@@ -73,16 +72,16 @@ def test_interior_node():
 
 
 def test_permanent_attraction():
-    tt = Time([2451545, 2451545 + 36525], format="jd", scale="tt")
+    centuries = np.array([0.0, 1.0])
 
     # Wziontek et al. (2021), Eqs. 2-3 at the WGS84 semi-axes.
-    _, equator = station_response(0, 0, tt)
-    _, pole = station_response(-90, 0, tt)
+    _, equator = station_response(0, 0, centuries)
+    _, pole = station_response(-90, 0, centuries)
 
     np.testing.assert_allclose(equator, [30.48539765, 30.49480478], rtol=0, atol=1e-8)
     np.testing.assert_allclose(pole, [-60.76637176, -60.78512295], rtol=0, atol=1e-8)
 
-    latitude, correction = station_response(45, 0, tt)
+    latitude, correction = station_response(45, 0, centuries)
 
     assert np.rad2deg(latitude) == pytest.approx(44.80757678, abs=1e-8)
     assert correction[0] == pytest.approx(-15.06384990, abs=1e-8)

@@ -174,7 +174,7 @@ def gravimetric_factor(degree, order, frequency, latitude):
     return base + mixing / denominator
 
 
-def station_response(latitude_deg, height_m, tt):
+def station_response(latitude_deg, height_m, centuries):
     """Calculate geocentric latitude and the direct permanent tide correction.
 
     The periodic response depends on geocentric latitude. The permanent
@@ -188,16 +188,16 @@ def station_response(latitude_deg, height_m, tt):
         positive north.
     height_m : float
         WGS84 ellipsoidal height of the observation point in metres.
-    tt : astropy.time.Time
-        Scalar or array of observation epochs in Terrestrial Time (TT).
-        The caller converts UTC to TT before evaluating the secular term.
+    centuries : float or numpy.ndarray
+        Julian centuries of Terrestrial Time (TT) since J2000.0.
+        Each century spans 36 525 days of TT.
 
     Returns
     -------
     latitude : float
         Geocentric latitude in radians for the periodic response.
     permanent : float or numpy.ndarray
-        Additive correction in µGal with the same shape as `tt`. Apply it
+        Additive correction in µGal with the same shape as `centuries`. Apply it
         once alongside the periodic correction to obtain zero-tide gravity.
 
     Notes
@@ -222,9 +222,8 @@ def station_response(latitude_deg, height_m, tt):
     Compare the two latitudes at a point on the ellipsoid at J2000.0.
 
     >>> import numpy as np
-    >>> from astropy.time import Time
     >>> from gmeterpy.models.tides._response import station_response
-    >>> latitude, permanent = station_response(45, 0, Time("J2000", scale="tt"))
+    >>> latitude, permanent = station_response(45, 0, 0.0)
     >>> round(float(np.rad2deg(latitude)), 6)
     44.807577
     >>> round(float(permanent), 3)
@@ -234,7 +233,6 @@ def station_response(latitude_deg, height_m, tt):
     phi = np.deg2rad(latitude_deg)
     rho, _, z = erfa.gd2gc(erfa.WGS84, 0.0, phi, height_m)
 
-    centuries = (tt.jd1 - 2451545.0 + tt.jd2) / 36525
     amplitude = -2.9166 - 0.0009 * centuries
 
     projection = 2 * z * np.sin(phi) - rho * np.cos(phi)

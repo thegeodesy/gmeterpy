@@ -15,7 +15,7 @@ from erfa import ErfaWarning
 
 from .._earth_orientation import final_earth_orientation
 from ._harmonics import MAJOR
-from ._prediction import _arguments
+from ._prediction import _fes_arguments, _time_scales
 
 # Fit neighbouring lines, long periods and shallow-water terms along with
 # the eight principal waves. Only the latter supply observed local heights.
@@ -118,7 +118,7 @@ def _fit_levels(rows):
         last = epochs[-1]
         count += len(block)
 
-        phase, factor, greenwich = _arguments(epochs, table, _FIT)
+        phase, factor, greenwich = _fes_arguments(*_time_scales(epochs, table), _FIT)
         waves = factor * np.exp(1j * (np.deg2rad(greenwich) + phase))
         trend = (epochs.mjd - start.mjd) / 365.25
         system = np.column_stack(

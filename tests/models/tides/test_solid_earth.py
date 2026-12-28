@@ -27,6 +27,24 @@ EPOCHS = Time(
 )
 
 
+def test_station_uses_terrestrial_centuries(monkeypatch):
+    # TT was 64.184 s ahead of UTC at J2000.0 and one Julian day later.
+    epochs = Time(["2000-01-01T11:58:55.816", "2000-01-02T11:58:55.816"], scale="utc")
+    response = _pygtide.station_response
+    received = []
+
+    def capture(latitude, height, centuries):
+        received.extend(centuries)
+        return response(latitude, height, centuries)
+
+    monkeypatch.setattr(_pygtide, "station_response", capture)
+    solid_earth_tide(epochs, **STATION)
+
+    np.testing.assert_allclose(
+        received, [0, 1 / 36525], atol=1e-9 / (36525 * 86400), rtol=0
+    )
+
+
 def test_signed_correction_and_provenance():
     correction = solid_earth_tide(time=EPOCHS, **STATION)
 

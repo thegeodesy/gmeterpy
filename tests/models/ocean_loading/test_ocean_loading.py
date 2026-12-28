@@ -13,6 +13,7 @@ from thegeodesy import u
 from gmeterpy.io import BLQTable, read_blq, write_blq
 from gmeterpy.models.ocean_loading import OceanLoadingHarmonics, ocean_loading
 from gmeterpy.models.ocean_loading._admittance import _expand, _interpolate
+from gmeterpy.models.ocean_loading._prediction import _predict
 from gmeterpy.survey import Readings
 
 STATION = OceanLoadingHarmonics(
@@ -75,6 +76,18 @@ def test_ten_waves_across_a_leap_second(monkeypatch):
     assert result.metadata["constituents"] == STATION.constituents
     assert result.metadata["nodal"] == "FES"
     json.dumps(result.metadata, allow_nan=False)
+
+
+def test_resolved_solar_semidiurnal_arguments():
+    # One eighth of a UT1 day advances S2 by a quarter cycle.
+    station = replace(STATION, constituents=("S2",), coefficients_uGal=(2 - 3j,))
+    ut1 = np.array([59000.125, 59000.0, 59000.25])
+    delta = np.full(3, 69.0 / 86400)
+
+    values, count, nodal, digest = _predict(ut1, delta, station, "off")
+
+    np.testing.assert_allclose(values, [-3, -2, 2], atol=2e-10, rtol=0)
+    assert (count, nodal, digest) == (1, "FES", None)
 
 
 def test_solar_semidiurnal_sign_phase_and_time_order():
