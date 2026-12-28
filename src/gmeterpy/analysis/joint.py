@@ -338,28 +338,6 @@ def _joint_rows(relative, ids, levels):
     return table
 
 
-def _joint_covariance(gravity, heights, sources=(), shared=None):
-    """Assemble µGal and metre blocks in the basis used for Gaussian effects."""
-    if sources:
-        # The solver subtracts F Fᵀ. A different summation order can leave
-        # negative variances for measurements wholly explained by F.
-        def independent(block):
-            effects = {s: r for s, r in block.responses.items() if s not in sources}
-            return Quantity.from_responses(block.nominal, effects)
-
-        gravity, heights = independent(gravity), independent(heights)
-    cross = gravity.covariance(heights).magnitude
-    covariance = np.block(
-        [
-            [gravity.covariance(gravity).magnitude, cross],
-            [cross.T, heights.covariance(heights).magnitude],
-        ]
-    )
-    if shared is not None:
-        covariance += shared @ shared.T
-    return covariance
-
-
 def fit_joint_gravity(
     relative,
     occupations,
@@ -541,14 +519,13 @@ def fit_joint_gravity(
     labels, fixed, model, curvature = _conditions(
         relative, occupations, ties, levels, sensors, height, degree
     )
-    if huber is None:
-        covariance = _joint_covariance(gravity, measured)
-    else:
-        rows = _joint_rows(relative, ids, levels)
-        settings = _huber_options(huber, rows, blocks=(gravity, measured))
-        covariance = _joint_covariance(
-            gravity, measured, huber.shared, settings["shared"]
-        )
+    cross = gravity.covariance(measured).magnitude
+    covariance = np.block(
+        [
+            [gravity.covariance(gravity).magnitude, cross],
+            [cross.T, measured.covariance(measured).magnitude],
+        ]
+    )
 
     # The origins are numerical constants. Keep sensitivities to the original data.
     origin = np.zeros(len(labels))
@@ -576,6 +553,8 @@ def fit_joint_gravity(
             max_iterations=30 if max_iterations is None else max_iterations,
         )
     else:
+        rows = _joint_rows(relative, ids, levels)
+        settings = _huber_options(huber, rows, blocks=(gravity, measured))
         if max_iterations is not None:
             settings["max_iterations"] = max_iterations
         result = analysis.adjust_implicit_huber(
