@@ -2,13 +2,16 @@
 
 from dataclasses import replace
 
+import numpy as np
 import pytest
 from numpy.testing import assert_allclose
+from scipy.optimize import brentq
 from thegeodesy import analysis, u
 from thegeodesy.metrology import Quantity
 
 from gmeterpy.analysis import (
     AbsoluteOccupation,
+    Huber,
     InstrumentShift,
     RelativeGravityModel,
     RelativeTieBlock,
@@ -230,6 +233,23 @@ def test_sensor_heights_replace_external_transfers(prepared, visit, tie, model):
     )
     assert set(fit.height_ids[2:]) == {(*item.traverse.key, k) for k in (1, 3)}
 
+    # One common height error connects two distinct installations.
+    options = Huber(groups="setup", cutoff=2, shared=tuple(sensor.responses))
+    robust = fit_joint_gravity(design, [visit], [tie], heights=LEVELS, huber=options)
+    groups = robust.huber_table.set_index("id").huber_group.to_dict()
+    for row in design.table.query("point == 'A'").itertuples():
+        key = (*item.traverse.key, row.setup)
+        assert groups["height", key] == groups["gravity", row.id]
+    assert (
+        groups["height", robust.height_ids[2]] != groups["height", robust.height_ids[3]]
+    )
+    assert_allclose(
+        robust.gravity.covariance(sensor).m_as(u.uGal * u.mm),
+        [0, -0.3],
+        rtol=0,
+        atol=1e-12,
+    )
+
 
 def test_checks_evidence_epoch_and_geometry(prepared, visit, tie, model):
     item = prepared("ABAA", [0, 19, 4, 6], reject=(3,))
@@ -345,3 +365,225 @@ def test_regional_contrast_keeps_small_closure(visit, tie, model):
         rtol=0,
         atol=1e-9,
     )
+
+
+def test_huber_reading_spike_and_shared_height(prepared, visit, tie, model):
+    item = prepared("ABABABABA", [0, 19, 4, 23, 13, 27, 12, 31, 16])
+    design = model.bind([item], epoch="day")
+    error = Quantity(0 * u.mm, uncertainty=1)
+    levels = LEVELS | {"high": error + 1.2 * u.m}
+    tie = replace(tie, id="high", gravity=tie.gravity + error * (0.2 * u.uGal / u.mm))
+    options = Huber(cutoff=1, shared=(*error.responses, *visit.gravity.responses))
+
+    with pytest.raises(ValueError, match="Cross-group"):
+        fit_joint_gravity(design, [visit], [tie], heights=levels, huber=Huber())
+    with pytest.raises(analysis.ConvergenceError):
+        fit_joint_gravity(
+            design, [visit], [tie], heights=levels, huber=options, max_iterations=1
+        )
+    fit = fit_joint_gravity(design, [visit], [tie], heights=levels, huber=options)
+
+    # A 5 µGal error at the middle A reading contributes a clipped unit
+    # score. Four clean A readings balance it with unchanged drift.
+    assert fit.chi_square is None and fit.huber.objective > 0
+    assert fit.huber_table.id.tolist()[-3:] == [
+        ("gravity", "high"),
+        ("height", "low"),
+        ("height", "high"),
+    ]
+    assert_allclose(fit.huber_table.huber_weight.iloc[4], 1 / 4.75, atol=1e-9, rtol=0)
+    assert_allclose(
+        fit.gravity.nominal.m_as(u.uGal), [980000000, 980000016.75], rtol=0, atol=2e-7
+    )
+    assert_allclose(
+        fit.parameter("drift", item.traverse.key).nominal.m_as(u.uGal / u.h),
+        2,
+        rtol=0,
+        atol=1e-9,
+    )
+
+    # Independent anchor and profile variances are 4 and 1 + (0.2 + 0.3)².
+    # Two four-reading means give the B minus A variance 1/2. The clipped
+    # reading has zero local slope and shares the A mean with this contrast.
+    assert_allclose(
+        fit.gravity.covariance(fit.gravity).m_as(u.uGal**2),
+        [[5.25, 5.25], [5.25, 5.75]],
+        rtol=0,
+        atol=1e-11,
+    )
+    assert_allclose(
+        fit.gravity.covariance(fit.adjusted_heights[1]).m_as(u.uGal * u.mm),
+        [-0.5, -0.5],
+        rtol=0,
+        atol=1e-11,
+    )
+    assert_allclose(
+        fit.residuals[4].covariance(fit.gravity).m_as(u.uGal**2),
+        [0, 0.25],
+        rtol=0,
+        atol=1e-11,
+    )
+    assert fit.height_residuals[0].nominal.magnitude == 0
+
+
+def test_huber_tie_and_height_group(prepared, visit, tie, model):
+    design = model.bind([prepared("ABA", [0, 19, 4])], epoch="day")
+    first = replace(tie, gravity=Quantity(-299.8998 * u.uGal, uncertainty=0.2))
+    error = Quantity(0 * u.m, uncertainty=0.001)
+    reading = Quantity(-301 * u.uGal, uncertainty=0.2)
+    second = replace(
+        tie, id="second", end="other", gravity=reading + error * (100 * u.uGal / u.m)
+    )
+    levels = LEVELS | {"other": error + 1.2 * u.m}
+    groups = {
+        ("gravity", k): i
+        for i, k in enumerate((*design.table.id, "absolute", "up", "second"))
+    }
+    groups.update({("height", k): k for k in levels})
+    groups["gravity", "second"] = "other"
+    cutoff = np.sqrt(5) / 2
+    fit = fit_joint_gravity(
+        design,
+        [visit],
+        [first, second],
+        heights=levels,
+        huber=Huber(groups=groups, cutoff=cutoff),
+    )
+
+    # Eliminating the movable height gives a clipped distance sqrt(5)
+    # for the second tie. The first balances its half-weight score.
+    assert_allclose(fit.huber_table.huber_weight.iloc[[-4, -1]], 0.5, rtol=0, atol=1e-9)
+    slope = fit.parameter("profile", ("A", 1))
+    assert_allclose(slope.nominal.m_as(u.uGal / u.m), -300, rtol=0, atol=1e-8)
+    assert_allclose(
+        fit.height_residuals.nominal.m_as(u.mm), [0, 0, -2], rtol=0, atol=1e-8
+    )
+    assert_allclose(
+        fit.residuals.nominal.m_as(u.uGal)[-2:], [0.1002, -0.4], rtol=0, atol=1e-8
+    )
+
+    # Independent scalar control. For slope a and observed separation h,
+    # (a*h-y2)/s is positive and clipped throughout these perturbations.
+    # Differentiate its loss plus the quadratic loss on the first tie.
+    def reduced(z):
+        y1 = -299.8998 + 0.2 * z[0]
+        y2 = -301 + 0.2 * z[1] + 0.1 * z[2]
+        h = 1 + 0.001 * z[2]
+
+        def score(a):
+            s = np.sqrt(0.04 + (a - 100) ** 2 * 1e-6)
+            return (a - y1) / 0.04 + cutoff * (
+                h / s - (a * h - y2) * (a - 100) * 1e-6 / s**3
+            )
+
+        a = brentq(score, -301, -299)
+        adjusted = h - (a * h - y2) * (a - 100) * 1e-6 / (0.04 + (a - 100) ** 2 * 1e-6)
+        return np.array([a, adjusted, y1 - a, y2 - a * adjusted])
+
+    # A 0.001 standard-deviation step keeps the same active group.
+    # Allow 1e-8 in signed responses for differencing and convergence.
+    steps = np.eye(3) * 1e-3
+    expected = np.column_stack([(reduced(z) - reduced(-z)) / 2e-3 for z in steps])
+    sources = (*first.gravity.responses, *reading.responses, *error.responses)
+    actual = [
+        [v.responses[s][0, 0] for s in sources]
+        for v in (slope, fit.adjusted_heights[-1], fit.residuals[-2], fit.residuals[-1])
+    ]
+    assert_allclose(actual, expected, rtol=0, atol=1e-8)
+
+
+def test_huber_quadratic_height_curvature(prepared, visit, tie, model):
+    design = model.bind([prepared("ABA", [0, 19, 4])], epoch="day")
+    # Two fixed intervals and one additional measurement at a movable
+    # height constrain a quadratic. The third tie has a +4 µGal error.
+    first = replace(
+        tie, end="middle", gravity=Quantity(-150.1 * u.uGal, uncertainty=0.2)
+    )
+    second = replace(
+        tie,
+        id="down",
+        start="high",
+        end="middle",
+        gravity=Quantity(149.1 * u.uGal, uncertainty=0.2),
+    )
+    extra = replace(
+        tie,
+        id="extra",
+        end="other",
+        gravity=Quantity(-235.68 * u.uGal, uncertainty=0.5),
+    )
+    height = Quantity(1 * u.m, uncertainty=0.01)
+    (source,) = height.responses
+
+    def estimate(z):
+        levels = LEVELS | {"middle": 0.7 * u.m, "other": height + z * 0.01 * u.m}
+        fit = fit_joint_gravity(
+            design,
+            [visit],
+            [first, second, extra],
+            heights=levels,
+            degree=2,
+            huber=Huber(cutoff=10),
+        )
+        return fit.parameter("profile", ("A", 2))
+
+    # A central refit checks the second height derivative at nonzero
+    # residuals. Allow 1e-8 µGal/m² for solver and differencing error.
+    response = estimate(0).responses[source][0, 0]
+    difference = (estimate(1e-3).nominal - estimate(-1e-3).nominal) / 2e-3
+    assert_allclose(response, difference.m_as(u.uGal / u.m**2), rtol=0, atol=1e-8)
+
+
+@pytest.mark.parametrize("coupled", [False, True])
+def test_huber_height_entirely_from_shared_sources(
+    prepared, visit, tie, model, coupled
+):
+    design = model.bind([prepared("ABA", [0, 19, 4])], epoch="day")
+    high = Quantity(1200 * u.mm, uncertainty=0.1) + Quantity(0 * u.mm, uncertainty=0.2)
+    levels = LEVELS | {"high": high}
+    groups = None
+    if coupled:
+        # The shared height also affects the first endpoint and the tie.
+        # Keep these rows together to exercise within-group cross-covariance.
+        error = high - 1200 * u.mm
+        levels["low"] = Quantity(200 * u.mm, uncertainty=0.3) + 2 * error
+        tie = replace(tie, gravity=tie.gravity + error * (0.2 * u.uGal / u.mm))
+        groups = {
+            ("gravity", k): i for i, k in enumerate((*design.table.id, "absolute"))
+        }
+        groups.update(
+            {
+                ("gravity", "up"): "pair",
+                ("height", "low"): "pair",
+                ("height", "high"): "pair",
+            }
+        )
+
+    reference = fit_joint_gravity(design, [visit], [tie], heights=levels)
+    sources = tuple(high.responses)
+    for order in (sources, sources[::-1]):
+        options = Huber(groups=groups, cutoff=2, shared=order)
+        fit = fit_joint_gravity(design, [visit], [tie], heights=levels, huber=options)
+
+        # No redundant conditions. The local response agrees with the
+        # quadratic solution up to dense arithmetic on centred readings.
+        assert_allclose(
+            fit.gravity.covariance(fit.gravity).m_as(u.uGal**2),
+            reference.gravity.covariance(reference.gravity).m_as(u.uGal**2),
+            rtol=0,
+            atol=1e-11,
+        )
+        assert_allclose(
+            fit.adjusted_heights[1].uncertainty.std.m_as(u.mm) ** 2,
+            0.05,
+            rtol=0,
+            atol=1e-13,
+        )
+    with pytest.raises(ValueError, match="Unknown covariance"):
+        fit_joint_gravity(
+            design,
+            [visit],
+            [tie],
+            heights=levels | {"high": high + Quantity(0 * u.mm)},
+            huber=Huber(shared=sources),
+        )
