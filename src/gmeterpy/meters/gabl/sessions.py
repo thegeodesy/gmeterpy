@@ -7,8 +7,8 @@ from itertools import combinations
 
 import numpy as np
 import pandas as pd
-from thegeodesy import u
-from thegeodesy.metrology import Quantity
+from thegeodesy import analysis, u
+from thegeodesy.metrology import Quantity, propagate
 
 
 @dataclass(frozen=True, eq=False)
@@ -84,29 +84,22 @@ def _trend(delta, hours):
     covariance = delta.covariance(delta).magnitude
     if not np.isfinite(covariance).all():
         return None, "nonfinite contrast covariance", None
-    scale = np.sqrt(np.diag(covariance))
-    if (scale == 0).any():
-        return None, "singular contrast covariance", None
 
     # The first-session differences span all within-bearing contrasts.
     # GLS on this basis is equivalent to eliminating an intercept per bearing.
-    correlation = covariance / scale[:, None] / scale
     try:
-        if np.linalg.matrix_rank(correlation) < len(hours):
-            return None, "singular contrast covariance", None
-        root = np.linalg.cholesky(correlation)
-        design = np.linalg.solve(root, hours / scale)
-        denominator = design @ design
-        if not np.isfinite(denominator) or denominator <= 0:
-            return None, "unusable trend scale", None
-        weights = np.linalg.solve(root.T, design / denominator) / scale
-    except np.linalg.LinAlgError:
+        adjustment = analysis.adjust_linear(
+            hours[:, None], delta.nominal.magnitude, covariance
+        )
+    except analysis.RankError:
+        return None, "unusable trend scale", None
+    except (ValueError, np.linalg.LinAlgError):
         return None, "singular contrast covariance", None
-    slope = (delta * (weights / u.h)).mean() * len(hours)
-    residual = delta.nominal.magnitude - slope.nominal.magnitude * hours
-    whitened = np.linalg.solve(root, residual / scale)
-    cost = whitened @ whitened
-    return slope, "estimated", float(cost)
+
+    slope = propagate(
+        adjustment.parameters[0] * delta.nominal.units / u.h, (delta, adjustment.gain)
+    )
+    return slope, "estimated", adjustment.chi_square
 
 
 def session_effects(diagnostics):

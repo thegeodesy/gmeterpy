@@ -4,13 +4,13 @@ from dataclasses import dataclass, field
 
 import numpy as np
 import pandas as pd
-from thegeodesy import u
-from thegeodesy.metrology import Quantity
+from thegeodesy import analysis, u
+from thegeodesy.metrology import Quantity, propagate
 
 from gmeterpy.survey import RelativeSurvey
 from gmeterpy.survey.relative import _label
 
-from ._linear import projection, transform
+from ._linear import transform
 from .relative import fit_relative_loop
 
 
@@ -269,7 +269,8 @@ def fit_calibration_line(
         if weighting == "uncertainty"
         else np.eye(len(spans))
     )
-    means = transform(projection(design, cov), intervals)
+    adjustment = analysis.adjust_linear(design, intervals.nominal.magnitude, cov)
+    means = propagate(adjustment.parameters * u.uGal, (intervals, adjustment.gain))
     if np.any(intervals.nominal.magnitude * control.gravity.nominal.magnitude <= 0):
         raise ValueError("Check interval direction and nonzero scale leverage")
     return CalibrationLineFit(

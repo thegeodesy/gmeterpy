@@ -7,8 +7,7 @@ from typing import TYPE_CHECKING
 
 import numpy as np
 import pandas as pd
-from scipy import sparse
-from thegeodesy import u
+from thegeodesy import analysis, u
 from thegeodesy.metrology import Quantity, magnitude_in, propagate
 
 from gmeterpy.models import VerticalGravityProfile
@@ -242,25 +241,6 @@ def _transfer(table, heights, datum, profiles, height, active):
     return tuple(used)
 
 
-def _solve(y, design, precision):
-    """Scale columns before the SVD and centre the large meter indication."""
-    weighted = design * precision[:, None]
-    scales = np.linalg.norm(weighted, axis=0)
-    scales[scales == 0] = 1.0
-    left, singular, right = np.linalg.svd(weighted / scales, full_matrices=False)
-    threshold = max(design.shape) * np.finfo(float).eps * singular[0]
-    rank = int(np.count_nonzero(singular > threshold))
-    if rank != design.shape[1]:
-        raise LoopRankError(rank, design.shape[1])
-    gain = ((right.T / singular) @ left.T) * precision / scales[:, None]
-    centered = y - y[0]
-    beta = gain @ centered
-    prediction = design @ beta
-    residual = centered - prediction
-    leverage = np.sum(left**2, axis=1)
-    return gain, beta, prediction + y[0], residual, leverage
-
-
 def fit_relative_loop(
     observations,
     *,
@@ -405,40 +385,44 @@ def _fit_indications(
     design = (data.point.to_numpy()[:, None] == np.array(points)).astype(float)
     if drift == "linear":
         design = np.column_stack((design, elapsed))
-    precision = np.ones(len(data))
+
+    std = np.ones(len(data))
     if weighting == "uncertainty":
         budget = noise.uncertainty
         if budget.missing or np.any(budget.std.m_as(u.uGal) <= 0):
             raise ValueError(
                 "Supply positive standard uncertainties or request equal weights"
             )
-        precision = 1 / budget.std.m_as(u.uGal)
+        std = budget.std.m_as(u.uGal)
 
     values = values.to(u.uGal)
     observed = values.nominal.m_as(u.uGal)
-    gain, beta, predicted, residual, leverage = _solve(observed, design, precision)
+    # Subtract the large meter zero before fitting. Every row has one
+    # point intercept, so the shift leaves the rate and residuals unchanged.
+    try:
+        adjustment = analysis.adjust_linear(design, observed - observed[0], std**2)
+    except analysis.RankError as error:
+        raise LoopRankError(error.rank, error.columns) from error
+
+    gain = adjustment.gain
+    beta = adjustment.parameters
     levels = beta[: len(points)] + observed[0]
 
-    indications = propagate(
-        levels * u.uGal, (values, sparse.csr_matrix(gain[: len(points)]))
-    )
+    indications = propagate(levels * u.uGal, (values, gain[: len(points)]))
     rate = None
     if drift == "linear":
-        rate = propagate(
-            beta[-1] * u.uGal / u.h, (values, sparse.csr_matrix(gain[-1:]))
-        )
+        rate = propagate(beta[-1] * u.uGal / u.h, (values, gain[-1:]))
 
-    data["weight"] = precision**2
+    data["weight"] = (1 / std) ** 2
     data["observed_ugal"] = observed
-    data["fitted_ugal"] = predicted
-    data["residual_ugal"] = residual
-    data["leverage"] = leverage
+    data["fitted_ugal"] = design @ beta + observed[0]
+    data["residual_ugal"] = adjustment.residuals
+    data["leverage"] = np.sum(design * gain.T, axis=1)
     cost = (
-        float(np.sum((precision * residual) ** 2))
+        adjustment.chi_square
         if weighting == "uncertainty" and calibrated is None
         else None
     )
-    rank = design.shape[1]
     return LoopAdjustment(
         observations,
         points,
@@ -447,8 +431,8 @@ def _fit_indications(
         rate,
         values,
         weighting,
-        rank,
-        len(data) - rank,
+        adjustment.rank,
+        adjustment.degrees_of_freedom,
         cost,
         height_datum,
         data,
