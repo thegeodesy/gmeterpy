@@ -40,16 +40,16 @@ dependencies = [
   "scipy",
   "shapely>=2.0",
   "statsmodels",
-  "thegeodesy>=0.0.13",
+  "thegeodesy>=0.0.14",
   "tqdm",
 ]
 
 [project.optional-dependencies]
-fetch = ["thegeodesy[fetch]>=0.0.13"]
-test = ["thegeodesy[fetch]>=0.0.13", "pytest", "pytest-cov"]
+fetch = ["thegeodesy[fetch]>=0.0.14"]
+test = ["thegeodesy[fetch]>=0.0.14", "pytest", "pytest-cov"]
 docs = ["sphinx>=8", "furo"]
 dev = [
-  "thegeodesy[fetch]>=0.0.13",
+  "thegeodesy[fetch]>=0.0.14",
   "build",
   "check-wheel-contents",
   "packaging",
