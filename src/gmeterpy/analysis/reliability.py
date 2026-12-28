@@ -171,7 +171,8 @@ def network_reliability(fit, pair, *, alpha=0.05, power=0.8):
     Parameters
     ----------
     fit : RelativeNetworkFit
-        Single-epoch adjustment. Keep weights fixed for all injections.
+        Single-epoch least-squares adjustment. Injections assume a fixed
+        gain, which excludes Huber fits.
     pair : (str, str)
         Start and end point of the requested gravity difference.
     alpha, power : float, optional
@@ -211,6 +212,8 @@ def network_reliability(fit, pair, *, alpha=0.05, power=0.8):
     """
     if not isinstance(fit, RelativeNetworkFit) or not 0 < alpha < power < 1:
         raise ValueError("Supply a network fit and 0 < alpha < power < 1")
+    if fit.huber is not None:
+        raise ValueError("Network reliability requires a fixed linear gain")
     start, end = fit.ties([pair]).pairs[0]
     problem = fit.problem
     x = problem.matrix

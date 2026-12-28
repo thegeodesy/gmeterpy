@@ -13,6 +13,7 @@ from gmeterpy.survey import RelativeTraverse
 from gmeterpy.survey.relative import _label
 
 from ._linear import transform
+from .robust import _fit_huber
 
 
 def _height(value):
@@ -44,6 +45,9 @@ class VerticalSurveyFit:
     powers starting at one, jointly in µGal. ``profile`` gives the nominal
     polynomial. ``residuals`` are observed minus fitted in input order.
     ``level_std`` is the estimated level scatter or None for known errors.
+    ``huber`` holds the group diagnostics for Huber fits, otherwise None.
+    With Huber loss ``dof`` describes only the geometry and the propagated
+    uncertainty is local to the fitted profile.
     """
 
     profile: VerticalGravityProfile
@@ -52,6 +56,7 @@ class VerticalSurveyFit:
     dof: int
     level_std: u.Quantity | None
     _table: pd.DataFrame = field(repr=False)
+    huber: analysis.HuberAdjustment | None = field(default=None, repr=False)
 
     @property
     def table(self):
@@ -97,7 +102,14 @@ def _covariance(block, keys):
 
 
 def fit_vertical_survey(
-    ties, *, station, height_datum, degree=2, level_covariance=None, tie_covariance=None
+    ties,
+    *,
+    station,
+    height_datum,
+    degree=2,
+    level_covariance=None,
+    tie_covariance=None,
+    huber=None,
 ):
     """Fit gravity changes with a common profile across measurement runs.
 
@@ -117,6 +129,10 @@ def fit_vertical_survey(
         or by tie ID respectively. Supply at most one. With neither,
         estimate a common independent level variance from the residuals.
         No other columns are interpreted as weights.
+    huber : Huber, optional
+        Use Huber loss with a supplied covariance. Give ties sharing a
+        noisy level the same group, for example ``groups="run"`` when
+        runs are independent. Omit for least squares.
 
     Returns
     -------
@@ -127,7 +143,10 @@ def fit_vertical_survey(
     ------
     ValueError
         For inconsistent labels, invalid geometry, singular tie covariance,
-        deficient design or missing redundancy for variance estimation.
+        deficient design, undefined local sensitivity or missing
+        redundancy for variance estimation.
+    thegeodesy.analysis.ConvergenceError
+        If the Huber weights fail to stabilise.
 
     Notes
     -----
@@ -169,6 +188,9 @@ def fit_vertical_survey(
         raise ValueError("Check tie IDs, runs, station and required columns")
     if level_covariance is not None and tie_covariance is not None:
         raise ValueError("Specify only one covariance")
+    estimate = level_covariance is None and tie_covariance is None
+    if huber is not None and estimate:
+        raise ValueError("Huber profile fitting requires a supplied covariance")
     edges = ties[["level_1", "level_2"]].to_numpy(float)
     if not np.isfinite(edges).all() or np.any(edges[:, 0] == edges[:, 1]):
         raise ValueError("Expected distinct finite heights")
@@ -196,10 +218,18 @@ def fit_vertical_survey(
         Quantity(np.zeros(len(keys)), covariance=levels)
         cov = incidence @ levels @ incidence.T
     values = Quantity(y * u.uGal, covariance=cov, name="vertical ties")
-    adjustment = analysis.adjust_linear(design, y, cov)
-    dof = adjustment.degrees_of_freedom
+    data = ties.copy()
+    if huber is None:
+        adjustment = analysis.adjust_linear(design, y, cov)
+        gain = adjustment.gain
+        dof = adjustment.degrees_of_freedom
+    else:
+        adjustment = _fit_huber(huber, design, y, cov, data, vertical=True)
+        gain = adjustment.sensitivity().gain
+        dof = len(design) - degree
+
     scatter = None
-    if level_covariance is None and tie_covariance is None:
+    if estimate:
         if dof <= 0:
             raise ValueError("Need redundant ties to estimate level scatter")
         variance = adjustment.chi_square / dof
@@ -207,7 +237,8 @@ def fit_vertical_survey(
         values = Quantity(
             y * u.uGal, covariance=cov * variance, name="estimated level scatter"
         )
-    shape = propagate(adjustment.parameters * u.uGal, (values, adjustment.gain))
+    data["residual_ugal"] = adjustment.residuals
+    shape = propagate(adjustment.parameters * u.uGal, (values, gain))
     profile = VerticalGravityProfile(
         (0.0, *shape.nominal.magnitude),
         station=station,
@@ -220,7 +251,8 @@ def fit_vertical_survey(
         values - transform(design, shape),
         dof,
         scatter,
-        ties.assign(residual_ugal=adjustment.residuals),
+        data,
+        adjustment if huber is not None else None,
     )
 
 

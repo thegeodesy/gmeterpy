@@ -7,6 +7,7 @@ _EXPORTS = {
     "AdjustmentResults": "adjustment",
     "CalibrationLineFit": "calibration_line",
     "FloatingGravityFit": "vgrad",
+    "Huber": "robust",
     "InstallationStudy": "installations",
     "InstrumentShift": "network",
     "JointGravityFit": "joint",

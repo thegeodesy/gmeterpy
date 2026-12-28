@@ -58,7 +58,9 @@ def _reading_noise(item):
     )
 
 
-def fit_calibrated_traverse(item, *, drift, weighting="uncertainty", reference=None):
+def fit_calibrated_traverse(
+    item, *, drift, weighting="uncertainty", reference=None, huber=None
+):
     """Fit one calibrated traverse at its declared reporting level.
 
     Parameters
@@ -72,6 +74,12 @@ def fit_calibrated_traverse(item, *, drift, weighting="uncertainty", reference=N
         each reading equal weight. Shared terms enter propagation only.
     reference : str, optional
         Retained point with local gravity zero. Defaults to the first.
+    huber : Huber, optional
+        Apply Huber loss to readings or groups under 'uncertainty'
+        weighting. ``fit.huber.diagnostics()`` uses only the working
+        reading covariance. Propagated uncertainties also include scale
+        and height effects through their signed responses. Omit for
+        least squares.
 
     Returns
     -------
@@ -83,8 +91,10 @@ def fit_calibrated_traverse(item, *, drift, weighting="uncertainty", reference=N
     Raises
     ------
     ValueError
-        For invalid choices, empty selection, unavailable weights or
-        deficient rank.
+        For invalid choices, empty selection, unavailable weights,
+        deficient rank or undefined local sensitivity.
+    thegeodesy.analysis.ConvergenceError
+        If the Huber weights fail to stabilise.
     """
     _check_levels([item])
     if drift not in ("none", "linear") or weighting not in ("uncertainty", "equal"):
@@ -112,6 +122,7 @@ def fit_calibrated_traverse(item, *, drift, weighting="uncertainty", reference=N
         item.levels.height_datum,
         item.levels.profiles,
         item,
+        huber=huber,
     )
 
 

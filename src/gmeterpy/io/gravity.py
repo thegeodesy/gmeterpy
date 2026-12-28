@@ -359,8 +359,9 @@ def network_record(fit, marks, differences, *, epoch, correction_basis, referenc
     Parameters
     ----------
     fit : RelativeNetworkFit
-        Single-epoch adjustment of calibrated traverses with raw reading
-        ancestry. Reduced input blocks cannot supply that ancestry.
+        Single-epoch least-squares adjustment of calibrated traverses
+        with raw reading ancestry. Huber estimates have no fixed linear
+        reduction. Reduced input blocks cannot supply that ancestry.
     marks : mapping of str to SurveyMark
         Every assigned point, including exclusions, in one frame. Heights
         follow the ellipsoid normal from each physical mark.
@@ -399,13 +400,15 @@ def network_record(fit, marks, differences, *, epoch, correction_basis, referenc
     Raises
     ------
     ValueError
-        For reduced inputs, incomplete geometry, incompatible reporting
-        levels, invalid epochs or missing directions.
+        For Huber fits, reduced inputs, incomplete geometry, incompatible
+        reporting levels, invalid epochs or missing directions.
     """
     from gmeterpy.analysis import RelativeNetworkFit
 
     if not isinstance(fit, RelativeNetworkFit) or fit.problem.tie_blocks:
         raise ValueError("Supply a network fitted directly to calibrated traverses")
+    if fit.huber is not None:
+        raise ValueError("Network records require a fixed linear gain")
     problem = fit.problem
     table = problem.table
     rows = _differences(differences)

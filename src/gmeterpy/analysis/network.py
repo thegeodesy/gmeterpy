@@ -20,6 +20,7 @@ from .differences import _directed_differences, _GravitySeries
 from .loop_differences import _standard_errors
 from .meter_comparison import _check_levels, _reading_noise
 from .reduced import _append_ties, _validate_blocks
+from .robust import _fit_huber
 
 if TYPE_CHECKING:
     from .reml import REMLFit
@@ -106,7 +107,9 @@ class RelativeGravityModel:
     meter state, traverse drift and applicable steps. Sharing a zero
     asserts equal intercepts at the respective traverse time origins.
     Gravity is positive down. The datum imposes no absolute observation.
-    Corrections and weights are evaluated once at the supplied inputs.
+    Corrections stay fixed at the supplied inputs. Under 'reading' or
+    'covariance' weighting a Huber fit holds the base covariance fixed
+    and updates a precision multiplier for each group until convergence.
     This dense solver targets small surveys with fixed calibration estimates.
     """
 
@@ -208,7 +211,7 @@ class RelativeGravityModel:
             raise ValueError("Supply traverses or reduced ties")
         return _assemble(self, items, survey, blocks, epoch)
 
-    def adjust(self, traverses=(), *, epoch, ties=()):
+    def adjust(self, traverses=(), *, epoch, ties=(), huber=None):
         """Estimate gravity, instrument zeros, optional drift and shifts.
 
         Parameters
@@ -221,6 +224,9 @@ class RelativeGravityModel:
         ties : iterable of RelativeTieBlock, optional
             Directed observations as for ``bind``. Supply only for
             covariance weighting. Drift options apply to raw readings.
+        huber : Huber, optional
+            Apply Huber loss with fixed 'reading' or 'covariance' scales.
+            The default retains the chosen least-squares adjustment.
 
         Returns
         -------
@@ -233,9 +239,12 @@ class RelativeGravityModel:
             If some parameters are inseparable. Inspect ``problem`` on
             the exception for individually estimable contrasts.
         ValueError
-            For incompatible inputs or invalid observation covariance.
+            For incompatible inputs, invalid observation covariance or
+            an undefined local sensitivity.
+        thegeodesy.analysis.ConvergenceError
+            If the Huber weights fail to stabilise.
         """
-        return self.bind(traverses, epoch=epoch, ties=ties).adjust()
+        return self.bind(traverses, epoch=epoch, ties=ties).adjust(huber=huber)
 
 
 def _state_check(first, item):
@@ -440,7 +449,7 @@ class RelativeDesign:
         return bool(np.linalg.norm(self._null @ vector) <= tol * np.linalg.norm(vector))
 
     def working_covariance(self):
-        """Return the matrix whose inverse weights the observations.
+        """Return the base covariance before any Huber reweighting.
 
         Returns
         -------
@@ -509,13 +518,23 @@ class RelativeDesign:
                 centre[i] = self.values.nominal.magnitude[np.argmax(self._matrix[:, i])]
         return centre
 
-    def adjust(self):
-        """Solve the network, estimating trial weights only when explicitly requested.
+    def adjust(self, *, huber=None):
+        """Solve the network on the retained observations.
+
+        Parameters
+        ----------
+        huber : Huber, optional
+            With 'reading', use the fixed standard uncertainties of the
+            reading errors. Other effects still enter propagation. With
+            'covariance', specify any shared Gaussian sources by identity
+            from ``values.responses``. Group the remaining correlated
+            rows together. Omit to retain the model's least-squares fit.
 
         Returns
         -------
         RelativeNetworkFit
-            Fit with fixed weights or a conditional empirical trial.
+            Gravity, instrument terms and residuals with the original
+            source responses propagated through the local derivative.
 
         Raises
         ------
@@ -523,11 +542,16 @@ class RelativeDesign:
             For deficient mean-model geometry.
         ValueError
             For unresolved variance components, failed convergence
-            or a singular working covariance.
+            or a singular working covariance. Huber adjustment also
+            requires a defined local sensitivity.
+        thegeodesy.analysis.ConvergenceError
+            If the Huber weights fail to stabilise.
         """
         if self.rank != len(self.labels):
             raise NetworkRankError(self)
         weights = self.model.weighting
+        if huber is not None and weights not in ("reading", "covariance"):
+            raise ValueError("Huber adjustment needs reading or covariance weighting")
         if weights == "reml" and self.variance_fit is None:
             from .reml import fit_reml
             from .variance import scintrex_variances
@@ -543,8 +567,23 @@ class RelativeDesign:
         centre = self._centre()
         y = self.values - (self._matrix @ centre) * u.uGal
         cov = self.working_covariance()
+        data = self.table
         try:
-            adjustment = analysis.adjust_linear(self._matrix, y.nominal.magnitude, cov)
+            if huber is None:
+                adjustment = analysis.adjust_linear(
+                    self._matrix, y.nominal.magnitude, cov
+                )
+                gain = adjustment.gain
+            else:
+                adjustment = _fit_huber(
+                    huber,
+                    self._matrix,
+                    y.nominal.magnitude,
+                    cov,
+                    data,
+                    values=y if weights == "covariance" else None,
+                )
+                gain = adjustment.sensitivity().gain
         except ValueError as error:
             if weights != "reml":
                 raise
@@ -554,15 +593,16 @@ class RelativeDesign:
                 "select another weighting."
             ) from error
 
-        beta = propagate(adjustment.parameters * u.uGal, (y, adjustment.gain))
+        beta = propagate(adjustment.parameters * u.uGal, (y, gain))
         residuals = y - transform(self._matrix, beta)
         residual = residuals.nominal.magnitude
-        data = self.table
         data["fitted_ugal"] = self.values.nominal.magnitude - residual
         data["residual_ugal"] = residual
-        data["leverage"] = np.sum(self._matrix * adjustment.gain.T, axis=1)
+        data["leverage"] = np.sum(self._matrix * gain.T, axis=1)
         data["residual_std_ugal"] = _standard_errors(residuals)
-        cost = adjustment.chi_square if weights == "covariance" else None
+        cost = (
+            adjustment.chi_square if huber is None and weights == "covariance" else None
+        )
         return RelativeNetworkFit(
             self, beta + centre * u.uGal, residuals, cost, data, adjustment
         )
@@ -589,8 +629,9 @@ class RelativeNetworkFit:
     """Estimated parameters and residuals at the adopted variance scale.
 
     ``parameters`` follows ``problem.labels`` in µGal, with drift expressed
-    as a one-hour increment. ``chi_square`` is available only for weighting
-    by the full supplied covariance. The residuals are observed minus fitted.
+    as a one-hour increment. ``chi_square`` is available only for least
+    squares with full supplied covariance. The residuals are observed
+    minus fitted. With Huber loss ``dof`` describes only the geometry.
     """
 
     problem: RelativeDesign
@@ -598,7 +639,24 @@ class RelativeNetworkFit:
     residuals: Quantity
     chi_square: float | None
     _table: pd.DataFrame = field(repr=False)
-    _adjustment: analysis.LinearAdjustment = field(repr=False)
+    _adjustment: analysis.LinearAdjustment | analysis.HuberAdjustment = field(
+        repr=False
+    )
+
+    @property
+    def huber(self):
+        """Huber diagnostics on centred observations, or None for least squares.
+
+        Use ``parameters`` on the network fit for the physical meter zeros.
+        The underlying fit subtracts the first indication of each state.
+        ``fit.huber.diagnostics()`` tests a Gaussian reference model before
+        Huber reweighting. With 'reading' it uses only the independent
+        reading variances. Propagated network uncertainties include all
+        supplied physical sources through their signed responses.
+        """
+        if isinstance(self._adjustment, analysis.HuberAdjustment):
+            return self._adjustment
+        return None
 
     @property
     def dof(self):
@@ -609,9 +667,10 @@ class RelativeNetworkFit:
     def table(self):
         """Return fitted observations, residuals and local response to each reading.
 
-        The leverage column is the diagonal of the observation-space
-        projection. With correlated errors these signed sensitivities
-        may fall outside [0, 1]. Do not use them as redundancy fractions.
+        Leverage is the diagonal of the derivative of fitted values with
+        respect to observations. With correlated errors it may fall
+        outside [0, 1]. Huber fits include each row's group, dimensionless
+        cutoff, radius and weight. None of these is a redundancy fraction.
         """
         return self._table.copy()
 

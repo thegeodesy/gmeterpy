@@ -14,6 +14,7 @@ from gmeterpy.models import VerticalGravityProfile
 from gmeterpy.survey import RelativeObservations
 
 from .loop_differences import _closures, _ties
+from .robust import _fit_huber
 
 if TYPE_CHECKING:
     from gmeterpy.meters.scintrex import CalibratedTraverse
@@ -48,7 +49,7 @@ class LoopAdjustment:
     """Fit of one meter zero and relative point gravities, with optional drift.
 
     Use ``fit_relative_loop``. The result is conditional on the selection,
-    weights, time scale, additive corrections and any height transfer.
+    weighting model, time scale, additive corrections and any height transfer.
     No absolute gravity is inferred.
 
     Attributes
@@ -70,11 +71,19 @@ class LoopAdjustment:
     weighting : str
         Either 'uncertainty' or 'equal'.
     rank, dof : int
-        Design rank and residual degrees of freedom.
+        Design rank and number of observations minus rank. These
+        describe only the geometry when fitting with Huber loss.
     chi_square : float or None
         Sum of squared residuals divided by their respective input
-        variances for uncertainty weights. None with equal weighting or
-        externally calibrated readings with shared effects.
+        variances for uncertainty weights. None with equal weighting,
+        Huber loss or externally calibrated readings with shared effects.
+    huber : thegeodesy.analysis.HuberAdjustment or None
+        Group diagnostics and objective for a Huber fit. The underlying
+        intercepts are centred on the first retained indication. Use
+        ``indications`` for the restored levels. ``fit.huber.diagnostics()``
+        tests a Gaussian reference model using only the independent
+        reading variances before Huber reweighting. Propagated loop
+        uncertainties include all supplied physical sources.
     height_datum : str or None
         Common description of the local vertical origin at each point.
     """
@@ -93,10 +102,16 @@ class LoopAdjustment:
     _table: pd.DataFrame = field(repr=False)
     _profiles: tuple = field(repr=False)
     calibrated: CalibratedTraverse | None = field(default=None, repr=False)
+    huber: analysis.HuberAdjustment | None = field(default=None, repr=False)
 
     @property
     def table(self):
-        """Detached active rows in acquisition order with observed minus fitted residuals."""
+        """Active rows in acquisition order with observed minus fitted residuals.
+
+        ``weight`` gives the original setup-mean weights. For Huber fits
+        ``huber_weight`` is the separate group multiplier and leverage
+        uses the local derivative of fitted values.
+        """
         return self._table.copy()
 
     @property
@@ -140,6 +155,8 @@ class LoopAdjustment:
         LoopClosures
             Signed returns from weighted means, their changes after
             drift removal and independent closure contrasts in µGal.
+            Means use the original reading weights even if the drift
+            was estimated with Huber loss.
             A single nonzero return interval cannot check a free linear
             rate independently using the setup means alone.
         """
@@ -251,6 +268,7 @@ def fit_relative_loop(
     height_datum=None,
     profiles=None,
     height=None,
+    huber=None,
 ):
     r"""Estimate point differences and optional linear drift from individual readings.
 
@@ -285,6 +303,10 @@ def fit_relative_loop(
     height : pint.Quantity, optional
         Reporting height above each local origin. With profiles, add
         profile(target) minus profile(sensor) before the fit.
+    huber : Huber, optional
+        Apply Huber loss to retained readings or groups using fixed
+        reading uncertainties. Requires 'uncertainty' weighting.
+        Omit for least squares.
 
     Returns
     -------
@@ -298,7 +320,10 @@ def fit_relative_loop(
     LoopRankError
         If the scaled design lacks full column rank.
     ValueError
-        For invalid selections, weights, correction states or geometry.
+        For invalid selections, weights, correction states, geometry
+        or an undefined local sensitivity.
+    thegeodesy.analysis.ConvergenceError
+        If the Huber weights fail to stabilise.
 
     Notes
     -----
@@ -363,6 +388,7 @@ def fit_relative_loop(
         weighting,
         height_datum,
         used,
+        huber=huber,
     )
 
 
@@ -378,6 +404,8 @@ def _fit_indications(
     height_datum,
     used,
     calibrated=None,
+    *,
+    huber=None,
 ):
     """Keep independent reading weights separate from propagated shared effects."""
     elapsed = (data.utc - observations.origin).dt.total_seconds().to_numpy() / 3600
@@ -386,6 +414,8 @@ def _fit_indications(
     if drift == "linear":
         design = np.column_stack((design, elapsed))
 
+    if huber is not None and weighting != "uncertainty":
+        raise ValueError("Huber loop adjustment requires uncertainty weighting")
     std = np.ones(len(data))
     if weighting == "uncertainty":
         budget = noise.uncertainty
@@ -399,12 +429,16 @@ def _fit_indications(
     observed = values.nominal.m_as(u.uGal)
     # Subtract the large meter zero before fitting. Every row has one
     # point intercept, so the shift leaves the rate and residuals unchanged.
+    y = observed - observed[0]
     try:
-        adjustment = analysis.adjust_linear(design, observed - observed[0], std**2)
+        if huber is None:
+            adjustment = analysis.adjust_linear(design, y, std**2)
+        else:
+            adjustment = _fit_huber(huber, design, y, std**2, data)
     except analysis.RankError as error:
         raise LoopRankError(error.rank, error.columns) from error
 
-    gain = adjustment.gain
+    gain = adjustment.gain if huber is None else adjustment.sensitivity().gain
     beta = adjustment.parameters
     levels = beta[: len(points)] + observed[0]
 
@@ -420,7 +454,7 @@ def _fit_indications(
     data["leverage"] = np.sum(design * gain.T, axis=1)
     cost = (
         adjustment.chi_square
-        if weighting == "uncertainty" and calibrated is None
+        if huber is None and weighting == "uncertainty" and calibrated is None
         else None
     )
     return LoopAdjustment(
@@ -431,11 +465,12 @@ def _fit_indications(
         rate,
         values,
         weighting,
-        adjustment.rank,
-        adjustment.degrees_of_freedom,
+        design.shape[1],
+        len(design) - design.shape[1],
         cost,
         height_datum,
         data,
         used,
         calibrated,
+        adjustment if huber is not None else None,
     )
