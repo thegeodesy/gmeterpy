@@ -9,7 +9,6 @@ from scipy.optimize import brentq
 from scipy.stats import chi2, norm
 from thegeodesy import u
 
-from ._linear import projection
 from .network import RelativeNetworkFit
 
 
@@ -216,7 +215,7 @@ def network_reliability(fit, pair, *, alpha=0.05, power=0.8):
     problem = fit.problem
     x = problem.matrix
     cov = problem.working_covariance()
-    gain = projection(x, cov)
+    gain = fit._adjustment.gain
     signs = np.array(
         [
             int(key == ("gravity", end)) - int(key == ("gravity", start))

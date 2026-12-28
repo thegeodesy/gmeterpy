@@ -5,14 +5,14 @@ from numbers import Integral
 
 import numpy as np
 import pandas as pd
-from thegeodesy import u
-from thegeodesy.metrology import Quantity
+from thegeodesy import analysis, u
+from thegeodesy.metrology import Quantity, propagate
 
 from gmeterpy.models import VerticalGravityProfile
 from gmeterpy.survey import RelativeTraverse
 from gmeterpy.survey.relative import _label
 
-from ._linear import projection, transform
+from ._linear import transform
 
 
 def _height(value):
@@ -185,7 +185,6 @@ def fit_vertical_survey(
     h = np.array([k[1] for k in keys]) / 1000
     design = incidence @ np.vander(h, degree + 1, increasing=True)[:, 1:]
     y = ties.delta_g.to_numpy(float)
-    dof = len(y) - degree
     if tie_covariance is not None:
         cov = _covariance(tie_covariance, ties.index)
     else:
@@ -197,18 +196,18 @@ def fit_vertical_survey(
         Quantity(np.zeros(len(keys)), covariance=levels)
         cov = incidence @ levels @ incidence.T
     values = Quantity(y * u.uGal, covariance=cov, name="vertical ties")
-    gain = projection(design, cov)
-    residual = y - design @ (gain @ y)
+    adjustment = analysis.adjust_linear(design, y, cov)
+    dof = adjustment.degrees_of_freedom
     scatter = None
     if level_covariance is None and tie_covariance is None:
         if dof <= 0:
             raise ValueError("Need redundant ties to estimate level scatter")
-        variance = residual @ np.linalg.solve(cov, residual) / dof
+        variance = adjustment.chi_square / dof
         scatter = np.sqrt(variance) * u.uGal
         values = Quantity(
             y * u.uGal, covariance=cov * variance, name="estimated level scatter"
         )
-    shape = transform(gain, values)
+    shape = propagate(adjustment.parameters * u.uGal, (values, adjustment.gain))
     profile = VerticalGravityProfile(
         (0.0, *shape.nominal.magnitude),
         station=station,
@@ -221,7 +220,7 @@ def fit_vertical_survey(
         values - transform(design, shape),
         dof,
         scatter,
-        ties.assign(residual_ugal=residual),
+        ties.assign(residual_ugal=adjustment.residuals),
     )
 
 

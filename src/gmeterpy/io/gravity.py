@@ -327,10 +327,8 @@ def _readings(item, marks):
 
 
 def _network_map(fit, operator, reference):
-    from gmeterpy.analysis._linear import projection
-
     problem = fit.problem
-    gain = projection(problem.matrix, problem.working_covariance())
+    gain = fit._adjustment.gain
     effects = {problem.model.reference: np.zeros(gain.shape[1])}
     labels = []
     for (kind, key), row in zip(problem.labels, gain, strict=True):

@@ -1,18 +1,54 @@
 """Independent checks on adjusted differences and reading evidence."""
 
+from unittest.mock import patch
+
 import numpy as np
 import pytest
 from numpy.testing import assert_allclose
-from thegeodesy import u
+from thegeodesy import analysis, u
 from thegeodesy.data import ObservationVector
 from thegeodesy.data.records import load_record, save_record
 from thegeodesy.fields import ScalarField
 from thegeodesy.metrology import Quantity
 from thegeodesy.referencing import Epoch
 
-from gmeterpy.analysis import RelativeGravityModel
+from gmeterpy.analysis import RelativeGravityModel, network_reliability
 from gmeterpy.io import gravity_corrections, network_record, reporting_sites
 from gmeterpy.meters.scintrex import ScintrexCG5, ScintrexCG6
+
+
+def test_shared_gain_for_fit_influence_and_export(prepared, survey_mark):
+    item = prepared(
+        "AABBA", [1, 99, 10, 20, 6], error=[1, 5, 2, 4, 2] * u.uGal, reject=[1]
+    )
+    model = RelativeGravityModel(reference="A", drift="none", weighting="covariance")
+    marks = {key: survey_mark(key) for key in "AB"}
+
+    with patch.object(analysis, "adjust_linear", wraps=analysis.adjust_linear) as solve:
+        fit = model.adjust([item], epoch="day")
+        diagnostic = network_reliability(fit, ("A", "B"))
+        record = network_record(
+            fit,
+            marks,
+            {"ab": ("A", "B")},
+            epoch=Epoch.from_iso("2020-01-01T02:00:00", scale="utc"),
+            correction_basis="static",
+            reference="survey",
+        )
+
+    # Each first retained reading has four times the weight of the second.
+    # The meter zero cancels between the means 2 and 12 µGal. Allow for
+    # subtraction at 102,000 µGal and roundoff in the four-row solve.
+    solve.assert_called_once()
+    expected = [-0.8, 0.8, 0.2, -0.2]
+    assert record["parents"].ids == item.traverse.readings.accepted
+    assert_allclose(diagnostic.table.influence, expected, rtol=0, atol=1e-14)
+    assert_allclose(record["reduction"]["coefficients"], [expected], rtol=0, atol=1e-14)
+    assert_allclose(fit.table.residual_ugal, [-1, -2, 8, 4], rtol=0, atol=1e-9)
+    assert_allclose(fit.chi_square, 10, rtol=0, atol=1e-9)
+    tie = record["observations"].values
+    assert_allclose(tie.nominal.m_as(u.uGal), [10], rtol=0, atol=1e-9)
+    assert_allclose(tie.covariance(tie).m_as(u.uGal**2), [[4]], rtol=0, atol=1e-13)
 
 
 def test_adjusted_pairs_and_provenance(prepared, survey_mark, tmp_path):

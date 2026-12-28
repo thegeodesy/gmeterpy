@@ -9,13 +9,13 @@ from typing import TYPE_CHECKING
 
 import numpy as np
 import pandas as pd
-from thegeodesy import u
-from thegeodesy.metrology import Quantity
+from thegeodesy import analysis, u
+from thegeodesy.metrology import Quantity, propagate
 
 from gmeterpy.survey import RelativeSurvey
 from gmeterpy.survey.relative import _label
 
-from ._linear import projection, transform
+from ._linear import transform
 from .differences import _directed_differences, _GravitySeries
 from .loop_differences import _standard_errors
 from .meter_comparison import _check_levels, _reading_noise
@@ -537,9 +537,14 @@ class RelativeDesign:
             if not result.converged:
                 raise ValueError(f"REML trial failed. {result.message}")
             return replace(self, variance_fit=result).adjust()
+
+        # Remove large offsets before solving. These are numerical constants,
+        # so sensitivities still use the gain on the original observations.
+        centre = self._centre()
+        y = self.values - (self._matrix @ centre) * u.uGal
         cov = self.working_covariance()
         try:
-            gain = projection(self._matrix, cov)
+            adjustment = analysis.adjust_linear(self._matrix, y.nominal.magnitude, cov)
         except ValueError as error:
             if weights != "reml":
                 raise
@@ -549,22 +554,18 @@ class RelativeDesign:
                 "select another weighting."
             ) from error
 
-        # Remove large offsets before solving. These are numerical constants,
-        # so sensitivities still use the gain on the original observations.
-        centre = self._centre()
-        y = self.values - (self._matrix @ centre) * u.uGal
-        beta = transform(gain, y)
+        beta = propagate(adjustment.parameters * u.uGal, (y, adjustment.gain))
         residuals = y - transform(self._matrix, beta)
         residual = residuals.nominal.magnitude
         data = self.table
         data["fitted_ugal"] = self.values.nominal.magnitude - residual
         data["residual_ugal"] = residual
-        data["leverage"] = np.sum(self._matrix * gain.T, axis=1)
+        data["leverage"] = np.sum(self._matrix * adjustment.gain.T, axis=1)
         data["residual_std_ugal"] = _standard_errors(residuals)
-        cost = None
-        if weights == "covariance":
-            cost = float(residual @ np.linalg.solve(cov, residual))
-        return RelativeNetworkFit(self, beta + centre * u.uGal, residuals, cost, data)
+        cost = adjustment.chi_square if weights == "covariance" else None
+        return RelativeNetworkFit(
+            self, beta + centre * u.uGal, residuals, cost, data, adjustment
+        )
 
 
 @dataclass(frozen=True, slots=True, eq=False)
@@ -597,6 +598,7 @@ class RelativeNetworkFit:
     residuals: Quantity
     chi_square: float | None
     _table: pd.DataFrame = field(repr=False)
+    _adjustment: analysis.LinearAdjustment = field(repr=False)
 
     @property
     def dof(self):
@@ -667,9 +669,7 @@ class RelativeNetworkFit:
         """
         if self.problem.variance_fit is None:
             raise ValueError("Requires a REML trial")
-        cov = self.problem.working_covariance()
-        gain = projection(self.problem.matrix, cov)
-        return (gain @ cov @ gain.T) * u.uGal**2
+        return self._adjustment.covariance * u.uGal**2
 
     def diagnostics(self):
         """Review raw observations and residuals by installation and meter.
