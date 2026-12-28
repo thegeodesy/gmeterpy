@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       mode:
-        description: Diagnostic run on main. Release qualification uses the built wheel.
+        description: Source diagnostics on main, independent of publication.
         type: choice
         default: monthly
         options: [monthly, candidate]

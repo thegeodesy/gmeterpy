@@ -64,17 +64,31 @@ def test_installed_entry_points(monkeypatch):
     )
 
 
-def test_release_requires_qualified_distributions():
+def test_release_verifies_distributions_independently_of_sources():
     workflows = Path(__file__).resolve().parents[2] / "workflows"
     release = (workflows / "release.yml").read_text()
-    assert "needs: [checks, qualify]" in release
-    assert "needs: [publish, qualify]" in release
-    assert "heartbeat" not in release and "--previous" not in release
-    assert "monitor.py candidate --distributions dist" in release
-    assert release.count("needs.qualify.outputs.manifest") == 2
-    assert "environment: source-review" in release
-    assert "SOURCE_RECEIPTS" in release and "SOURCE_REVIEWS" in release
+    assert "needs: [checks, verify]" in release
+    assert "needs: [publish, verify]" in release
+    assert release.count("needs.verify.outputs.manifest") == 2
+    assert 'test "$(git rev-parse HEAD)" = "$GITHUB_SHA"' in release
+    assert 'binding("dist", "gmeterpy")' in release
+    assert "sha256sum -c candidate.sha256" in release
+    assert release.count("if: github.event_name == 'release'") == 2
+    for source in (
+        "monitor.py",
+        "qualify.py",
+        "source-review",
+        "source-qualification",
+        "SOURCE_",
+        "data-integrity.yml",
+        "data-sources.yml",
+    ):
+        assert source not in release
     assert "continue-on-error" not in release
+
+
+def test_source_diagnostics_run_separately():
+    workflows = Path(__file__).resolve().parents[2] / "workflows"
     assert not (workflows / "data-watchdog.yml").exists()
     assert (
         "Report overdue source checks" in (workflows / "data-sources.yml").read_text()
