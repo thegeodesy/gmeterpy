@@ -6,6 +6,7 @@ _EXPORTS = {
     "GravityValues": "values",
     "InstrumentConfiguration": "instruments",
     "InstrumentHistory": "instruments",
+    "LocalOffset": "marks",
     "ReadingLocation": "marks",
     "Readings": "readings",
     "RelativeObservations": "relative",

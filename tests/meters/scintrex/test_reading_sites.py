@@ -1,5 +1,7 @@
 """One physical position for every reading, independent of table order."""
 
+from dataclasses import replace
+
 import pytest
 from numpy.testing import assert_allclose
 from thegeodesy import u
@@ -9,6 +11,7 @@ from thegeodesy.referencing import Epoch
 from gmeterpy.analysis import transfer_traverse
 from gmeterpy.meters.scintrex import ScintrexCG5, ScintrexCG6
 from gmeterpy.models import VerticalGravityProfile
+from gmeterpy.survey import LocalOffset
 
 
 @pytest.mark.parametrize("meter", [ScintrexCG5, ScintrexCG6])
@@ -64,6 +67,27 @@ def test_unresolved_mark_and_setup_break(prepared, survey_mark):
     ]:
         with pytest.raises(ValueError, match=problem):
             levels.locate(marks)
+
+
+@pytest.mark.parametrize("meter", [ScintrexCG5, ScintrexCG6])
+def test_tied_sensor_uses_normal_at_displaced_bolt(prepared, survey_mark, meter):
+    setup = prepared("AA", [1, 2], meter=meter)
+    base = survey_mark("source")
+    offset = LocalOffset(
+        base.id, "A-bolt", [10, 0, 2] * u.m, base.history.segments[0].start, "log"
+    )
+    mark = replace(base, station="A", ties=(offset,))
+
+    rows = setup.levels.locate({"A": mark})
+
+    # On a sphere the bolt normal is radial. A horizontal tie changes
+    # the sensor's Y coordinate even for a purely vertical installation.
+    r = (6371002**2 + 10**2) ** 0.5
+    for row in rows:
+        xyz = row.sensor.site.position.xyz.nominal.m_as(u.m)
+        assert_allclose(
+            xyz, [6371002 * (1 + 0.2 / r), 10 * (1 + 0.2 / r), 0], rtol=5e-16
+        )
 
 
 def test_sensor_and_target_share_height_sources(prepared, survey_mark):

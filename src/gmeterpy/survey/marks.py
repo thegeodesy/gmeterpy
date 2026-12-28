@@ -3,7 +3,9 @@
 from collections.abc import Mapping
 from dataclasses import dataclass, field, replace
 
-from thegeodesy.geometry import Site
+from thegeodesy import u
+from thegeodesy.geometry import LocalFrame, Site
+from thegeodesy.metrology import Quantity
 from thegeodesy.referencing import Epoch, Interval
 from thegeodesy.referencing.stations import HeightAboveMark, LocalTie, StationHistory
 
@@ -23,6 +25,96 @@ def _elapsed(later, earlier):
 
 
 @dataclass(frozen=True, slots=True, eq=False)
+class LocalOffset:
+    """A measured mark or instrument displacement in local ellipsoid axes.
+
+    Parameters
+    ----------
+    start, end : str
+        Distinct physical identifiers. The displacement is end minus start.
+    delta : thegeodesy.metrology.Quantity or pint.Quantity
+        Three lengths in the stated axis order. A plain quantity is exact.
+    epoch : Epoch
+        Scalar UTC measurement epoch. The origin must have a valid
+        solution at this epoch.
+    reference : str
+        Identifier of the measurement or field record.
+    axes : {'ENU', 'NED'}, optional
+        East, north, up (default) or north, east, down. Up follows the
+        ellipsoid normal at the start mark.
+    pole_longitude : pint.Quantity, optional
+        Exact meridian defining east. Required only at a pole.
+
+    Notes
+    -----
+    Convert once at the measurement epoch using the origin's orientation
+    and its uncertainty. A survey mark stores the resulting Cartesian tie
+    with its source reference. Keep the original local reading in the
+    field record. This offset alone supplies no gravity transfer.
+    """
+
+    start: str
+    end: str
+    delta: Quantity | u.Quantity
+    epoch: Epoch
+    reference: str
+    axes: str = "ENU"
+    pole_longitude: u.Quantity | None = None
+
+    def __post_init__(self):
+        for name in ("start", "end", "reference"):
+            object.__setattr__(self, name, _label(getattr(self, name), name))
+        if self.start == self.end:
+            raise ValueError("Supply distinct origin and target IDs")
+        if (
+            not isinstance(self.epoch, Epoch)
+            or self.epoch.shape
+            or self.epoch.scale != "utc"
+        ):
+            raise ValueError("Supply a scalar UTC measurement epoch")
+        if not isinstance(self.axes, str) or self.axes not in ("ENU", "NED"):
+            raise ValueError("Choose ENU or NED axes")
+        if self.pole_longitude is not None:
+            if (
+                not isinstance(self.pole_longitude, u.Quantity)
+                or self.pole_longitude.shape
+            ):
+                raise ValueError("Supply an exact scalar meridian")
+            object.__setattr__(self, "pole_longitude", self.pole_longitude.copy())
+        delta = self.delta
+        if isinstance(delta, u.Quantity):
+            delta = Quantity.exact(delta)
+        if not isinstance(delta, Quantity) or delta.nominal.shape != (3,):
+            raise ValueError("Supply three measured lengths")
+        object.__setattr__(self, "delta", delta.to(u.m))
+
+    def to_tie(self, origin):
+        """Resolve a measured offset to one dated Cartesian LocalTie.
+
+        Supply the start Site propagated to the measurement epoch.
+        Raise ValueError for a different mark or epoch or if the local
+        axes are undefined. The result retains signed responses from
+        both the origin and the measured displacement.
+        """
+        if not isinstance(origin, Site) or origin.id != self.start:
+            raise ValueError("Wrong start mark for local offset")
+        p = origin.position
+        if _elapsed(self.epoch, p.epoch) != 0:
+            raise ValueError("Use the origin at the measurement epoch")
+        frame = LocalFrame(p, self.axes, self.pole_longitude)
+        delta = frame.rotate(self.delta, inverse=True)
+        return LocalTie(
+            self.start,
+            self.end,
+            delta,
+            p.ellipsoid,
+            p.frame,
+            self.epoch,
+            self.reference,
+        )
+
+
+@dataclass(frozen=True, slots=True, eq=False)
 class SurveyMark:
     """Associate a physical mark with a station and a local height origin.
 
@@ -37,11 +129,12 @@ class SurveyMark:
     history : StationHistory
         Dated solutions for a single reference mark in a single frame
         with UTC epochs. Supply zero velocity explicitly for a fixed mark.
-    ties : sequence of LocalTie, optional
-        One measured Cartesian displacement from the reference mark to
+    ties : sequence of LocalTie or LocalOffset, optional
+        One measured Cartesian or local displacement from the reference mark to
         the survey mark per solution segment, in segment order. Each
         tie must be dated within its own segment. Omit when the solution
-        is already at the survey mark.
+        is already at the survey mark. Store all ties as Cartesian LocalTie
+        objects for replay.
 
     Notes
     -----
@@ -73,7 +166,7 @@ class SurveyMark:
     point: str
     height_datum: str
     history: StationHistory
-    ties: tuple[LocalTie, ...] = ()
+    ties: tuple[LocalTie | LocalOffset, ...] = ()
     solution: StationHistory = field(init=False, repr=False)
 
     def __post_init__(self):
@@ -87,13 +180,16 @@ class SurveyMark:
         if not isinstance(self.ties, (tuple, list)):
             raise TypeError("Supply the local ties in segment order")
         ties = tuple(self.ties)
-        object.__setattr__(self, "ties", ties)
         solution = self.history
         if ties:
             if len(ties) != len(self.history.segments) or not all(
-                isinstance(t, LocalTie) for t in ties
+                isinstance(t, LocalTie | LocalOffset) for t in ties
             ):
                 raise ValueError("Supply one measured local tie per segment")
+            ties = tuple(
+                t.to_tie(s.at(t.epoch)) if isinstance(t, LocalOffset) else t
+                for s, t in zip(self.history.segments, ties, strict=True)
+            )
             segments = []
             for segment, tie in zip(self.history.segments, ties, strict=True):
                 # Validate the actual measurement epoch. Keep the original
@@ -105,6 +201,7 @@ class SurveyMark:
                     replace(segment, site=replace(target, position=position))
                 )
             solution = StationHistory(segments)
+        object.__setattr__(self, "ties", ties)
         object.__setattr__(self, "solution", solution)
 
     @property
@@ -148,6 +245,45 @@ class SurveyMark:
             self, segment.reference, origin, offset, offset.locate(origin, point=point)
         )
 
+    def locate_installation(self, offset):
+        """Locate an instrument from a measured three-dimensional offset.
+
+        Parameters
+        ----------
+        offset : LocalOffset
+            Displacement from this survey mark to the sensor at the
+            installation epoch. Include all three components once.
+
+        Returns
+        -------
+        SurveyLocation
+            Propagated mark, measured Cartesian tie and sensor site.
+            No reporting height or gravity correction is applied.
+
+        Raises
+        ------
+        TypeError, ValueError
+            For a missing solution, invalid offset or different start mark.
+
+        Examples
+        --------
+        >>> from thegeodesy.geometry import Ellipsoid, Position
+        >>> from thegeodesy.referencing.stations import StationSegment
+        >>> t=Epoch.from_iso("2025-01-01",scale="utc")
+        >>> p=Position([6371,0,0]*u.km,Ellipsoid("s","Earth",6371*u.km,0),"F",t)
+        >>> seg=StationSegment(Site("A",p),[0,0,0]*u.m/u.year,t,t+Interval(10**9),"static")
+        >>> mark=SurveyMark("A","bolt","mark",StationHistory([seg]))
+        >>> setup=LocalOffset("A","sensor",[2,3,-1]*u.m,t,"setup 1",axes="NED")
+        >>> mark.locate_installation(setup).site.position.xyz.nominal.m_as(u.m).tolist()
+        [6371001.0, 3.0, 2.0]
+        """
+        if not isinstance(offset, LocalOffset):
+            raise TypeError("Supply a measured LocalOffset")
+        segment = self._covering(offset.epoch, offset.epoch)
+        origin = segment.at(offset.epoch)
+        tie = offset.to_tie(origin)
+        return SurveyLocation(self, segment.reference, origin, tie, tie.apply(origin))
+
     def _visit(self, start, end, height, epoch):
         self._covering(start, end)
         duration = _elapsed(end, start)
@@ -160,12 +296,12 @@ class SurveyMark:
 
 @dataclass(frozen=True, slots=True, eq=False)
 class SurveyLocation:
-    """Dated origin, solution reference, height and resulting physical site."""
+    """Dated origin, solution reference, displacement and resulting physical site."""
 
     mark: SurveyMark
     reference: str
     origin: Site
-    offset: HeightAboveMark
+    offset: HeightAboveMark | LocalTie
     site: Site
 
 

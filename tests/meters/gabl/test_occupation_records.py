@@ -196,6 +196,29 @@ def test_replay_gabl_at_tied_mark(repeated_campaign, tied_mark, tmp_path):
         replay_marks(loaded)
 
 
+def test_local_measured_tie_replays_as_cartesian(
+    repeated_campaign, survey_mark, tmp_path
+):
+    from gmeterpy.io import replay_marks
+    from gmeterpy.survey import LocalOffset
+
+    key, visit = next(iter(repeated_campaign.items()))
+    base = survey_mark("origin")
+    t = base.history.segments[0].start
+    delta = Quantity([0, 0, -2] * u.m, uncertainty=[0, 0, 0.001])
+    tie = LocalOffset(base.id, "A-mark", delta, t, "field note 7", "NED")
+    mark = replace(base, station=visit.station, ties=[tie])
+
+    save_record(tmp_path / "local", occupation_record({key: visit}, {key: mark}))
+    restored = replay_marks(load_record(tmp_path / "local"))[key]
+    origin = visit.locate(restored).origin.position
+
+    assert restored.ties[0].reference == "field note 7"
+    assert restored.ties[0].epoch == t
+    assert origin.xyz.nominal.m_as(u.m)[0] == 6371002
+    assert_allclose(origin.xyz[0].covariance(delta[2]).m_as(u.mm**2), -1, rtol=1e-14)
+
+
 def test_ties_are_scoped_to_dated_solutions(tied_mark):
     from thegeodesy.referencing import Epoch
 
