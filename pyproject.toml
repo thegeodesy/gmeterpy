@@ -40,7 +40,7 @@ dependencies = [
   "scipy",
   "shapely>=2.0",
   "statsmodels",
-  "thegeodesy>=0.0.2",
+  "thegeodesy>=0.0.3",
   "tqdm",
 ]
 
