@@ -191,6 +191,64 @@ class RelativeSurvey:
         """Installation summaries in the same order, with counts and UTC bounds."""
         return self._frames(True)
 
+    def route_geometry(self, marks, *, epoch):
+        """Inspect the route implied by the reviewed point assignments.
+
+        Parameters
+        ----------
+        marks : mapping of str to SurveyMark
+            One distinct physical mark per assigned point in a common
+            frame and ellipsoid, including wholly rejected setups.
+        epoch : thegeodesy.referencing.Epoch
+            Scalar UTC coordinate epoch for all marks. Choose a common
+            epoch so that station motion does not appear as travel.
+
+        Returns
+        -------
+        pandas.DataFrame
+            Setup summaries in acquisition order with the original station
+            codes, assignment reason, mark ID, nominal latitude and east
+            longitude in degrees. Each incoming leg has a surface distance
+            in metres, forward and back azimuths in degrees clockwise from
+            north and cumulative distance in metres. Each traverse starts
+            at zero with no incoming bearing. Coincident marks have no
+            bearings. A bearing at a pole is missing. Multiple shortest
+        paths use the geodesic solver's choice of branch.
+
+        Raises
+        ------
+        ValueError
+            For missing or inconsistent marks or missing epoch coverage.
+
+        Notes
+        -----
+        Distances follow shortest geodesics between nominal mark coordinates.
+        They exclude height, actual travel detours and coordinate uncertainty.
+        The table records the reference surface, frame and coordinate epoch
+        in its attributes. Review this evidence alongside the original field
+        record. No assignments, gravity groups or exclusions change.
+        """
+        from ._routes import route_geometry
+
+        return route_geometry(self, marks, epoch)
+
+    def station_separations(self, marks, *, epoch):
+        """Compare every distinct pair of confirmed points in metres.
+
+        Use the mark mapping and scalar UTC epoch of `route_geometry`.
+        Return one row per unordered pair in order of first appearance,
+        including stations visited by different meters. The DataFrame
+        gives point labels, mark IDs, nominal surface separation and
+        forward and back azimuths in degrees. Bearings at the poles and
+        for zero-length legs are NaN. Multiple shortest paths use the
+        same convention as `route_geometry`.
+        An isolated station yields an empty table. The result size grows
+        quadratically with the number of stations.
+        """
+        from ._routes import station_separations
+
+        return station_separations(self, marks, epoch)
+
     def _frames(self, summary):
         frames = []
         for item in self.traverses:

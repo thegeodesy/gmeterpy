@@ -316,13 +316,18 @@ class ReadingLocation:
     report: SurveyLocation
 
 
-def _survey_marks(marks, points, datum):
+_ANY_DATUM = object()
+
+
+def _survey_marks(marks, points, datum=_ANY_DATUM):
     if not isinstance(marks, Mapping):
         raise TypeError("Supply a mapping of point labels to survey marks")
     selected = {}
     for label in points:
         mark = marks.get(label)
-        if not isinstance(mark, SurveyMark) or mark.height_datum != datum:
+        if not isinstance(mark, SurveyMark) or (
+            datum is not _ANY_DATUM and mark.height_datum != datum
+        ):
             raise ValueError(f"Check mark and height datum for {label}")
         selected[label] = mark
     if len({m.id for m in selected.values()}) != len(selected) or len(
