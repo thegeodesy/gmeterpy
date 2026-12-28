@@ -9,7 +9,7 @@ from thegeodesy.metrology import Quantity
 from thegeodesy.referencing import Epoch
 
 from gmeterpy.analysis import RelativeGravityModel
-from gmeterpy.io import network_record
+from gmeterpy.io import network_record, reporting_sites
 from gmeterpy.meters.scintrex import ScintrexCG5, ScintrexCG6
 
 
@@ -51,6 +51,7 @@ def test_adjusted_pairs_and_provenance(prepared, survey_mark, tmp_path):
     assert saved["correction_sign"] == "additive"
     assert saved["tide_system"] == "zero-tide"
     assert saved["observations"].ids == ("CB", "AB")
+    assert reporting_sites(saved).ids == reporting_sites(data).ids == ("C", "B", "A")
     assert saved["rows"]["CB"]["samples"] == ("C", "B")
     assert saved["samples"]["C"]["epoch"] == t
     assert len(saved["evidence"]) == 5
@@ -176,11 +177,11 @@ def test_mixed_meter_directed_closure(prepared, survey_mark):
     assert_allclose((q[0] + q[1] + q[2]).uncertainty.std.m_as(u.uGal), 0, atol=1e-13)
 
 
-def test_network_reporting_field(prepared, survey_mark):
+def test_network_reporting_field(prepared, survey_mark, tmp_path):
     from thegeodesy.data import ObservationVector
     from thegeodesy.fields import ScalarField
 
-    from gmeterpy.io import gravity_corrections, reporting_sites
+    from gmeterpy.io import gravity_corrections
 
     west = prepared("AB", [0, 7], meter=ScintrexCG5)
     east = prepared("BC", [3, 2], meter=ScintrexCG6, loop="east")
@@ -198,6 +199,8 @@ def test_network_reporting_field(prepared, survey_mark):
         reference="tie",
     )
 
+    save_record(tmp_path / "pair", record)
+    record = load_record(tmp_path / "pair")
     sites = reporting_sites(record)
     assert sites.ids == ("C", "A")
     assert sites.epochs == (epoch, epoch)
