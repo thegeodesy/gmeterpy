@@ -1,10 +1,11 @@
 """Absolute, relative and vertical gravity observations at one survey epoch."""
 
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from numbers import Integral
 
 import numpy as np
+import pandas as pd
 from thegeodesy import analysis, u
 from thegeodesy.conventions import tide_system
 from thegeodesy.metrology import Quantity, propagate
@@ -13,6 +14,7 @@ from gmeterpy.survey.relative import _label
 
 from .network import RelativeDesign
 from .occupations import AbsoluteOccupation, _same_height
+from .robust import _huber_columns, _huber_options
 from .vertical import _height
 
 
@@ -76,8 +78,15 @@ class JointGravityFit:
     ``heights`` and ``adjusted_heights`` follow ``height_ids`` in metres, with
     any sensor installations appended as (model, serial, loop, setup) keys.
     Residuals are observed minus adjusted. Use quantity covariance across
-    these vectors to retain shared sources. ``chi_square`` uses the supplied
-    uncertainties and ``dof`` counts redundant conditions.
+    these vectors to retain shared sources. ``dof`` counts redundant
+    conditions. ``chi_square`` uses the supplied uncertainties for least
+    squares and is None with Huber loss.
+
+    For a robust fit ``huber`` gives the local solution of the centred
+    condition equations. Its station terms are relative to the reference
+    apart from the datum itself. Use ``parameters`` on this joint fit for
+    the restored absolute gravities and their propagated uncertainties.
+    Otherwise ``huber`` is None.
     """
 
     relative: RelativeDesign
@@ -92,9 +101,21 @@ class JointGravityFit:
     height_ids: tuple
     heights: Quantity
     adjusted_heights: Quantity
-    chi_square: float
+    chi_square: float | None
     dof: int
     iterations: int
+    huber: analysis.HuberImplicitAdjustment | None = field(default=None, repr=False)
+    _huber_table: pd.DataFrame | None = field(default=None, repr=False)
+
+    @property
+    def huber_table(self):
+        """Return Huber groups, cutoffs, radii and weights or None for least squares.
+
+        The tagged IDs follow ``observation_ids`` then ``height_ids``.
+        Dimensionless diagnostics repeat for all rows of a group.
+        Exact rows have zero correction even in a downweighted group.
+        """
+        return None if self._huber_table is None else self._huber_table.copy()
 
     @property
     def gravity(self):
@@ -285,7 +306,58 @@ def _conditions(relative, occupations, ties, levels, sensors, height, degree):
             )
         return design @ parameters - observations[:n], design, derivative
 
-    return labels, fixed, model
+    def curvature(parameters, observations, multipliers):
+        """Differentiate the signed polynomial terms of the weighted conditions."""
+        p = len(parameters)
+        size = p + len(observations)
+        hessian = np.zeros((size, size))
+        for row, col, index, sign in terms:
+            h = observations[n + index]
+            j = p + n + index
+            weight = sign * multipliers[row]
+            mixed = weight * powers * h ** (powers - 1)
+            hessian[col, j] += mixed
+            hessian[j, col] += mixed
+            if degree == 2:
+                hessian[j, j] += 2 * weight * parameters[col.stop - 1]
+        return hessian
+
+    return labels, fixed, model, curvature
+
+
+def _joint_rows(relative, ids, levels):
+    """Keep gravity and height IDs distinct, linking each setup to its sensor."""
+    keys = [("gravity", key) for key in ids] + [("height", key) for key in levels]
+    table = pd.DataFrame({"id": keys})
+    if relative.traverses:
+        setups = keys.copy()
+        for i, row in enumerate(relative.table.itertuples()):
+            if isinstance(row.traverse, tuple):
+                setups[i] = ("height", (*row.traverse, int(row.setup)))
+        table["setup"] = setups
+    return table
+
+
+def _joint_covariance(gravity, heights, sources=(), shared=None):
+    """Assemble µGal and metre blocks in the basis used for Gaussian effects."""
+    if sources:
+        # The solver subtracts F Fᵀ. A different summation order can leave
+        # negative variances for measurements wholly explained by F.
+        def independent(block):
+            effects = {s: r for s, r in block.responses.items() if s not in sources}
+            return Quantity.from_responses(block.nominal, effects)
+
+        gravity, heights = independent(gravity), independent(heights)
+    cross = gravity.covariance(heights).magnitude
+    covariance = np.block(
+        [
+            [gravity.covariance(gravity).magnitude, cross],
+            [cross.T, heights.covariance(heights).magnitude],
+        ]
+    )
+    if shared is not None:
+        covariance += shared @ shared.T
+    return covariance
 
 
 def fit_joint_gravity(
@@ -296,7 +368,8 @@ def fit_joint_gravity(
     heights,
     degree=1,
     allow_extrapolation=False,
-    max_iterations=30,
+    max_iterations=None,
+    huber=None,
 ):
     r"""Estimate absolute gravity, meter terms and local vertical profiles together.
 
@@ -326,7 +399,20 @@ def fit_joint_gravity(
         By default require nominal heights for each transfer inside the
         measured vertical range. Extrapolation adds no model uncertainty.
     max_iterations : int, optional
-        Positive iteration limit for the implicit adjustment, default 30.
+        Positive limit on linearisations. Defaults to 30 for least squares
+        and to ``huber.max_iterations`` for a Huber fit.
+    huber : Huber, optional
+        Apply Huber loss to independent groups of observation errors.
+        Omit for quadratic loss. Default groups separate every observation,
+        including exact heights. Use ``groups="setup"`` to group each
+        installation's readings and its sensor height, leaving other
+        observations separate. Alternatively map each ``("gravity", id)``
+        and ``("height", id)`` to a group label. Gravity IDs are the
+        relative row IDs, occupation acquisition IDs and vertical tie IDs,
+        in that order. Height IDs follow the input mapping, then the
+        sensor (model, serial, loop, setup) keys at profiled stations.
+        Include exact heights in the mapping. Specify trusted Gaussian
+        sources by identity from the measured quantities.
 
     Returns
     -------
@@ -339,7 +425,8 @@ def fit_joint_gravity(
     ------
     ValueError
         For invalid metadata or geometry, unresolved uncertainties,
-        singular condition covariance or insufficient design rank.
+        singular condition covariance, insufficient design rank or
+        an undefined local Huber sensitivity.
     thegeodesy.analysis.ConvergenceError
         If the implicit adjustment fails to converge.
 
@@ -360,14 +447,28 @@ def fit_joint_gravity(
     to adjust measured heights together with gravity. Meter readings use
     :math:`g_p(h)-G_{\mathrm{ref}}` plus the bound meter terms.
     The unweighted fit at the observed heights supplies starting values.
-    The solution is local. Uncertainties use the final linearisation
-    from ``thegeodesy.analysis.adjust_implicit`` and omit curvature terms.
+    The solution is local. For least squares, uncertainties use the final
+    linearisation from ``thegeodesy.analysis.adjust_implicit`` and omit
+    curvature terms.
+
+    The robust fit uses ``thegeodesy.analysis.adjust_implicit_huber``.
+    It applies the scalar rule in [2]_ (equation 17) to norms of
+    externally standardised corrections in independent groups, keeping
+    shared sources Gaussian. Exact heights remain fixed. First-order
+    propagation includes changes in the weights and curvature of the
+    conditions. For a signed term :math:`s a_k h^k` the mixed derivative
+    is :math:`s k h^{k-1}` and the second height derivative is zero for
+    a linear profile or :math:`2s a_2` for a quadratic profile.
 
     References
     ----------
     .. [1] Wziontek, H. et al. (2021). Status of the International Gravity
        Reference System and Frame. Journal of Geodesy, 95, 7, §3.8.
        https://doi.org/10.1007/s00190-020-01438-9
+    .. [2] Duchnowski, R. and Wyszkowska, P. (2024). Robust procedures in
+       processing measurements in geodesy and surveying: a review.
+       Measurement Science and Technology 35, 052002, §3.
+       https://doi.org/10.1088/1361-6501/ad28ec
 
     Examples
     --------
@@ -394,6 +495,20 @@ def fit_joint_gravity(
     >>> fit = fit_joint_gravity(design, [visit], [tie], heights=levels)
     >>> float(fit.parameter("gravity", "B").nominal.magnitude)
     980000017.0
+
+    Four independent ties share the same measured heights. The last
+    differs by 8 µGal. Inspect its weight alongside the fitted gradient.
+
+    >>> from dataclasses import replace
+    >>> from gmeterpy.analysis import Huber
+    >>> ties = [replace(tie, id=f"V{i}", gravity=Quantity(g*u.uGal, uncertainty=1))
+    ...         for i, g in enumerate([-300, -300, -300, -292])]
+    >>> fit = fit_joint_gravity(design, [visit], ties, heights=levels,
+    ...                         huber=Huber(cutoff=1))
+    >>> round(float(fit.parameter("profile", ("A", 1)).nominal.m_as(u.uGal/u.m)), 5)
+    -299.66667
+    >>> round(float(fit.huber_table.huber_weight.iloc[5]), 5)
+    0.13043
     """
     if (
         isinstance(degree, bool)
@@ -423,16 +538,17 @@ def fit_joint_gravity(
     if not allow_extrapolation:
         _check_coverage(endpoints, levels, occupations, sensors, height)
     measured = Quantity.stack(levels.values())
-    labels, fixed, model = _conditions(
+    labels, fixed, model, curvature = _conditions(
         relative, occupations, ties, levels, sensors, height, degree
     )
-    cross = gravity.covariance(measured).magnitude
-    covariance = np.block(
-        [
-            [gravity.covariance(gravity).magnitude, cross],
-            [cross.T, measured.covariance(measured).magnitude],
-        ]
-    )
+    if huber is None:
+        covariance = _joint_covariance(gravity, measured)
+    else:
+        rows = _joint_rows(relative, ids, levels)
+        settings = _huber_options(huber, rows, blocks=(gravity, measured))
+        covariance = _joint_covariance(
+            gravity, measured, huber.shared, settings["shared"]
+        )
 
     # The origins are numerical constants. Keep sensitivities to the original data.
     origin = np.zeros(len(labels))
@@ -450,13 +566,28 @@ def fit_joint_gravity(
     shift = initial.parameters.copy()
     shift[1 + len(relative.labels) :] = 0
     observations[: len(ids)] -= fixed @ shift
-    result = analysis.adjust_implicit(
-        model,
-        initial.parameters - shift,
-        observations,
-        covariance,
-        max_iterations=max_iterations,
-    )
+    table = None
+    if huber is None:
+        result = analysis.adjust_implicit(
+            model,
+            initial.parameters - shift,
+            observations,
+            covariance,
+            max_iterations=30 if max_iterations is None else max_iterations,
+        )
+    else:
+        if max_iterations is not None:
+            settings["max_iterations"] = max_iterations
+        result = analysis.adjust_implicit_huber(
+            model,
+            initial.parameters - shift,
+            observations,
+            covariance,
+            curvature=curvature,
+            **settings,
+        )
+        table = rows[["id"]].copy()
+        _huber_columns(table, result, settings)
 
     # Change from contrasts to absolute gravities without shifting meter zeros.
     estimates = result.parameters + shift + origin
@@ -487,7 +618,9 @@ def fit_joint_gravity(
         tuple(levels),
         measured,
         uncertain(result.adjusted_observations[n:] * u.m, result.observation_gain[n:]),
-        result.chi_square,
+        result.chi_square if huber is None else None,
         result.degrees_of_freedom,
         result.iterations,
+        result if huber is not None else None,
+        table,
     )
