@@ -314,6 +314,24 @@ def test_pole_replaces_instrument_term_using_station_geometry(project):
     )
 
 
+@pytest.mark.parametrize("latitude", [-90, 0, 90])
+def test_polar_motion_limits_retain_station_longitude(project, latitude):
+    # The WGS84 radius at either endpoint of the meridian quadrant
+    # is the corresponding semi-axis plus ellipsoidal height.
+    expected = 6356752.314245179 if latitude else 6378137
+    result = corrections.polar_motion(
+        project.time, latitude * u.deg, -175 * u.deg, -250 * u.cm
+    )
+    meta = result.correction.metadata
+    assert meta["radius_m"] == pytest.approx(expected - 2.5, abs=1e-8)
+    assert meta["longitude_deg"] == -175
+    assert meta["geocentric_latitude_deg"] == latitude
+    # sin(2 phi) vanishes, up to round-off at ±pi.
+    np.testing.assert_allclose(
+        result.correction.quantity.m_as(u.uGal), 0, rtol=0, atol=1e-14
+    )
+
+
 def test_refresh_poles_updates_dependent_terms_atomically(project, monkeypatch):
     def dependent(xp):
         if np.any(xp > 0.9 * u.arcsec):

@@ -31,9 +31,10 @@ True
 
 from typing import NamedTuple
 
-import erfa
 import numpy as np
 from thegeodesy import u
+from thegeodesy.geometry import Position
+from thegeodesy.gravity import WGS84
 from thegeodesy.metrology import magnitude_in
 from thegeodesy.referencing import Epoch
 
@@ -332,7 +333,9 @@ def polar_motion(
 
     Notes
     -----
-    ERFA converts WGS84 coordinates to geocentric latitude and radius.
+    Convert the stated WGS84 position to geocentric latitude and radius
+    once for the occupation. The station is fixed at all drop epochs.
+    At either pole retain the supplied longitude in the station metadata.
     `gmeterpy.models.polar_motion.polar_motion_correction` implements the
     Wahr (1985) correction with gravimetric factor 1.164, without subtracting
     a mean pole or including ocean loading.
@@ -347,9 +350,12 @@ def polar_motion(
     ((1,), True)
     """
     lat, lon, height = _station(time, latitude, longitude, ellipsoidal_height)
-    x, y, z = erfa.gd2gc(erfa.WGS84, lon.m_as(u.rad), lat.m_as(u.rad), height.magnitude)
-    geocentric_lat = np.arctan2(z, np.hypot(x, y)) * u.rad
-    radius = np.linalg.norm([x, y, z]) * u.m
+    station = Position.from_geodetic(
+        lat, lon, height, ellipsoid=WGS84.surface, frame="WGS84", epoch=time[0]
+    )
+    spherical = station.spherical
+    geocentric_lat = spherical.latitude.nominal
+    radius = spherical.radius.nominal
 
     xp, yp = get_polar_motion(time, earth_orientation=earth_orientation)
     correction = polar_motion_correction(
