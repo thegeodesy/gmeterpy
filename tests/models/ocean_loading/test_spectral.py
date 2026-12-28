@@ -9,7 +9,11 @@ from thegeodesy import u
 
 from gmeterpy.models.ocean_loading import gravity_response
 from gmeterpy.models.ocean_loading._convolution import station_weights
-from gmeterpy.models.ocean_loading._spectral import spectral_response, surface_kernel
+from gmeterpy.models.ocean_loading._spectral import (
+    direct_kernel,
+    spectral_response,
+    surface_kernel,
+)
 
 
 def _modes(lat, lon):
@@ -122,3 +126,54 @@ def test_mixed_mesh_limit_uses_coarsest_grid():
     assert response.degree[-1] == 1079
     with pytest.raises(ValueError, match="exceeds 1079 for the MM, MF, SSA grid"):
         spectral_response([primary, long_period], 1080)
+
+
+@pytest.mark.parametrize(
+    "rows, count, repeat, shift", [(97, 127, False, 17.5), (131, 192, True, -180)]
+)
+def test_direct_quadratures_across_strips(rows, count, repeat, shift):
+    # The coarser mesh just resolves both quadratures of order 63.
+    # The two copies of the last meridian carry half weights.
+    nodes, weights = roots_legendre(rows)
+    lat = np.arcsin(nodes)
+    lon = np.deg2rad(shift) + np.arange(count + int(repeat)) * (2 * np.pi / count)
+    widths = np.ones(lon.size)
+    if repeat:
+        widths[[0, -1]] = 0.5
+    phi, lam = np.deg2rad([8.25, -119.125])
+    response = gravity_response(63)
+    kernel = direct_kernel(lat, lon, phi, lam, response)
+
+    # Reuse non-contiguous strips in a different order from their preparation.
+    # Include the last pair of rows across the 96-row boundary.
+    indices = np.r_[96:rows, 0:96]
+    actual = kernel(indices)
+    np.testing.assert_array_equal(actual[:1], kernel(slice(96, 97)))
+    if repeat:
+        np.testing.assert_array_equal(actual[:, 0], actual[:, -1])
+
+    # Each (x +/- i y)^n is a pure degree n. Integrate the response
+    # over the unit sphere and compare with 2 pi G rho / (2n + 1).
+    # One cm of water and the conversion to microgal give a factor 10^6.
+    scale = 2 * np.pi * 6.67428e-11 * 1027 * 1e6
+    area = weights[indices, None] * widths[None, :] / (2 * count)
+    for n, amplitude, sign in [(0, 1 - 0.5j, 1), (17, 2j, -1), (63, -3 + 4j, 1)]:
+        wave = amplitude * (np.cos(lat[indices, None]) * np.exp(sign * 1j * lon)) ** n
+        value = np.sum(area * actual * wave)
+        expected = amplitude * (np.cos(phi) * np.exp(sign * 1j * lam)) ** n
+        # Bound quadrature and Fourier rounding in microgal for these meshes.
+        assert value == pytest.approx(scale * expected / (2 * n + 1), rel=0, abs=5e-14)
+
+
+def test_mixed_longitude_grids_count_only_distinct_meridians():
+    def mesh(count, repeat):
+        return SimpleNamespace(
+            latitude=np.linspace(-90, 90, 97),
+            longitude=12.25 + np.arange(count + int(repeat)) * 360 / count,
+            waves=("SA",),
+        )
+
+    grids = [mesh(192, False), mesh(126, True)]
+    assert spectral_response(grids, 62).degree[-1] == 62
+    with pytest.raises(ValueError, match="exceeds 62"):
+        spectral_response(grids, 63)
