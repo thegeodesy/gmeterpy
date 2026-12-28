@@ -143,3 +143,40 @@ def test_resolved_history(record):
             replace(item, readings=replace(rows, active_corrections=("c_calibr",))),
             cert,
         )
+
+
+def test_physical_history_checks_approved_issue_and_continuity(record):
+    from gmeterpy.survey import InstrumentConfiguration, InstrumentHistory
+
+    item, cert = record
+    config = InstrumentConfiguration(
+        name="field",
+        valid_from=cert.valid_from,
+        valid_until=cert.valid_until,
+        continuity="new",
+        event="deployment",
+        location="camp",
+        label="unit",
+        reference="log",
+        calibrations=(("scale", "007", "field", "doc", "1"),),
+    )
+    meter = InstrumentHistory("M1", *item.meter, [config])
+    calibrated = apply(item, cert)
+
+    assert item.instrument_configuration(meter) == config
+    assert calibrated.instrument_configuration(meter) == config
+    with pytest.raises(ValueError, match="serial"):
+        item.instrument_configuration(replace(meter, serial="7"))
+    with pytest.raises(ValueError, match="continuity"):
+        replace(item, continuity="old").instrument_configuration(meter)
+    with pytest.raises(ValueError, match="approved"):
+        apply(item, replace(cert, version="2")).instrument_configuration(meter)
+    with pytest.raises(ValueError, match="configuration"):
+        item.instrument_configuration(
+            replace(
+                meter,
+                configurations=[
+                    replace(config, valid_until=item.readings.table.utc.max())
+                ],
+            )
+        )

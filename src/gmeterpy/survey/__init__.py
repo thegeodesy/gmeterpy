@@ -4,6 +4,8 @@ from gmeterpy import _resolve
 
 _EXPORTS = {
     "GravityValues": "values",
+    "InstrumentConfiguration": "instruments",
+    "InstrumentHistory": "instruments",
     "ReadingLocation": "marks",
     "Readings": "readings",
     "RelativeObservations": "relative",
