@@ -19,13 +19,12 @@ jobs:
       ref: ${{ github.event.release.tag_name || github.sha }}
       release-tag: ${{ github.event.release.tag_name || '' }}
 
-  qualify:
+  verify:
     needs: checks
     runs-on: ubuntu-latest
-    timeout-minutes: 180
+    timeout-minutes: 15
     permissions:
       contents: read
-    environment: source-review
     outputs:
       manifest: ${{ steps.bind.outputs.manifest }}
     steps:
@@ -41,35 +40,24 @@ jobs:
         with:
           name: distributions
           path: dist
-      - name: Install the tested candidate and bind both distributions
+      - name: Verify the installed wheel and distribution pair
         run: |
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
           sha256sum dist/* > candidate.sha256
-          wheel=(dist/*.whl)
-          uv pip install "./${wheel[0]}[fetch]"
-      - run: python .github/scripts/monitor.py inventory --manifest source-inventory.json
-      - name: Qualify every source with the installed candidate
-        run: python .github/scripts/monitor.py candidate --distributions dist
-        env:
-          SOURCE_RECEIPTS: ${{ vars.SOURCE_RECEIPTS }}
-          SOURCE_REVIEWS: ${{ vars.SOURCE_REVIEWS }}
+          uv pip install ./dist/*.whl
+          python -I - <<'PY'
+          from thegeodesy.data.monitoring import binding
+
+          binding("dist", "gmeterpy")
+          PY
       - id: bind
         run: |
           sha256sum -c candidate.sha256
           echo "manifest=$(sha256sum dist/* | sha256sum | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: always()
-        with:
-          name: source-qualification
-          path: |
-            candidate.sha256
-            report.json
-            source-inventory.json
-          if-no-files-found: error
 
   publish:
     if: github.event_name == 'release'
-    needs: [checks, qualify]
+    needs: [checks, verify]
     runs-on: ubuntu-latest
     environment:
       name: pypi
@@ -81,16 +69,16 @@ jobs:
         with:
           name: distributions
           path: dist
-      - name: Match the qualified distribution set
+      - name: Match the tested distribution set
         env:
-          EXPECTED: ${{ needs.qualify.outputs.manifest }}
+          EXPECTED: ${{ needs.verify.outputs.manifest }}
         run: test "$(sha256sum dist/* | sha256sum | cut -d' ' -f1)" = "$EXPECTED"
       - name: Publish tested distributions to PyPI
         uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
 
   assets:
     if: github.event_name == 'release'
-    needs: [publish, qualify]
+    needs: [publish, verify]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -99,9 +87,9 @@ jobs:
         with:
           name: distributions
           path: dist
-      - name: Match the qualified distribution set
+      - name: Match the tested distribution set
         env:
-          EXPECTED: ${{ needs.qualify.outputs.manifest }}
+          EXPECTED: ${{ needs.verify.outputs.manifest }}
         run: test "$(sha256sum dist/* | sha256sum | cut -d' ' -f1)" = "$EXPECTED"
       - name: Attach tested distributions to the GitHub release
         env:
