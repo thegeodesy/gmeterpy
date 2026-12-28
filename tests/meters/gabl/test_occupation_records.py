@@ -157,3 +157,87 @@ def test_mean_has_unit_gain_on_common_unknown(survey_mark):
     v["B"] = replace(v["B"], station="A")
     with pytest.raises(ValueError, match="one station history"):
         occupation_record(v, {"A": marks["A"], "B": survey_mark(x=6371020)})
+
+
+def test_replay_gabl_at_tied_mark(repeated_campaign, tied_mark, tmp_path):
+    from gmeterpy.io import replay_marks
+
+    key, visit = next(iter(repeated_campaign.items()))
+    tie = Quantity([2, 0, 0] * u.m, uncertainty=[0.001, 0, 0])
+    mark = tied_mark("A", tie)
+    data = occupation_record({key: visit}, {key: mark})
+    save_record(tmp_path / "tied", data)
+
+    loaded = load_record(tmp_path / "tied")
+    restored = replay_marks(loaded)[key]
+    loc = visit.locate(restored)
+    assert loc.origin.id == "A-mark"
+    assert restored.ties[0].reference == "tie 0"
+    assert loc.origin.position.xyz.nominal.m_as(u.m)[0] == 6371002
+    assert_allclose(
+        loc.site.position.xyz.covariance(tie).m_as(u.mm**2),
+        np.diag([1, 0, 0]),
+        rtol=1e-14,
+        atol=1e-14,
+    )
+    assert loaded["observations"].values.nominal[0] == visit.gravity.nominal
+
+    moved = replace(restored.ties[0], delta=Quantity.exact(tie.nominal))
+    loaded["marks"][key]["ties"] = (moved,)
+    with pytest.raises(ValueError, match="geometry"):
+        replay_marks(loaded)
+
+
+def test_ties_are_scoped_to_dated_solutions(tied_mark):
+    from thegeodesy.referencing import Epoch
+
+    change = Epoch.from_iso("2025-01-01", scale="utc")
+    mark = tied_mark(
+        "A", [3, 0, 0] * u.m, change=change, velocity=[1, 0, 0] * u.mm / u.year
+    )
+    first, last = mark.ties
+
+    with pytest.raises(ValueError, match="per segment"):
+        replace(mark, ties=(first,))
+    with pytest.raises(ValueError, match="outside"):
+        replace(mark, ties=(last, first))
+    with pytest.raises(ValueError, match="start mark"):
+        replace(mark, ties=(first.reversed(), last))
+    with pytest.raises(ValueError, match="frame"):
+        replace(mark, ties=(first, replace(last, frame="other")))
+    actual = mark.locate(change, 0 * u.m, point="test")
+    assert actual.reference == "solution 1"
+    displacement = actual.origin.position.xyz - mark.history.at(change).position.xyz
+    assert_allclose(displacement.nominal.m_as(u.m), [3, 0, 0], atol=1e-9, rtol=0)
+
+
+def test_same_velocity_cancels_even_for_a_later_tie(tied_mark):
+    from thegeodesy.referencing import Epoch
+
+    rate = Quantity([0.01, 0, 0] * u.m / u.year, name="unknown rate")
+    origin = tied_mark("A", [1, 2, 3] * u.m, velocity=rate)
+    tie = replace(origin.ties[0], epoch=Epoch.from_iso("2020-01-01", scale="utc"))
+    mark = replace(origin, ties=(tie,))
+    epoch = Epoch.from_iso("2025-01-01", scale="utc")
+    delta = mark.solution.at(epoch).position.xyz - mark.history.at(epoch).position.xyz
+
+    assert_allclose(delta.nominal.m_as(u.m), [1, 2, 3], rtol=0, atol=1e-9)
+    assert not delta.uncertainty.missing
+
+
+def test_unique_anchor_and_target_identity_and_report_height(tied_mark, survey_mark):
+    from gmeterpy.io import replay_marks
+
+    visits = _visits()
+    a = tied_mark("A", [1, 0, 0] * u.m)
+    marks = {"A": a, "B": survey_mark("B"), "C": survey_mark("C")}
+    record = occupation_record(visits, marks)
+    sample = record["samples"]["A"]
+    sample["offset"] = replace(sample["offset"], height=200 * u.m)
+    with pytest.raises(ValueError, match="geometry"):
+        replay_marks(record)
+
+    b = survey_mark("B")
+    clash = replace(a, ties=(replace(a.ties[0], end=b.id),))
+    with pytest.raises(ValueError, match="one station history"):
+        occupation_record(visits, marks | {"A": clash})
