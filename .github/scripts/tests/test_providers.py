@@ -1,6 +1,7 @@
 """Check source monitoring with offline responses and disposable archives."""
 
 import io
+import json
 import sys
 import unittest
 from importlib.util import find_spec
@@ -90,10 +91,10 @@ class LoadingChecks(unittest.TestCase):
     def test_wrong_size_login_and_truncation(self):
         self.http.open.return_value.headers["Content-Range"] = "bytes 0-511/1000"
         with self.assertRaises(ValueError):
-            providers.probe("eot20", "monthly")
+            providers.probe("dtu23", "monthly")
         self.http.open.return_value = Response(b"<html>Login</html>".ljust(512), 200)
         with self.assertRaises(RuntimeError):
-            providers.probe("eot20", "daily")
+            providers.probe("dtu23", "daily")
         self.http.open.return_value = Response(b"PK")
         with self.assertRaises(OSError):
             providers.probe("scar-7.12", "daily")
@@ -147,7 +148,56 @@ class LoadingChecks(unittest.TestCase):
             )
             reader.assert_not_called()
 
+    def eot_responses(self, size=1024):
+        record = {
+            "@type": "Dataset",
+            "identifier": "https://doi.org/10.17882/79489",
+            "distribution": [
+                {"contentUrl": self.catalogue["eot20"].url, "fileSize": size}
+            ],
+        }
+        index = Response(
+            b'<script type="application/ld+json">'
+            + json.dumps(record).encode()
+            + b"</script>",
+            200,
+        )
+        attachment = Response(b"", 200)
+        attachment.headers = {
+            "Content-Length": "1024",
+            "Content-Disposition": "attachment;filename=85762.zip",
+        }
+        return [index, attachment]
+
+    def test_eot_metadata_only(self):
+        self.http.open.side_effect = self.eot_responses()
+        result = providers.probe("eot20", "daily")
+        self.assertEqual(self.http.open.call_args.args[0].get_method(), "HEAD")
+        self.assertEqual(result["levels"], {"L1": "passed", "L2": "unverified"})
+        self.assertNotIn("sample_bytes", result["metrics"])
+        self.http.open.side_effect = [*self.eot_responses(), TimeoutError()]
+        result = providers.probe("eot20", "weekly")
+        self.assertTrue(result["metrics"]["range_timeout"])
+        self.assertEqual(result["status"], "unavailable")
+        self.assertEqual(result["levels"]["L2"], "unverified")
+        self.http.open.side_effect = [
+            *self.eot_responses(),
+            Response(b"PK\x03\x04" + bytes(508)),
+        ]
+        self.assertEqual(providers.probe("eot20", "weekly")["levels"]["L2"], "passed")
+
+    def test_eot_changed_registration(self):
+        self.http.open.side_effect = self.eot_responses(1025)
+        with self.assertRaises(ValueError):
+            providers.probe("eot20", "daily")
+        responses = self.eot_responses()
+        responses[1].headers["Content-Disposition"] = "attachment;filename=another.zip"
+        self.http.open.side_effect = responses
+        with self.assertRaises(ValueError):
+            providers.probe("eot20", "daily")
+
     def test_reader_failure_retains_integrity_result(self):
+        self.http.open.side_effect = self.eot_responses()
         with (
             patch.object(providers, "_fetch"),
             patch.object(providers, "_read", side_effect=ValueError),

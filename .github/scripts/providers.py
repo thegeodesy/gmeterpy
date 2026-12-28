@@ -2,6 +2,7 @@
 
 import cmath
 import hashlib
+import json
 import re
 import subprocess
 import sys
@@ -23,6 +24,7 @@ _PROVIDERS = {
     "scar-7.12": "BAS",
     "scar-7.13": "BAS",
 }
+_SEANOE = "https://www.seanoe.org/data/00683/79489/"
 _FES = "https://doi.org/10.24400/527896/A01-2024.004"
 _SAMPLE = 512
 _BUDGET = 4_100_000_000
@@ -58,6 +60,7 @@ def inventory():
             "endpoint_sha256": hashlib.sha256(item.url.encode()).hexdigest(),
             "capability": "loading",
         }
+    resources["eot20"]["catalogue"] = _SEANOE
     resources["fes2022b.discovery"] = {
         "provider": "AVISO",
         "edition": "FES2022b",
@@ -79,6 +82,52 @@ class _HTTPS(HTTPRedirectHandler):
         if urlsplit(newurl).scheme != "https":
             raise PermissionError("Unexpected redirect")
         return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+def _eot_metadata(item):
+    """Match the corrected EOT20 distribution to its HTTP attachment headers.
+
+    SEANOE may stall on byte ranges for this 2.33 GB archive. A catalogue
+    and HEAD match confirms reachability only. The monthly job still uses
+    the installed downloader to verify the complete SHA-256.
+    """
+    opener = build_opener(_HTTPS())
+    headers = {
+        "Accept-Encoding": "identity",
+        "User-Agent": "gMeterPy source monitor/1.0 (+https://github.com/thegeodesy/gmeterpy)",
+    }
+    with opener.open(Request(_SEANOE, headers=headers), timeout=20) as response:
+        raw = response.read(262145)
+        if response.status != 200 or len(raw) > 262144:
+            raise RuntimeError("Unexpected SEANOE catalogue response")
+    records = re.findall(
+        rb'<script[^>]*type=["\']application/ld\+json["\'][^>]*>(.*?)</script>',
+        raw,
+        re.I | re.S,
+    )
+    if not any(
+        isinstance(doc, dict)
+        and doc.get("@type") == "Dataset"
+        and doc.get("identifier") == "https://doi.org/10.17882/79489"
+        and any(
+            entry.get("contentUrl") == item.url
+            and entry.get("fileSize") == item.size_bytes
+            for entry in doc.get("distribution", [])
+        )
+        for doc in map(json.loads, records)
+    ):
+        raise ValueError("SEANOE distribution changed")
+    request = Request(item.url, headers=headers, method="HEAD")
+    with opener.open(request, timeout=20) as response:
+        disposition = response.headers.get("Content-Disposition", "")
+        if (
+            response.status != 200
+            or response.headers.get("Content-Length") != str(item.size_bytes)
+            or not re.fullmatch(
+                r'attachment;\s*filename=(?:85762\.zip|"85762\.zip")', disposition, re.I
+            )
+        ):
+            raise ValueError("EOT20 attachment changed")
 
 
 def _sample(key, item):
@@ -263,12 +312,32 @@ def probe(key, mode):
     if resource["access"] == "manual":
         return {"levels": {}, "status": "manual"}
     item = _datasets().get(key)
-    _sample(key, item)
+    if key == "eot20":
+        _eot_metadata(item)
+        metadata = {
+            "levels": {"L1": "passed", "L2": "unverified"},
+            "metrics": {"declared_bytes": item.size_bytes},
+        }
+        if mode == "daily":
+            return metadata
+        if mode == "weekly":
+            try:
+                _sample(key, item)
+            except TimeoutError:
+                metadata["metrics"]["range_timeout"] = True
+                metadata["status"] = "unavailable"
+                return metadata
+    else:
+        _sample(key, item)
     levels = {"L1": "passed"}
     if item is None:
         return {"levels": levels, "status": "partial"}
-    levels["L2"] = "passed"
-    metrics = {"sample_bytes": _SAMPLE}
+    if key == "eot20" and mode in ("monthly", "candidate"):
+        levels["L2"] = "unverified"
+        metrics = {"declared_bytes": item.size_bytes}
+    else:
+        levels["L2"] = "passed"
+        metrics = {"sample_bytes": _SAMPLE}
     result = {"levels": levels, "metrics": metrics}
     if mode in {"monthly", "candidate"}:
         with TemporaryDirectory() as directory:
@@ -282,6 +351,7 @@ def probe(key, mode):
             except ValueError:
                 levels["L3"] = "failed"
                 return {**result, "status": "content"}
+            levels["L2"] = "passed"
             levels["L3"] = "passed"
             metrics["archive_bytes"] = item.size_bytes
             try:
