@@ -7,7 +7,6 @@ _EXPORTS = {
     "VerticalGravityProfile": "vgrad",
     "atmospheric_pressure_correction": "atmosphere",
     "get_polar_motion": "polar_motion",
-    "get_polar_motion_auto": "polar_motion",
     "normal_pressure": "atmosphere",
     "ocean_loading": "ocean_loading",
     "polar_motion_correction": "polar_motion",

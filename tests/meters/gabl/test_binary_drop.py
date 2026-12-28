@@ -7,6 +7,7 @@ from hashlib import sha256
 from pathlib import Path
 from unittest.mock import patch
 
+import astropy_iers_data
 import numpy as np
 import pandas as pd
 import pytest
@@ -23,7 +24,6 @@ from gmeterpy.meters.gabl import (
     corrections,
     parser,
     process_project,
-    workflow,
 )
 from gmeterpy.meters.gabl.parser import (
     load_from_path,
@@ -821,6 +821,25 @@ def test_failed_robust_fit_preserves_drops_and_light_sampling(
     assert project.metadata("c_dop")["schema"] == "esd"
 
 
+def test_historical_poles_restore_without_tables(tmp_path, monkeypatch):
+    write_series(tmp_path)
+    tide = tmp_path / "tide.dat"
+    tide.write_text("20250101 120000 400 100 20\n20250101 121500 400 100 20\n")
+    project = process_project(tmp_path, tide=tide, prolet_ocean="embedded")
+    path = tmp_path / "poles.gabl"
+    project.snapshot().save(path)
+
+    for name in ("IERS_A_FILE", "IERS_B_FILE"):
+        monkeypatch.setattr(astropy_iers_data, name, str(tmp_path / "missing"))
+    restored = GABLRevision.load(path).project
+
+    for column in ("xp", "yp", "c_polar"):
+        np.testing.assert_array_equal(restored.data[column], project.data[column])
+    for column in ("xp", "yp"):
+        assert restored.metadata(column) == project.metadata(column)
+        assert set(restored.metadata(column)["inputs_sha256"]) == {"iers_b"}
+
+
 def test_robust_gravity_and_screening(tmp_path):
     write_series(tmp_path)
     tide = tmp_path / "tide.dat"
@@ -1400,12 +1419,6 @@ def test_cli_correction_sources(
         "20250101 100000 400 100 20\n20250101 121500 400 100 20\n"
     )
 
-    def legacy_lookup(jd):
-        assert pole == "legacy"
-        return np.full(len(jd), 0.1) * u.arcsec, np.full(len(jd), 0.2) * u.arcsec
-
-    monkeypatch.setattr(workflow, "get_polar_motion_auto", legacy_lookup)
-
     args = ["data"]
     if use_file:
         args += ["--tide", "tide.dat"]
@@ -1415,6 +1428,8 @@ def test_cli_correction_sources(
         args += ["--tide-model", "pygtide"]
     if pole == "iers":
         args += ["--polar-model", "iers"]
+    elif tide == "pygtide":
+        args += ["--polar-iers", "predicted"]
     if tide == "pygtide" or pole == "iers":
         args += ["--ellipsoidal-height", "280", "--timezone", "1.5"]
     if tide == "pygtide" and pole == "iers" and use_file:
@@ -1440,8 +1455,21 @@ def test_cli_correction_sources(
         policy = "rapid" if "--tide-iers" in args else "final"
         assert project.corrections["c_tide"][1]["earth_orientation"] == policy
     if pole == "legacy":
-        np.testing.assert_array_equal(rows.xp, 0.1)
-        np.testing.assert_array_equal(rows.yp, 0.2)
+        # C04 at the UTC midnights of 1 and 2 January 2025, in arcseconds.
+        fraction = (rows.index - pd.Timestamp("2025-01-01")) / pd.Timedelta(days=1)
+        for name, start, end in (
+            ("xp", 0.144115, 0.142956),
+            ("yp", 0.305105, 0.305005),
+        ):
+            np.testing.assert_allclose(
+                rows[name], start + fraction * (end - start), atol=1e-12, rtol=0
+            )
+            metadata = project.metadata(name)
+            assert metadata["earth_orientation"]["status"] == "final"
+            assert metadata["earth_orientation_policy"] == (
+                "predicted" if tide == "pygtide" else "final"
+            )
+            assert set(metadata["inputs_sha256"]) == {"iers_b"}
     else:
         assert project.corrections["c_polar"][0] is corrections.polar_motion
         policy = "predicted" if "--polar-iers" in args else "final"
@@ -1450,6 +1478,7 @@ def test_cli_correction_sources(
 
     output = capsys.readouterr().err
     assert "Incomplete N-S pair. Only N contributes." in output
+    assert "c_polar uses final IERS data." in output
     assert project._set._final.azimuths.item() == 1
     assert ("Ocean loading omitted" in output) == (not use_file)
     assert ("may count ocean loading twice" in output) == (prolet_ocean == "replay")

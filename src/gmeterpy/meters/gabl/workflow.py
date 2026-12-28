@@ -4,16 +4,18 @@ import math
 from pathlib import Path
 
 from thegeodesy import u
+from thegeodesy.referencing import Epoch
 
 from gmeterpy.io import read_blq, read_prolet
 from gmeterpy.io.prolet import PROLET_OCEAN_MODES
 from gmeterpy.meters.freefall.drop import DROP_MODELS
 from gmeterpy.meters.freefall.fsol import LIGHT_SAMPLING
+from gmeterpy.models._iers import installed_orientation
+from gmeterpy.models.measurement import Measurement
 from gmeterpy.models.ocean_loading._admittance import (
     ADMITTANCE_MODES,
     resolve_admittance,
 )
-from gmeterpy.models.polar_motion import get_polar_motion_auto
 
 from . import corrections
 from .core import GROUPS, GABLProject
@@ -67,7 +69,7 @@ def _blq_admittance(ocean_blq, tide_model, tide, **options):
 
 
 def _station_geometry(tide_model, polar_model, height):
-    """Build the shared station arguments for PyGTide and IERS polar motion."""
+    """Build the shared station arguments for PyGTide and geocentric polar motion."""
     if tide_model != "pygtide" and polar_model != "iers":
         return None
 
@@ -136,9 +138,18 @@ def _apply_polar_motion(project, polar_model, polar_iers, geometry):
             earth_orientation=polar_iers or "final",
         )
     else:
-        xp, yp = get_polar_motion_auto(project.data.jd.to_numpy())
-        project.add_quantity_column("xp", xp)
-        project.add_quantity_column("yp", yp)
+        epochs = Epoch.from_datetime64(
+            project.index.to_numpy(dtype="datetime64[ns]"), scale="utc"
+        )
+        policy = polar_iers or "final"
+        table = installed_orientation(epochs, policy, component="pole")
+        metadata = {
+            "earth_orientation_policy": policy,
+            "earth_orientation": table.metadata,
+            "inputs_sha256": table.inputs_sha256,
+        }
+        for name, angle in zip(("xp", "yp"), table.pole(epochs), strict=True):
+            project.add_quantity_column(name, Measurement(angle * u.arcsec, metadata))
 
 
 def _source_notes(project):
@@ -150,6 +161,8 @@ def _source_notes(project):
         if name not in project.corrections:
             continue
         metadata = project.metadata(name)
+        if name == "c_polar" and not (metadata or {}).get("earth_orientation"):
+            metadata = project.metadata("xp")
         if not metadata or "earth_orientation" not in metadata:
             continue
 
@@ -233,7 +246,7 @@ def process_project(
         Override the recorded elevation above sea level in metres used
         for the pressure correction and the BLQ elevation check.
     ellipsoidal_height : float, optional
-        WGS84 ellipsoidal height in metres. Required for IERS polar motion
+        WGS84 ellipsoidal height in metres. Required for geocentric polar motion
         and for PyGTide, which accepts heights from -500 to 5000 m.
     timezone : float, optional
         Instrument time minus UTC in hours (default 0). This finite
@@ -265,12 +278,13 @@ def process_project(
         Expected GABL elevation in metres when it differs from the BLQ
         height. This check leaves the pressure correction unchanged.
     polar_model : {"legacy", "iers"}, optional
-        Automatic Astropy pole lookup (default) or offline IERS poles
-        with geocentric station geometry.
+        Use the historical station geometry (default) or geocentric
+        geometry with ellipsoidal height. Both use installed IERS poles.
     tide_iers, ocean_iers, polar_iers : {"final", "rapid", "predicted"}, optional
-        Data permitted for PyGTide, BLQ and IERS polar motion respectively.
+        Data permitted for PyGTide, BLQ and either polar model respectively.
         Each defaults to final IERS B. Rapid admits observed IERS A data
         and predicted also admits forecasts. Set only for active models.
+        Dates outside the installed coverage raise an error.
     tdb, tda : int, optional
         Nonnegative initial and final sample counts to discard per drop
         (both zero by default). Retain at least four samples. Elapsed
@@ -328,8 +342,8 @@ def process_project(
     Greenwich phase lags. Both are converted to additive corrections
     before screening. See `process_occupation` for the weighting of groups
     and opposing azimuths. No reports or plots are written and the working
-    directory is unchanged. Legacy polar motion can download IERS tables
-    when automatic downloads are enabled in Astropy.
+    directory is unchanged. Both polar models use the installed IERS
+    files without downloading updates or extrapolating coordinates.
 
     Examples
     --------
@@ -394,8 +408,6 @@ def process_project(
         raise ValueError(f"PROLET file not found: {tide}")
     if tide_iers and tide_model != "pygtide":
         raise ValueError("--tide-iers requires --tide-model pygtide")
-    if polar_iers and polar_model != "iers":
-        raise ValueError("--polar-iers requires --polar-model iers")
 
     ocean_admittance = _blq_admittance(
         ocean_blq,
