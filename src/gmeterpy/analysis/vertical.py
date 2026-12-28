@@ -249,6 +249,56 @@ class LevelledTraverse:
             transfer_ugal=self.correction.nominal.magnitude,
         )
 
+    def locate(self, marks):
+        """Locate the sensor and reporting point at each reading epoch.
+
+        Parameters
+        ----------
+        marks : mapping of str to gmeterpy.survey.SurveyMark
+            Explicit correspondence from each assigned point label to a
+            distinct physical mark. Use one frame and ellipsoid, with both
+            heights along the normal from the declared datum.
+
+        Returns
+        -------
+        tuple of gmeterpy.survey.ReadingLocation
+            One pair per reading in table order, including rejected rows.
+            Each installation is identified by model, serial, loop and setup
+            number. The signed gravity transfer is unchanged.
+
+        Raises
+        ------
+        ValueError
+            For missing or inconsistent marks or a setup spanning a break
+            in station coverage.
+        """
+        from gmeterpy.survey.marks import ReadingLocation, _survey_marks, _utc
+
+        rows = self.traverse.readings
+        table = rows.table
+        selected = _survey_marks(marks, table.point.unique(), self.height_datum)
+        for _, group in table.groupby("setup"):
+            mark = selected[group.point.iloc[0]]
+            mark._covering(_utc(group.utc.min()), _utc(group.utc.max()))
+
+        accepted = set(rows.accepted)
+        locations = []
+        for i, row in enumerate(table.itertuples()):
+            mark = selected[row.point]
+            epoch = _utc(row.utc)
+            sensor = mark.locate(epoch, self.heights[i], point=f"{mark.id}/sensor")
+            report = mark.locate(epoch, self.height, point=f"{mark.id}/report")
+            locations.append(
+                ReadingLocation(
+                    row.id,
+                    (*self.traverse.key, int(row.setup)),
+                    row.id in accepted,
+                    sensor,
+                    report,
+                )
+            )
+        return tuple(locations)
+
 
 def transfer_traverse(traverse, *, heights, profiles, height, height_datum):
     """Prepare per-reading transfers without changing the original indications.

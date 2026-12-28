@@ -283,6 +283,51 @@ class AbsoluteOccupation:
         object.__setattr__(result, "revision", revision)
         return result
 
+    def locate(self, mark, *, epoch=None, height=None):
+        """Locate the reported gravity above a dated physical mark.
+
+        Parameters
+        ----------
+        mark : gmeterpy.survey.SurveyMark
+            Matching station, point and local height datum. Its ellipsoid
+            normal must be the vertical used for the reported height.
+        epoch : thegeodesy.referencing.Epoch, optional
+            Representative UTC instant within the inclusive visit. Defaults
+            to the midpoint in elapsed SI time, rounded down to nanoseconds.
+        height : thegeodesy.metrology.Quantity, optional
+            Measured reporting height with the same nominal value. Defaults
+            to the fixed declared level. Reuse sources already present in
+            gravity for a shared height error.
+
+        Returns
+        -------
+        gmeterpy.survey.SurveyLocation
+            Dated reporting point. Gravity and corrections remain unchanged.
+
+        Raises
+        ------
+        ValueError
+            For inconsistent labels or heights, an invalid representative
+            epoch or a visit spanning a gap or change of station solution.
+        """
+        from gmeterpy.survey.marks import SurveyMark, _utc
+
+        if not isinstance(mark, SurveyMark) or (
+            mark.station,
+            mark.point,
+            mark.height_datum,
+        ) != (self.station, self.point, self.height_datum):
+            raise ValueError("Check station, point and height datum")
+        if height is None:
+            height = self.height
+        elif (
+            not isinstance(height, Quantity)
+            or height.nominal.ndim
+            or not _same_height([height.nominal, self.height])
+        ):
+            raise ValueError("Use the declared reporting height")
+        return mark._visit(_utc(self.start), _utc(self.end), height, epoch)
+
     def save(self, path, *, overwrite: bool = False) -> None:
         """Save this visit independently for later comparison.
 
