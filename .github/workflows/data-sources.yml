@@ -1,0 +1,66 @@
+name: Source availability
+run-name: Sources ${{ inputs.mode || (github.event.schedule == '26 7 * * 2' && 'weekly' || 'daily') }}
+
+on:
+  schedule:
+    - cron: "33 5 * * *"
+    - cron: "26 7 * * 2"
+  workflow_dispatch:
+    inputs:
+      mode:
+        type: choice
+        default: daily
+        options: [daily, weekly]
+      entry:
+        description: Registered resource or all resources
+        type: choice
+        default: all
+        options:
+          - all
+          - "eot20"
+          - "dtu23"
+          - "got5.5"
+          - "re14"
+          - "gshhg"
+          - "scar-7.12"
+          - "scar-7.13"
+          - "fes2022b.discovery"
+          - "fes2022b"
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  verify:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      MODE: ${{ inputs.mode || (github.event.schedule == '26 7 * * 2' && 'weekly' || 'daily') }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        with:
+          python-version: "3.14"
+          activate-environment: true
+      - run: uv pip install .
+      - name: Restore the preceding scheduled report
+        if: github.event_name == 'schedule'
+        run: python .github/scripts/heartbeat.py --previous "$MODE"
+        env:
+          GH_TOKEN: ${{ github.token }}
+      - name: Check registered resources in isolation
+        env:
+          ENTRY: ${{ inputs.entry || 'all' }}
+        run: python .github/scripts/monitor.py "$MODE" --entry "$ENTRY" --previous previous.json
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: sources-${{ env.MODE }}
+          path: report.json
+          if-no-files-found: error
+          retention-days: 90
