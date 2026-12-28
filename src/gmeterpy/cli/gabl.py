@@ -52,7 +52,7 @@ def _parse_args(argv):
   gabl DATA --tide-model pygtide --ellipsoidal-height 280 --ocean-blq site.blq
 
 Check how PROLET BODY was predicted. Historical replay can count loading twice.
-PyGTide and offline polar motion require the WGS84 ellipsoidal height.
+PyGTide and geocentric polar motion require the WGS84 ellipsoidal height.
 BLQ gravity uses the sensor height above the water reference.
 Use otl to prepare a gravity BLQ file from a local ocean tide model.
 The reports include ocean_loading.json with the active correction source.
@@ -77,7 +77,7 @@ values. Predicted also permits forecasts.""",
         "--ellipsoidal-height",
         type=float,
         metavar="M",
-        help="height above the WGS84 ellipsoid in metres for PyGTide or IERS polar motion",
+        help="height above the WGS84 ellipsoid in metres for PyGTide or geocentric polar motion",
     )
     station.add_argument(
         "--timezone",
@@ -153,8 +153,8 @@ values. Predicted also permits forecasts.""",
         "--polar-model",
         choices=CHOICES["polar_model"],
         default="legacy",
-        help="historical automatic pole lookup (default) or offline IERS poles "
-        "with geocentric station geometry",
+        help="historical station geometry (default) or geocentric geometry "
+        "with ellipsoidal height. Both use installed IERS poles",
     )
     models.add_argument(
         "--tide-iers",
@@ -169,7 +169,7 @@ values. Predicted also permits forecasts.""",
     models.add_argument(
         "--polar-iers",
         choices=CHOICES["polar_iers"],
-        help="pole data permitted for --polar-model iers (default final)",
+        help="pole data permitted for either geometry (default final)",
     )
 
     processing = parser.add_argument_group("processing")
@@ -346,7 +346,7 @@ def main(argv=None):
     bands contain explicit nodal satellites. Missing BLQ waves have phase
     720, while a supplied zero amplitude is an interpolation constraint.
 
-    PyGTide and offline polar motion require WGS84 ellipsoidal height
+    PyGTide and geocentric polar motion require WGS84 ellipsoidal height
     in metres. Each model defaults to final IERS B. Select rapid or
     predicted data separately for each correction as needed.
 

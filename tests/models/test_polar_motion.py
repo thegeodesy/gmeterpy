@@ -1,43 +1,38 @@
-"""
-Test polar motion with the automatic IERS table.
+"""Installed pole data and the separate gravity correction."""
 
-"""
-
+import astropy_iers_data as data
 import numpy as np
 import pytest
-from astropy.time import Time
-from astropy.utils import iers
-from erfa import ErfaWarning
 from thegeodesy import u
+from thegeodesy.referencing import Epoch, Interval
 
 import gmeterpy.models.polar_motion as pm
+from gmeterpy.models._iers import installed_orientation
 
 
-def test_get_polar_motion_auto(monkeypatch):
-    """Check the automatic lookup and its historical status labels."""
-    monkeypatch.setattr(iers.conf, "auto_download", False)
+def test_offline_poles_obey_coverage_and_policy(tmp_path, monkeypatch):
+    epoch = Epoch.from_iso("2013-01-01", scale="utc")
+    final = installed_orientation(epoch, "final", component="pole")
+    last = Epoch.from_datetime64(final.days[-1], scale="utc")
 
-    # Bulletin B with status
-    time = Time("2013-01-01")
-    pm_xy = pm.get_polar_motion_auto(time, return_status=True)
-    assert len(pm_xy) == 3
-    assert pm_xy[-1][0] == "IERS_B"
-    assert np.isfinite(pm_xy[0].magnitude)
-    assert np.isfinite(pm_xy[1].magnitude)
+    with pytest.raises(ValueError, match="final"):
+        installed_orientation(last, "final", component="pole")
+    extended = installed_orientation(last, "predicted", component="pole")
+    np.testing.assert_array_equal(extended.pole(last), (final.x[-1], final.y[-1]))
+    assert set(extended.inputs_sha256) == {"iers_b", "iers_a"}
+    end = Epoch.from_datetime64(extended.days[-1], scale="utc")
+    if extended.metadata["status"] == "rapid":
+        extended = installed_orientation(end, "predicted", component="pole")
+        end = Epoch.from_datetime64(extended.days[-1], scale="utc")
+    with pytest.raises(ValueError, match="coverage"):
+        installed_orientation(end, "predicted", component="pole")
 
-    # Bulletin B with no status
-    pm_xy_without_status = pm.get_polar_motion_auto(time, return_status=False)
-    assert len(pm_xy_without_status) == 2
-    for unlabelled, labelled in zip(pm_xy_without_status, pm_xy[:2], strict=True):
-        assert unlabelled.units == labelled.units == u.arcsec
-        np.testing.assert_array_equal(unlabelled.magnitude, labelled.magnitude)
-
-    # Out of range
-    with pytest.warns(ErfaWarning, match="dubious year"):
-        future_time = Time("2100-01-01")
-    with pytest.warns(UserWarning, match="Some pole coordinates are not from IERS"):
-        _, _, status = pm.get_polar_motion_auto(future_time, return_status=True)
-    assert status[0] == "OUT_OF_RANGE"
+    # Final interpolation up to the last nanosecond needs no Bulletin A.
+    monkeypatch.setattr(data, "IERS_A_FILE", str(tmp_path / "absent"))
+    assert (
+        installed_orientation(last + Interval(-1), "predicted", component="pole")
+        is final
+    )
 
 
 def test_polar_motion_correction():
