@@ -9,7 +9,7 @@ from astropy.time import Time
 from gmeterpy.models._earth_orientation import final_earth_orientation
 from gmeterpy.models.ocean_loading._gauge import gauge_heights
 from gmeterpy.models.ocean_loading._harmonics import MAJOR
-from gmeterpy.models.ocean_loading._prediction import _arguments
+from gmeterpy.models.ocean_loading._prediction import _fes_arguments, _time_scales
 
 CONSTANTS = "constituent,amplitude_m,greenwich_lag_deg\n"
 OBSERVATIONS = "time_utc,water_level_m\n"
@@ -34,7 +34,7 @@ def test_fit_gapped_utc_record_with_datum_trend_and_other_tides(tmp_path):
     table = final_earth_orientation()
     expected = {"M2": 0.6 - 0.3j, "O1": 0.05j, "K1": -0.12}
     waves = {**expected, "S1": 0.2j, "MF": 0.3, "M4": -0.02j}
-    u, f, g = _arguments(time, table, tuple(waves))
+    u, f, g = _fes_arguments(*_time_scales(time, table), tuple(waves))
     tide = sum(
         f[:, i] * abs(z) * np.cos(np.deg2rad(g[:, i]) + u[:, i] + np.angle(z))
         for i, z in enumerate(waves.values())

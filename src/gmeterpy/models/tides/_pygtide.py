@@ -214,7 +214,9 @@ def predict(time, latitude_deg, longitude_deg, height_m, *, earth_orientation="f
 
         # Converting UTC to TT can trigger a leap-second update in Astropy.
         with iers.conf.set_temp("auto_download", False):
-            latitude, permanent = station_response(latitude_deg, height_m, time.tt)
+            tt = time.tt
+        centuries = (tt.jd1 - 2451545.0 + tt.jd2) / 36525
+        latitude, permanent = station_response(latitude_deg, height_m, centuries)
 
         worker = _get_worker(table)
         try:

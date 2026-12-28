@@ -26,11 +26,6 @@ def _time_scales(epochs, table):
     return ut1_mjd, tt_minus_ut1
 
 
-def _arguments(epochs, table, constituents):
-    """Use the supplied-wave convention when fitting tide gauge records."""
-    return _fes_arguments(*_time_scales(epochs, table), constituents)
-
-
 def _fes_arguments(ut1_mjd, tt_minus_ut1, constituents):
     from pyTMD.constituents import arguments
 
@@ -47,6 +42,36 @@ def _supplied(ut1, delta, waves, coefficients):
     phase, factor, greenwich = _fes_arguments(ut1, delta, waves)
     phasors = factor * np.exp(1j * (np.deg2rad(greenwich) + phase))
     return -(phasors @ coefficients).real
+
+
+def _predict(ut1, delta, harmonics, admittance):
+    """Evaluate station harmonics at UT1 MJDs with TT minus UT1 in days.
+
+    Return additive corrections in µGal, line count, nodal convention and
+    the potential catalogue digest when expanding the supplied waves.
+    """
+    digest = None
+    waves = harmonics.constituents
+    coefficients = np.asarray(harmonics.coefficients_uGal, dtype=complex)
+    if admittance == "off":
+        values = _supplied(ut1, delta, waves, coefficients)
+        line_count = len(waves)
+        nodal = "FES"
+    else:
+        values, line_count, digest = _admittance.predict(
+            ut1, ut1 + delta, harmonics, admittance
+        )
+        nodal = "explicit satellites"
+
+        # Only unexpanded long periods still need the FES nodal factors.
+        keep = [i for i, wave in enumerate(waves) if wave not in MAJOR]
+        if admittance == "short" and keep:
+            long_period = tuple(waves[i] for i in keep)
+            values += _supplied(ut1, delta, long_period, coefficients[keep])
+            line_count += len(keep)
+            nodal = "explicit satellites, FES for long periods"
+
+    return values, line_count, nodal, digest
 
 
 def ocean_loading(time, harmonics, *, earth_orientation="final", admittance="off"):
@@ -199,26 +224,9 @@ def ocean_loading(time, harmonics, *, earth_orientation="final", admittance="off
     ut1, delta = _time_scales(epochs, table)
     inputs = table.inputs_sha256
 
-    waves = harmonics.constituents
-    coefficients = np.asarray(harmonics.coefficients_uGal, dtype=complex)
-    if admittance == "off":
-        values = _supplied(ut1, delta, waves, coefficients)
-        line_count = len(waves)
-        nodal = "FES"
-    else:
-        values, line_count, digest = _admittance.predict(
-            ut1, ut1 + delta, harmonics, admittance
-        )
+    values, line_count, nodal, digest = _predict(ut1, delta, harmonics, admittance)
+    if digest is not None:
         inputs["hw1995_tab.txt"] = digest
-        nodal = "explicit satellites"
-
-        # Only unexpanded long periods still need the FES nodal factors.
-        keep = [i for i, wave in enumerate(waves) if wave not in MAJOR]
-        if admittance == "short" and keep:
-            long_period = tuple(waves[i] for i in keep)
-            values += _supplied(ut1, delta, long_period, coefficients[keep])
-            line_count += len(keep)
-            nodal = "explicit satellites, FES for long periods"
 
     if values.shape != (time.size,) or not np.isfinite(values).all():
         raise RuntimeError("Incomplete ocean loading prediction")
@@ -246,7 +254,7 @@ def ocean_loading(time, harmonics, *, earth_orientation="final", admittance="off
         "nodal": nodal,
         "requested_admittance": requested_admittance,
         "admittance": admittance,
-        "ssa_inferred": admittance == "full" and "SSA" not in waves,
+        "ssa_inferred": admittance == "full" and "SSA" not in harmonics.constituents,
         "line_count": line_count,
         "prediction": "pyTMD " + version("pyTMD"),
         "source_sha256": dict(harmonics.source_sha256),
