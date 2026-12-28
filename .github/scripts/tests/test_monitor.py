@@ -17,7 +17,7 @@ def test_provider_contract():
     monitoring.validate(inventory)
     for key, item in inventory.items():
         probe = Mock(return_value={"levels": {"L1": "passed"}})
-        row = monitoring.observe(key, item, "daily", probe, {})
+        row = monitoring.observe(key, item, "daily", probe)
         if item["access"] == "manual":
             probe.assert_not_called()
             assert row["status"] == "manual"
@@ -46,26 +46,22 @@ def test_transport_ownership():
 
 
 def test_installed_entry_points(monkeypatch):
-    """Both scripts delegate to the installed foundation in this checkout."""
+    """The monitor delegates to the installed foundation in this checkout."""
     import runpy
     import sys
     from unittest.mock import Mock
 
-    from thegeodesy.data import heartbeat, monitoring
+    from thegeodesy.data import monitoring
 
     scripts = Path(__file__).resolve().parents[1]
     monkeypatch.syspath_prepend(str(scripts))
     runner = Mock()
-    watchdog = Mock()
     monkeypatch.setattr(monitoring, "run", runner)
-    monkeypatch.setattr(heartbeat, "main", watchdog)
 
     runpy.run_path(str(scripts / "monitor.py"), run_name="__main__")
     runner.assert_called_once_with(
         sys.modules["providers"], scripts.parent / "workflows"
     )
-    runpy.run_path(str(scripts / "heartbeat.py"), run_name="__main__")
-    watchdog.assert_called_once_with()
 
 
 def test_release_requires_qualified_distributions():
@@ -73,10 +69,17 @@ def test_release_requires_qualified_distributions():
     release = (workflows / "release.yml").read_text()
     assert "needs: [checks, qualify]" in release
     assert "needs: [publish, qualify]" in release
-    assert "heartbeat.py --release" in release
+    assert "heartbeat" not in release and "--previous" not in release
     assert "monitor.py candidate --distributions dist" in release
     assert release.count("needs.qualify.outputs.manifest") == 2
     assert "environment: source-review" in release
-    for job in ("data-watchdog", "data-sources", "data-integrity"):
+    assert "SOURCE_RECEIPTS" in release and "SOURCE_REVIEWS" in release
+    assert "continue-on-error" not in release
+    assert not (workflows / "data-watchdog.yml").exists()
+    assert (
+        "Report overdue source checks" in (workflows / "data-sources.yml").read_text()
+    )
+    for job in ("data-sources", "data-integrity"):
         workflow = (workflows / (job + ".yml")).read_text()
-        assert workflow.index("inventory --manifest") < workflow.index("heartbeat.py")
+        assert "schedule:" in workflow and "--previous" not in workflow
+        assert 'monitor.py "$MODE"' in workflow
