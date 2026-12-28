@@ -76,7 +76,7 @@ def main(argv=None):
     args = parser.parse_args(argv)
     if args.command == "list":
         for name, item in resources.DATASETS.items():
-            print(f"{name:<12} {item.size_bytes / 1e6:>7.1f} MB  {item.title}")
+            print(f"{name:<12} {item.file.size / 1e6:>7.1f} MB  {item.title}")
             print(f"  {item.citation}")
         return
 
@@ -92,5 +92,10 @@ def main(argv=None):
             else:
                 path = resources.check(name, args.file, cache_dir=args.cache_dir)
         except (OSError, ValueError) as exc:
-            parser.error(f"{name}: {exc}")
+            detail = (
+                f"{exc}: {exc.__cause__}"
+                if isinstance(exc, OSError) and exc.__cause__
+                else str(exc)
+            )
+            parser.error(f"{name}: {detail}")
         print(path)

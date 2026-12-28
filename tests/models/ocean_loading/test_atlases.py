@@ -85,8 +85,11 @@ def archives(monkeypatch, tmp_path):
     for name, path in files.items():
         registry[name] = replace(
             registry[name],
-            sha256=sha256(path.read_bytes()).hexdigest(),
-            size_bytes=path.stat().st_size,
+            file=replace(
+                registry[name].file,
+                sha256=sha256(path.read_bytes()).hexdigest(),
+                size=path.stat().st_size,
+            ),
         )
     monkeypatch.setattr(resources, "DATASETS", registry)
     return files
@@ -272,7 +275,7 @@ def test_check_long_period_archive_before_decoding_primary(archives, monkeypatch
 
     monkeypatch.setattr(_dtu23, "_integrate", unexpected)
 
-    with pytest.raises(ValueError, match="SHA-256 mismatch for RE14"):
+    with pytest.raises(ValueError, match="re14: expected a regular file"):
         dtu23_harmonics(archives["dtu23"], long_period=archives["got5.5"], **SITE)
 
 
@@ -342,8 +345,8 @@ def test_reject_wrong_release_and_incompatible_long_period_input(
 ):
     output = tmp_path / "Test.blq"
     for model, file, message in (
-        ("got5.5", "dtu23", "SHA-256"),
-        ("dtu23", "got5.5", "SHA-256"),
+        ("got5.5", "dtu23", "got5.5: expected a regular file"),
+        ("dtu23", "got5.5", "dtu23: expected a regular file"),
         ("eot20", "got5.5", "--long-period is unavailable"),
     ):
         with pytest.raises(SystemExit) as exc:
