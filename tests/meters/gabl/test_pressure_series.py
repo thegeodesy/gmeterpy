@@ -3,9 +3,9 @@
 import numpy as np
 import pandas as pd
 import pytest
-from astropy.time import Time
 from thegeodesy import u
 from thegeodesy.metrology import Quantity
+from thegeodesy.referencing import Epoch
 
 from gmeterpy.meters.gabl import PressureSeries, UncertaintyInputs
 
@@ -39,12 +39,12 @@ def test_repeated_targets_and_covariance_from_three_shared_sources():
 
 
 def test_utc_leap_second_and_exact_knots_beside_a_gap():
-    times = Time(
+    times = Epoch.from_iso(
         ["2016-12-31T23:59:59", "2016-12-31T23:59:60", "2017-01-01T00:00:00"],
         scale="utc",
     )
     series = PressureSeries(times[[0, 2]], [990.0, 992.0] * u.hPa)
-    values = series.align(times.tai, max_gap=2 * u.s)
+    values = series.align(times.to_scale("tai"), max_gap=2 * u.s)
     np.testing.assert_array_equal(values.nominal.magnitude, [990, 991, 992])
 
     with pytest.raises(ValueError, match="max_gap"):
@@ -66,6 +66,18 @@ def test_nanosecond_spacing_relative_to_distant_origin_and_timezone_conversion()
     np.testing.assert_array_equal(result.nominal.magnitude, [751.0, 751.5, 752.0])
     with pytest.raises(ValueError, match="bracket"):
         series.align(local[-1:] + pd.Timedelta(nanoseconds=1), max_gap=5 * u.s)
+
+
+def test_epoch_shape_and_interval_limits():
+    for value in (2457754.5, [], [[2457754.5]]):
+        with pytest.raises(ValueError, match="vector"):
+            PressureSeries(Epoch(value, scale="tt"), [750] * MMHG)
+    with pytest.raises(TypeError, match="Epoch"):
+        PressureSeries(["2020-01-01"], [750] * MMHG)
+
+    epochs = Epoch.from_iso(["1800-01-01", "2200-01-01"], scale="tt")
+    with pytest.raises(ValueError, match="nanosecond range"):
+        PressureSeries(epochs, [750, 751] * MMHG)
 
 
 def test_invalid_samples_coverage_and_gap_limits():
@@ -93,7 +105,7 @@ def test_alignment_trace_and_uncertainty_after_pressure_revision(fitted_project)
     original = project.snapshot(
         UncertaintyInputs(barometer=Quantity(0 * MMHG, name="native"))
     )
-    times = project.time[[0, -1]]
+    times = project.index[[0, -1]]
     sensor = Quantity([750.0, 750.0] * MMHG, uncertainty=[0.1, 0.2], name="external")
     series = PressureSeries(times, sensor, sample_ids=("a", "b"), reference="roof")
     revised = original.revise_pressure(
@@ -136,7 +148,7 @@ def test_alignment_trace_and_uncertainty_after_pressure_revision(fitted_project)
 def test_external_record_must_cover_exclusions_and_match_current_epochs(fitted_project):
     project = fitted_project
     original = project.drop_contributions
-    times = project.time[[0, -1]]
+    times = project.index[[0, -1]]
     incomplete = PressureSeries(times[0:1], [750] * MMHG)
     with pytest.raises(ValueError, match="bracket"):
         project.revise_pressure(incomplete, max_gap=1 * u.min)

@@ -212,7 +212,7 @@ def test_historical_measurement_import(tmp_path, version):
     _gabl.save(path, "sample", measured, overwrite=True)
     with zipfile.ZipFile(path) as archive:
         current = json.loads(archive.read("manifest.json"))
-    assert current["version"] == 5
+    assert current["version"] == 6
     kind, physical, metadata = current["state"]
     assert kind == "measurement"
     assert metadata == manifest["state"][3]

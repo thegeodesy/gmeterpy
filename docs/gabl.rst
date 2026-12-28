@@ -251,7 +251,7 @@ brackets all four drops. The same offset affects both readings.
 .. doctest::
 
     >>> from gmeterpy.meters.gabl import PressureSeries
-    >>> times = project.time[[0, -1]]
+    >>> times = project.index[[0, -1]]
     >>> readings = Quantity([740., 743.]*u.mmHg, uncertainty=0.1, name="sensor")
     >>> barometer = PressureSeries(
     ...     times, readings + offset, sample_ids=["start", "end"], reference="station A")

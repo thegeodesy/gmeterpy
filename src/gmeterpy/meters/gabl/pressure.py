@@ -4,12 +4,10 @@ from dataclasses import dataclass
 
 import numpy as np
 import pandas as pd
-from astropy.time import Time
 from scipy import sparse
 from thegeodesy import u
 from thegeodesy.metrology import Quantity, magnitude_in, propagate
-
-_DAY_NS = 86_400_000_000_000
+from thegeodesy.referencing import Epoch
 
 
 def _epochs(value):
@@ -18,25 +16,20 @@ def _epochs(value):
             raise ValueError("Missing pressure or drop epoch")
         if value.tz is not None:
             value = value.tz_convert(None)
-        value = Time(value.to_numpy(), format="datetime64", scale="utc")
-    if not isinstance(value, Time):
-        raise TypeError("Expected astropy Time or a pandas DatetimeIndex")
-    if value.scale not in ("utc", "tai", "tt"):
-        raise ValueError("Use UTC, TAI or TT epochs for pressure alignment")
-    if value.ndim != 1 or not value.size or np.any(value.mask):
-        raise ValueError("Expected a nonempty vector of unmasked epochs")
+        value = Epoch.from_datetime64(value.to_numpy(), scale="utc")
+    if not isinstance(value, Epoch):
+        raise TypeError("Expected an Epoch or a pandas DatetimeIndex")
+    if len(value.shape) != 1 or not value.shape[0]:
+        raise ValueError("Expected a nonempty vector of epochs")
     return value
 
 
 def _elapsed(time, origin):
-    # Keep the integral days separate. A single Julian date, or even a
-    # long span in float seconds, can lose the order of close observations.
-    dt = time.tai - origin.tai
-    if np.any(np.abs(dt.jd1) > np.iinfo(np.int64).max // _DAY_NS - 1):
-        raise ValueError("Time span exceeds the nanosecond range")
-    return dt.jd1.astype(np.int64) * _DAY_NS + np.rint(dt.jd2 * _DAY_NS).astype(
-        np.int64
-    )
+    """Return SI nanoseconds from a common instant on the TAI scale."""
+    try:
+        return (time.to_scale("tai") - origin.to_scale("tai")).nanoseconds
+    except OverflowError as exc:
+        raise ValueError("Time span exceeds the nanosecond range") from exc
 
 
 def _gap_limit(value):
@@ -54,7 +47,7 @@ class PressureSeries:
 
     Parameters
     ----------
-    time : astropy.time.Time or pandas.DatetimeIndex
+    time : thegeodesy.referencing.Epoch or pandas.DatetimeIndex
         Strictly increasing UTC, TAI or TT sample epochs. A naive pandas
         index is UTC. A timezone-aware index is converted to UTC.
     pressure : thegeodesy.metrology.Quantity or pint.Quantity
@@ -72,7 +65,8 @@ class PressureSeries:
     TypeError
         For unsupported times or pressures without units.
     ValueError
-        If an epoch, sample, identifier or pressure unit is invalid.
+        If an epoch, sample, identifier or pressure unit is invalid, or
+        a time span exceeds the signed 64-bit nanosecond range.
 
     Examples
     --------
@@ -93,13 +87,13 @@ class PressureSeries:
     0.0
     """
 
-    _time: Time
+    time: Epoch
     pressure: Quantity
     sample_ids: tuple[str, ...]
     reference: str
 
     def __init__(self, time, pressure, *, sample_ids=None, reference=""):
-        time = _epochs(time).copy()
+        time = _epochs(time)
         elapsed = _elapsed(time, time[0])
         if np.any(elapsed[1:] <= elapsed[:-1]):
             raise ValueError(
@@ -114,34 +108,29 @@ class PressureSeries:
         if values.shape != time.shape or np.any(values <= 0):
             raise ValueError("Expected one positive absolute pressure per epoch")
         if sample_ids is None:
-            sample_ids = map(str, range(len(time)))
+            sample_ids = map(str, range(time.shape[0]))
         if isinstance(sample_ids, str):
             raise TypeError("Supply a sequence of pressure sample IDs")
         ids = tuple(sample_ids)
         if (
-            len(ids) != len(time)
+            len(ids) != time.shape[0]
             or any(not isinstance(k, str) or not k.strip() for k in ids)
             or len(set(ids)) != len(ids)
         ):
             raise ValueError("Supply one unique, nonblank pressure sample ID per epoch")
         if not isinstance(reference, str):
             raise TypeError("Expected a pressure reference string")
-        object.__setattr__(self, "_time", time)
+        object.__setattr__(self, "time", time)
         object.__setattr__(self, "pressure", pressure)
         object.__setattr__(self, "sample_ids", ids)
         object.__setattr__(self, "reference", reference)
-
-    @property
-    def time(self) -> Time:
-        """Independent copy of the sample epochs in their input scale."""
-        return self._time.copy()
 
     def align(self, time, *, max_gap) -> Quantity:
         """Interpolate pressure and propagate the covariance of the samples.
 
         Parameters
         ----------
-        time : astropy.time.Time or pandas.DatetimeIndex
+        time : thegeodesy.referencing.Epoch or pandas.DatetimeIndex
             Nonempty target vector in any order. Repeated epochs are allowed.
             Time scales follow the same rules as the sample epochs.
         max_gap : pint.Quantity
@@ -172,8 +161,8 @@ class PressureSeries:
 
     def _align(self, time, max_gap):
         limit = _gap_limit(max_gap)
-        source = _elapsed(self._time, self._time[0])
-        target = _elapsed(_epochs(time), self._time[0])
+        source = _elapsed(self.time, self.time[0])
+        target = _elapsed(_epochs(time), self.time[0])
         if np.any(target < 0) or np.any(target > source[-1]):
             raise ValueError("Pressure samples must bracket all drop epochs")
 
@@ -216,7 +205,9 @@ class _Alignment:
     limit: int
 
     def check(self, time, order):
-        if not np.array_equal(_elapsed(time, self.series._time[0]), self.target[order]):
+        if not np.array_equal(
+            _elapsed(_epochs(time), self.series.time[0]), self.target[order]
+        ):
             raise ValueError("Drop epochs changed. Repeat the pressure alignment.")
 
     def table(self, ids, order):

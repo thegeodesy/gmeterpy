@@ -95,7 +95,7 @@ def _check_pressure(project):
         return
 
     alignment = reading.alignment
-    values, repeated = alignment.series._align(project.time, alignment.limit * u.ns)
+    values, repeated = alignment.series._align(project.index, alignment.limit * u.ns)
     ids = tuple(project._drop_ids())
     saved = reading.aligned(project, "pres", ids)
     if not _same_quantity(saved, values):

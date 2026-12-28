@@ -8,6 +8,7 @@ import pytest
 from astropy.time import Time
 from thegeodesy import u
 from thegeodesy.metrology import Quantity, SourceRegistry
+from thegeodesy.referencing import Epoch, epoch_record
 
 from gmeterpy.io import _gabl
 from gmeterpy.meters.gabl import GABLRevision, PressureSeries
@@ -35,7 +36,9 @@ def test_original_pressure_record_at_leap_second():
         ]
         series = _gabl._Reader(archive, SourceRegistry(), 5).unpack(record)
 
-    times = Time(["2016-12-31T23:59:60", "2016-12-31T23:59:59.999999999"])
+    times = Epoch.from_iso(
+        ["2016-12-31T23:59:60", "2016-12-31T23:59:59.999999999"], scale="utc"
+    )
     aligned = series.align(times, max_gap=2 * u.ns)
 
     assert series.time.scale == "tai"
@@ -50,6 +53,23 @@ def test_original_pressure_record_at_leap_second():
     )
     with pytest.raises(ValueError, match="max_gap"):
         series.align(times, max_gap=1 * u.ns)
+
+
+def test_pressure_epoch_record_preserves_clock_history_and_detects_damage():
+    times = Epoch.from_iso(
+        ["2016-12-31T23:59:60.123456789", "2017-01-01"], scale="utc"
+    ).to_scale("tt")
+    series = PressureSeries(times, [999, 1001] * u.hPa)
+    with ZipFile(BytesIO(), "w") as archive:
+        record = _gabl._Writer(archive).pack(series)
+        reader = _gabl._Reader(archive, SourceRegistry(), 6)
+
+        restored = reader.unpack(record)
+
+        assert epoch_record(restored.time) == epoch_record(times)
+        record[1]["jd2"][0] += 1e-10
+        with pytest.raises(ValueError, match="Damaged epoch"):
+            reader.unpack(record)
 
 
 def test_continuous_rotation_across_utc_step():
@@ -87,7 +107,7 @@ def test_continuous_rotation_across_utc_step():
 
 def test_pressure_clock_and_review_survive_restore(fitted_project, tmp_path):
 
-    stamps = Time(["2025-01-01T00:00:37", "2025-01-01T00:00:48"], scale="tai")
+    stamps = Epoch.from_iso(["2025-01-01T00:00:37", "2025-01-01T00:00:48"], scale="tai")
     pressure = PressureSeries(
         stamps,
         Quantity([749.0, 751.0] * u.mmHg, uncertainty=[0.1, 0.2]),
@@ -102,6 +122,7 @@ def test_pressure_clock_and_review_survive_restore(fitted_project, tmp_path):
     restored = GABLRevision.load(path)
     project = restored.project
 
+    assert epoch_record(project.pressure_series.time) == epoch_record(stamps)
     weights = np.repeat(np.arange(12) / 11, 2)
     np.testing.assert_array_equal(
         project.data.pres, 749 * (1 - weights) + 751 * weights
