@@ -313,3 +313,28 @@ def test_repeated_gabl_reduction_uses_visits_as_samples(repeated_campaign, surve
     expected = b + ((c - b) + (a - b)) * 0.25
     assert_allclose((q[1] - expected).uncertainty.std.m_as(u.uGal), 0, atol=1e-14)
     assert_allclose((q[1] - expected).nominal.m_as(u.uGal), 0, atol=1.2e-7)
+
+
+def test_signed_reference_cancels_in_exchange(survey_mark, tmp_path):
+    source = Quantity(0 * u.uGal, name="common")
+    gains = {"A": 1, "B": -2, "C": 0}
+    visits = {
+        k: replace(v, gravity=v.gravity + gains[k] * source)
+        for k, v in _visits().items()
+    }
+    marks = {k: survey_mark(k) for k in visits}
+    terms = {"A": 0.6, "B": 0.3, "C": 0.1}
+    record = occupation_record(visits, marks, means={"weighted": terms})
+
+    save_record(tmp_path / "signed", record)
+    saved = load_record(tmp_path / "signed")
+    assert saved["rows"] == {
+        "weighted": dict(
+            kind="mean", samples=tuple(terms), weights=tuple(terms.values())
+        )
+    }
+    assert saved["parents"].values.uncertainty.missing
+    q = saved["observations"].values
+    assert not q.uncertainty.missing
+    # A common 2 µGal zero and three independent 1 µGal errors remain.
+    assert_allclose(q.covariance(q).m_as(u.uGal**2), [[4.46]], rtol=2e-15)

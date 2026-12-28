@@ -1,15 +1,15 @@
 """Exchange reduced gravity, physical support and observation ancestry."""
 
 from collections.abc import Mapping
-from math import fsum, isclose, isfinite
-from numbers import Real
+from math import isclose, isfinite
 
 import numpy as np
 from thegeodesy import u
+from thegeodesy.analysis import ObservationOperator, ObservationRow
 from thegeodesy.conventions import tide_system
 from thegeodesy.data import ObservationVector
 from thegeodesy.data.records import scientific_record
-from thegeodesy.metrology import Quantity, propagate
+from thegeodesy.metrology import Quantity
 
 from gmeterpy.survey.marks import SurveyMark, _elapsed, _survey_marks, _utc
 from gmeterpy.survey.relative import _label
@@ -58,7 +58,9 @@ def _mark_records(marks):
     return records
 
 
-def _record(tide, basis, samples, rows, values, parents, evidence, reduction, marks):
+def _record(
+    tide, basis, samples, operator, observations, parents, evidence, reduction, marks
+):
     return dict(
         schema="gravity-observations/1",
         observable="gravity-magnitude",
@@ -69,8 +71,11 @@ def _record(tide, basis, samples, rows, values, parents, evidence, reduction, ma
         correction_basis=_label(basis, "correction basis"),
         samples=samples,
         marks=_mark_records(marks),
-        rows=rows,
-        observations=ObservationVector(tuple(rows), values),
+        rows={
+            key: dict(kind=row.kind, samples=row.samples, weights=row.weights)
+            for key, row in operator.rows.items()
+        },
+        observations=observations,
         parents=parents,
         evidence=evidence,
         reduction=reduction,
@@ -84,56 +89,26 @@ def _differences(pairs):
     for key, pair in pairs.items():
         if not isinstance(pair, (tuple, list)) or len(pair) != 2 or pair[0] == pair[1]:
             raise ValueError("Supply distinct start and end labels")
-        result[key] = dict(kind="difference", samples=tuple(pair), weights=(-1.0, 1.0))
+        result[key] = ObservationRow("difference", tuple(pair), (-1, 1))
     return result
 
 
-def _occupation_rows(ids, differences, means):
+def _occupation_operator(ids, differences, means):
     if means is None and differences is None:
-        return {
-            key: dict(kind="absolute", samples=(key,), weights=(1.0,)) for key in ids
-        }
+        return ObservationOperator(
+            ids, {key: ObservationRow("absolute", (key,), (1,)) for key in ids}
+        )
 
     if means is not None and not isinstance(means, Mapping):
         raise TypeError("Supply means as weights by output ID")
+
     rows = {} if differences is None else _differences(differences)
     for key, terms in ({} if means is None else means).items():
         if key in rows or not isinstance(terms, Mapping) or not terms:
             raise ValueError("Supply a distinct mean ID and weights by visit")
-        if any(
-            isinstance(w, bool) or not isinstance(w, Real) or not isfinite(w)
-            for w in terms.values()
-        ):
-            raise ValueError("Supply finite numerical weights")
-        weights = tuple(map(float, terms.values()))
-        total = fsum(weights)
-        if not isclose(total, 1.0, abs_tol=1e-14, rel_tol=0):
-            raise ValueError("Mean weights must sum to one")
-        # Canonicalise rounding in normalised weights before recording the map.
-        weights = tuple(w / total for w in weights)
-        if fsum(weights) != 1.0:
-            raise ValueError("Mean weights must sum to one at binary64 precision")
-        rows[key] = dict(kind="mean", samples=tuple(terms), weights=weights)
-    if {k for row in rows.values() for k in row["samples"]} != set(ids):
-        raise ValueError("Supply exactly the visits used in the reduction")
-    return rows
+        rows[key] = ObservationRow.mean(terms)
 
-
-def _combine(parents, rows):
-    output = []
-    for row in rows.values():
-        q = parents.take(row["samples"]).values
-        if row["kind"] == "difference":
-            output.append(q[1] - q[0])
-            continue
-        # Centre large absolute values before reducing small gravity changes.
-        g = q.nominal.m_as(u.uGal)
-        w = row["weights"]
-        change = fsum(a * (b - g[0]) for a, b in zip(w, g, strict=True))
-        # Centre the responses as well. An unknown common offset has
-        # exactly unit gain, even when a sparse dot product would round it.
-        output.append(q[0] + propagate(change * u.uGal, (q - q[0], np.asarray([w]))))
-    return Quantity.stack(output)
+    return ObservationOperator(ids, rows)
 
 
 def _number(x):
@@ -200,7 +175,8 @@ def occupation_record(
         Output ID to (start, end) visit IDs for end minus start gravity.
     means : mapping of str to mapping of str to float, optional
         Output ID to fixed dimensionless weights by visit, summing to one.
-        Sums within 1e-14 of unity are normalised before use.
+        Sums within 1e-14 of unity are normalised before use. The recorded
+        coefficients follow `thegeodesy.analysis.ObservationRow.mean`.
         If both reductions are omitted, return the original absolute rows.
         Otherwise output differences then means in the supplied orders.
     epochs, heights : mapping, optional
@@ -290,18 +266,17 @@ def occupation_record(
     parents = ObservationVector(
         tuple(visits), Quantity.stack(v.gravity for v in visits.values())
     )
-    rows = _occupation_rows(parents.ids, differences, means)
-    values = (
-        parents.values
-        if differences is None and means is None
-        else _combine(parents, rows)
+    operator = _occupation_operator(parents.ids, differences, means)
+    observations = (
+        parents if differences is None and means is None else operator.apply(parents)
     )
+
     return _record(
         first.tide_system,
         first.correction_basis,
         samples,
-        rows,
-        values,
+        operator,
+        observations,
         parents,
         evidence,
         dict(kind="occupations"),
@@ -340,7 +315,7 @@ def _readings(item, marks):
     return evidence
 
 
-def _network_map(fit, pairs, reference):
+def _network_map(fit, operator, reference):
     from gmeterpy.analysis._linear import projection
 
     problem = fit.problem
@@ -363,7 +338,9 @@ def _network_map(fit, pairs, reference):
         labels=tuple(labels),
         parameters=fit.parameters,
         centres_ugal=(problem.matrix @ problem._centre()).tolist(),
-        coefficients=[(effects[b] - effects[a]).tolist() for a, b in pairs],
+        coefficients=(
+            operator.matrix @ np.stack([effects[key] for key in operator.ids])
+        ).tolist(),
     )
 
 
@@ -458,16 +435,17 @@ def network_record(fit, marks, differences, *, epoch, correction_basis, referenc
                     mark.locate(epoch, height, point=f"{mark.id}/report")
                 )
 
+    operator = ObservationOperator(tuple(samples), rows)
     parents = ObservationVector(tuple(table.id), problem.values)
     return _record(
         first.traverse.tide_system,
         correction_basis,
         samples,
-        rows,
-        ties.gravity,
+        operator,
+        ObservationVector(tuple(operator.rows), ties.gravity),
         parents,
         evidence,
-        _network_map(fit, ties.pairs, reference),
+        _network_map(fit, operator, reference),
         selected,
     )
 
