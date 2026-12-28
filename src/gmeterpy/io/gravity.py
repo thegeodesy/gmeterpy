@@ -9,6 +9,7 @@ from thegeodesy.analysis import ObservationOperator, ObservationRow
 from thegeodesy.conventions import tide_system
 from thegeodesy.data import ObservationVector
 from thegeodesy.data.records import scientific_record
+from thegeodesy.fields import FieldSites, ScalarField
 from thegeodesy.metrology import Quantity
 
 from gmeterpy.survey.marks import SurveyMark, _elapsed, _survey_marks, _utc
@@ -208,7 +209,7 @@ def occupation_record(
     Examples
     --------
     >>> from gmeterpy.analysis import AbsoluteOccupation
-    >>> from gmeterpy.io import occupation_record
+    >>> from gmeterpy.io import gravity_corrections, occupation_record, reporting_sites
     >>> from gmeterpy.survey import SurveyMark
     >>> from thegeodesy import u
     >>> from thegeodesy.geometry import Ellipsoid, Position, Site
@@ -224,8 +225,17 @@ def occupation_record(
     ...     start="2025-01-01", end="2025-01-01", height=1*u.m,
     ...     height_datum="mark", tide_system="zero tide", correction_basis="test",
     ...     gravity=9.8*u.m/u.s**2, acquisition_id="visit", reference="report")
-    >>> occupation_record({"a":v}, {"a":mark})["observations"].ids
+    >>> record = occupation_record({"a":v}, {"a":mark})
+    >>> reporting_sites(record).ids
     ('a',)
+    >>> from thegeodesy.data import ObservationVector
+    >>> from thegeodesy.fields import ScalarField
+    >>> def correction(points):
+    ...     height = points.radii - 6370999*u.m
+    ...     return ObservationVector(points.ids, height*(-300*u.uGal/u.m))
+    >>> delta = gravity_corrections(record, ScalarField(u.uGal, correction, "Earth"))
+    >>> delta.values.nominal.m_as(u.uGal).tolist()
+    [-300.0]
     """
     from gmeterpy.analysis import AbsoluteOccupation
 
@@ -478,6 +488,180 @@ def replay_marks(record):
     This checks geometry only. It does not refit observations or establish
     the validity of the original survey or the assumption of shared motion.
     """
+    marks, _ = _replay_geometry(record)
+    return marks
+
+
+def reporting_sites(record):
+    """Recover ordered, dated sites for computing a reporting-level field.
+
+    Parameters
+    ----------
+    record : mapping
+        A gravity export from `occupation_record` or `network_record`,
+        optionally restored with `thegeodesy.data.records.load_record`.
+
+    Returns
+    -------
+    thegeodesy.fields.FieldSites
+        Verified reporting locations in sample order. Visit IDs can refer
+        to one physical mark at distinct UTC epochs. Network sites include
+        only points in the requested pairs at the reporting epoch. Ties,
+        motion and offsets retain their signed measurement responses.
+
+    Raises
+    ------
+    ValueError
+        For inconsistent marks, offsets, epochs or reading evidence.
+
+    Notes
+    -----
+    The reporting offset follows the ellipsoid normal at the tied mark.
+    The archived sensor positions and rejected observations are checked
+    during network replay. They are excluded from the field supports.
+    See `occupation_record` for an example.
+    """
+    _, sites = _replay_geometry(record)
+    return sites
+
+
+def gravity_corrections(record, field):
+    """Reduce a prescribed additive correction at the reporting sites.
+
+    Parameters
+    ----------
+    record : mapping
+        A gravity export as for `reporting_sites`. It must describe
+        downward gravity magnitude with additive corrections.
+    field : thegeodesy.fields.ScalarField
+        Model of the signed change in gravity, with acceleration units.
+        It must return one active value for every dated reporting site.
+        A positive correction increases the gravity magnitude. The caller
+        checks the tide system and which terms are already included.
+
+    Returns
+    -------
+    thegeodesy.data.ObservationVector
+        Changes in µGal in observation order. Apply the recorded absolute,
+        end-minus-start or weighted mean row to the corrections. Shared
+        source effects propagate through the same row. The caller can add
+        these changes to the recorded values or analyse them separately.
+
+    Raises
+    ------
+    TypeError, ValueError
+        For invalid geometry, directions, weights, units, masks or IDs.
+
+    Notes
+    -----
+    The function leaves the record unchanged. It evaluates a prescribed
+    change at the reported locations. It cannot replace a correction to
+    individual drops or readings that would require a new adjustment.
+    Use a trusted record. This checks the declared rows and geometry
+    without re-estimating the network or authenticating its ancestry.
+    See `occupation_record` for a runnable example.
+    """
+    if not isinstance(field, ScalarField):
+        raise TypeError("Supply a scalar correction field")
+    if not isinstance(record, Mapping) or any(
+        record.get(key) != value
+        for key, value in (
+            ("observable", "gravity-magnitude"),
+            ("direction", "downward"),
+            ("correction_sign", "additive"),
+            ("centrifugal", "included"),
+        )
+    ):
+        raise ValueError("Expected additive corrections to downward gravity magnitude")
+    sites = reporting_sites(record)
+    try:
+        observations = record["observations"]
+        stored = record["rows"]
+        if (
+            not isinstance(observations, ObservationVector)
+            or any(observations.mask)
+            or set(stored) != set(observations.ids)
+        ):
+            raise ValueError("Inconsistent gravity observation rows")
+        observations.values.to(u.uGal)
+        rows = {k: ObservationRow(**stored[k]) for k in observations.ids}
+        if record["reduction"]["kind"] == "network" and any(
+            r.kind != "difference" for r in rows.values()
+        ):
+            raise ValueError("Expected directed network differences")
+        operator = ObservationOperator(sites.ids, rows)
+        _verify_reduction(record, operator)
+    except (TypeError, KeyError, AttributeError) as exc:
+        raise ValueError("Invalid gravity observation rows") from exc
+
+    correction = field.sample(sites).rows
+    return operator.apply(
+        ObservationVector(sites.ids, correction.values.to(u.uGal), correction.mask)
+    )
+
+
+def _verify_reduction(record, operator):
+    """Check that field weights describe the archived gravity observations."""
+    parents = record["parents"]
+    if not isinstance(parents, ObservationVector) or any(parents.mask):
+        raise ValueError("Expected active parent observations")
+
+    reduction = record["reduction"]
+    if reduction["kind"] == "network":
+        # The fitted map must pass a unit change at a point to the
+        # signed incidence column of every reported difference. Allow
+        # for numerical round-off in the least-squares projection.
+        a = np.asarray(reduction["coefficients"], dtype=float)
+        if (
+            a.shape != (len(operator.rows), len(parents.ids))
+            or not np.isfinite(a).all()
+        ):
+            raise ValueError("Invalid network coefficients")
+        groups = {}
+        for i, key in enumerate(parents.ids):
+            entry = record["evidence"][key]
+            if not entry["accepted"]:
+                raise ValueError("Rejected network parent")
+            groups.setdefault(entry["point"], []).append(i)
+        expected = operator.matrix.tocsc()
+        columns = {key: i for i, key in enumerate(operator.ids)}
+        for point in groups.keys() | columns.keys():
+            incidence = (
+                expected[:, columns[point]].toarray().ravel()
+                if point in columns
+                else 0.0
+            )
+            if not np.allclose(
+                a[:, groups.get(point, [])].sum(axis=1), incidence, rtol=0, atol=1e-10
+            ):
+                raise ValueError(
+                    "Network coefficients disagree with the reporting direction"
+                )
+        return
+
+    inputs = parents.take(operator.ids, require_all=True)
+    expected = operator.apply(inputs).values.to(u.uGal)
+    saved = record["observations"].values.to(u.uGal)
+    delta = expected - saved
+    # Earlier exports used a different summation order for means.
+    # Bound rounding by the magnitudes of the terms in each row.
+    matrix = abs(operator.matrix)
+    eps = 32 * np.finfo(float).eps * max(len(r.samples) for r in operator.rows.values())
+    q = inputs.values.to(u.uGal)
+    if np.any(abs(delta.nominal.magnitude) > eps * (matrix @ abs(q.nominal.magnitude))):
+        raise ValueError("Occupation gravity disagrees with the declared reduction")
+    sources = q.responses
+    for source, effect in delta.responses.items():
+        if (
+            source not in sources
+            or (abs(effect) - eps * (matrix @ abs(sources[source]))).max() > 0
+        ):
+            raise ValueError(
+                "Occupation uncertainty disagrees with the declared reduction"
+            )
+
+
+def _replay_geometry(record):
     try:
         if record["schema"] != "gravity-observations/1":
             raise ValueError("Unknown gravity record")
@@ -504,6 +688,7 @@ def replay_marks(record):
             k for row in record["rows"].values() for k in row["samples"]
         }:
             raise ValueError("Missing or unused reporting geometry")
+        locations = {}
         for key, sample in samples.items():
             mark = marks[key]
             t = sample["epoch"]
@@ -515,6 +700,7 @@ def replay_marks(record):
                     raise ValueError("Inconsistent visit geometry")
             else:
                 loc = mark.locate(t, height, point=f"{mark.id}/report")
+            locations[key] = loc.site
             if scientific_record(_sample(loc)) != scientific_record(sample):
                 raise ValueError("Inconsistent reporting geometry")
 
@@ -522,7 +708,7 @@ def replay_marks(record):
             _replay_readings(marks, samples, evidence)
     except (KeyError, AttributeError, TypeError, IndexError) as exc:
         raise ValueError("Incomplete survey geometry") from exc
-    return marks
+    return marks, FieldSites(locations)
 
 
 def _same_report(a, b):

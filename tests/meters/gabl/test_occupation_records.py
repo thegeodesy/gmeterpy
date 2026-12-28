@@ -338,3 +338,69 @@ def test_signed_reference_cancels_in_exchange(survey_mark, tmp_path):
     assert not q.uncertainty.missing
     # A common 2 µGal zero and three independent 1 µGal errors remain.
     assert_allclose(q.covariance(q).m_as(u.uGal**2), [[4.46]], rtol=2e-15)
+
+
+def test_replay_reporting_corrections(repeated_campaign, tied_mark, tmp_path):
+    from thegeodesy.data import ObservationVector
+    from thegeodesy.fields import ScalarField
+
+    from gmeterpy.io import gravity_corrections, reporting_sites
+
+    visits = dict(repeated_campaign.items())
+    tie = Quantity([2, 0, 0] * u.m, uncertainty=[0.001, 0, 0])
+    marks = dict.fromkeys(visits, tied_mark("A", tie))
+    data = occupation_record(
+        visits,
+        marks,
+        differences={"ba": ("B", "A")},
+        means={"m": {"A": 0.25, "B": 0.5, "C": 0.25}},
+    )
+    save_record(tmp_path / "visits", data)
+    record = load_record(tmp_path / "visits")
+    sites = reporting_sites(record)
+    assert len({p.id for p in sites.points.values()}) == 1
+    assert len({t.isoformat() for t in sites.epochs}) == 3
+    assert sites.ids == tuple(record["samples"])
+
+    def changes(points):
+        base = (points.radii - 6371000 * u.m) * (-0.3 * u.mGal / u.m)
+        return ObservationVector(points.ids, base + [1, 4, 9] * u.uGal)
+
+    original = record["observations"]
+    result = gravity_corrections(record, ScalarField(u.mGal, changes))
+    assert result.ids == ("ba", "m")
+    assert record["observations"] is original
+    assert_allclose(
+        result.values.nominal.magnitude, [-3, -300 * 3.3 + 4.5], atol=1e-6, rtol=0
+    )
+    assert_allclose(
+        result.values.covariance(tie).m_as(u.uGal * u.mm),
+        [[0, 0, 0], [-0.3, 0, 0]],
+        atol=1e-14,
+        rtol=0,
+    )
+    with pytest.raises(ValueError, match="unmasked"):
+        gravity_corrections(
+            record,
+            ScalarField(u.mGal, lambda s: changes(s).with_mask([True, False, False])),
+        )
+    with pytest.raises(ValueError, match="additive"):
+        gravity_corrections(
+            record | {"correction_sign": "subtract"}, ScalarField(u.mGal, changes)
+        )
+
+
+def test_reject_reversed_occupation_field_before_sampling(survey_mark):
+    from thegeodesy.fields import ScalarField
+
+    from gmeterpy.io import gravity_corrections
+
+    visits = _visits()
+    marks = {key: survey_mark(key) for key in visits}
+    data = occupation_record(
+        visits, marks, differences={"ab": ("A", "B"), "bc": ("B", "C")}
+    )
+    data["rows"]["ab"]["samples"] = ("B", "A")
+    model = ScalarField(u.uGal, lambda sites: pytest.fail("Invalid field support"))
+    with pytest.raises(ValueError, match="reduction"):
+        gravity_corrections(data, model)
