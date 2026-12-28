@@ -174,3 +174,47 @@ def test_mixed_meter_directed_closure(prepared, survey_mark):
         atol=2e-12,
     )
     assert_allclose((q[0] + q[1] + q[2]).uncertainty.std.m_as(u.uGal), 0, atol=1e-13)
+
+
+def test_network_reporting_field(prepared, survey_mark):
+    from thegeodesy.data import ObservationVector
+    from thegeodesy.fields import ScalarField
+
+    from gmeterpy.io import gravity_corrections, reporting_sites
+
+    west = prepared("AB", [0, 7], meter=ScintrexCG5)
+    east = prepared("BC", [3, 2], meter=ScintrexCG6, loop="east")
+    fit = RelativeGravityModel(reference="B", drift="none").adjust(
+        [west, east], epoch="day"
+    )
+    epoch = Epoch.from_iso("2020-01-01T01:00:00", scale="utc")
+    marks = {key: survey_mark(key, x=6371000 + i) for i, key in enumerate("ABC")}
+    record = network_record(
+        fit,
+        marks,
+        {"ca": ("C", "A")},
+        epoch=epoch,
+        correction_basis="static",
+        reference="tie",
+    )
+
+    sites = reporting_sites(record)
+    assert sites.ids == ("C", "A")
+    assert sites.epochs == (epoch, epoch)
+    zero = Quantity(0 * u.uGal)
+
+    def gradient(points):
+        q = (points.radii - 6371000 * u.m) * (-300 * u.uGal / u.m)
+        return ObservationVector(points.ids, q + zero)
+
+    change = gravity_corrections(record, ScalarField(u.uGal, gradient))
+    assert change.ids == ("ca",)
+    assert not change.values.uncertainty.missing
+    assert_allclose(change.values.nominal.magnitude, [600], rtol=0, atol=1e-6)
+    record["rows"]["ca"]["samples"] = ("A", "C")
+    with pytest.raises(ValueError, match="direction"):
+        gravity_corrections(record, ScalarField(u.uGal, gradient))
+    record["rows"]["ca"]["samples"] = ("C", "A")
+    record["rows"]["ca"]["weights"] = (1, -1)
+    with pytest.raises(ValueError, match="direction"):
+        gravity_corrections(record, ScalarField(u.uGal, gradient))

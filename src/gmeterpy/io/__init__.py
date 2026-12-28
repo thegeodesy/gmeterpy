@@ -5,6 +5,8 @@ from gmeterpy import _resolve
 _EXPORTS = {
     "BLQStation": "blq",
     "BLQTable": "blq",
+    "gravity_corrections": "gravity",
+    "reporting_sites": "gravity",
     "network_record": "gravity",
     "occupation_record": "gravity",
     "read_blq": "blq",
