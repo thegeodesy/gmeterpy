@@ -257,6 +257,11 @@ class GABLRevision:
         return self._review.copy()
 
     @property
+    def gravity_terms(self) -> tuple[str, ...]:
+        """Signed correction columns in application order, including any transfer."""
+        return tuple(self._project._gravity_terms())
+
+    @property
     def drop_contributions(self) -> pd.DataFrame:
         """Recorded signed contributions in µGal, including zeroes for exclusions.
 
