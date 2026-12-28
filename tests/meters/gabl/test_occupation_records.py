@@ -346,7 +346,8 @@ def test_replay_reporting_corrections(repeated_campaign, tied_mark, tmp_path):
 
     from gmeterpy.io import gravity_corrections, reporting_sites
 
-    visits = dict(repeated_campaign.items())
+    campaign = dict(repeated_campaign.items())
+    visits = {key: campaign[key] for key in "CAB"}
     tie = Quantity([2, 0, 0] * u.m, uncertainty=[0.001, 0, 0])
     marks = dict.fromkeys(visits, tied_mark("A", tie))
     data = occupation_record(
@@ -360,11 +361,17 @@ def test_replay_reporting_corrections(repeated_campaign, tied_mark, tmp_path):
     sites = reporting_sites(record)
     assert len({p.id for p in sites.points.values()}) == 1
     assert len({t.isoformat() for t in sites.epochs}) == 3
-    assert sites.ids == tuple(record["samples"])
+    assert sites.ids == reporting_sites(data).ids == ("C", "A", "B")
+
+    with pytest.raises(ValueError, match="visit parents"):
+        reporting_sites(record | {"parents": record["parents"].take(("C", "A"))})
+    with pytest.raises(ValueError, match="observation rows"):
+        reporting_sites(record | {"rows": {"ba": record["rows"]["ba"]}})
 
     def changes(points):
         base = (points.radii - 6371000 * u.m) * (-0.3 * u.mGal / u.m)
-        return ObservationVector(points.ids, base + [1, 4, 9] * u.uGal)
+        # External corrections follow the original visit order C, A, B.
+        return ObservationVector(points.ids, base + [9, 1, 4] * u.uGal)
 
     original = record["observations"]
     result = gravity_corrections(record, ScalarField(u.mGal, changes))

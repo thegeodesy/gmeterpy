@@ -504,9 +504,10 @@ def reporting_sites(record):
     Returns
     -------
     thegeodesy.fields.FieldSites
-        Verified reporting locations in sample order. Visit IDs can refer
-        to one physical mark at distinct UTC epochs. Network sites include
-        only points in the requested pairs at the reporting epoch. Ties,
+        Verified reporting locations in parent order for occupations.
+        Visits may refer to the same physical mark at distinct UTC epochs.
+        For networks, follow the saved observation order and include each
+        endpoint once, at its first occurrence from start to end. Ties,
         motion and offsets retain their signed measurement responses.
 
     Raises
@@ -684,12 +685,22 @@ def _replay_geometry(record):
         else:
             raise ValueError("Unknown gravity reduction")
 
-        if set(samples) != {
-            k for row in record["rows"].values() for k in row["samples"]
-        }:
+        # Serialisation may sort mapping keys. Only the observation and
+        # parent vectors and the directed endpoints carry physical order.
+        rows = record["rows"]
+        outputs = record["observations"].ids
+        if set(rows) != set(outputs):
+            raise ValueError("Inconsistent gravity observation rows")
+        endpoints = dict.fromkeys(k for key in outputs for k in rows[key]["samples"])
+        if set(samples) != set(endpoints):
             raise ValueError("Missing or unused reporting geometry")
+        order = record["parents"].ids if kind == "occupations" else tuple(endpoints)
+        if set(order) != set(samples):
+            raise ValueError("Inconsistent visit parents and reporting geometry")
+
         locations = {}
-        for key, sample in samples.items():
+        for key in order:
+            sample = samples[key]
             mark = marks[key]
             t = sample["epoch"]
             height = sample["offset"].height
