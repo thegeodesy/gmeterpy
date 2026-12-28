@@ -34,8 +34,9 @@ class InstalledChecks(unittest.TestCase):
             set(entries) - {"fes2022b", "fes2022b.discovery"}, set(DATASETS)
         )
         for key, item in DATASETS.items():
-            self.assertEqual(entries[key]["sha256"], item.sha256)
-            self.assertEqual(entries[key]["size_bytes"], item.size_bytes)
+            self.assertEqual(entries[key]["edition"], item.file.edition)
+            self.assertEqual(entries[key]["sha256"], item.file.sha256)
+            self.assertEqual(entries[key]["size_bytes"], item.file.size)
 
 
 class LoadingChecks(unittest.TestCase):
@@ -43,7 +44,8 @@ class LoadingChecks(unittest.TestCase):
         self.catalogue = {
             key: SimpleNamespace(
                 url="https://example.invalid/model",
-                size_bytes=1024,
+                edition="1",
+                size=1024,
                 sha256="0" * 64,
                 filename="archive.zip",
             )
@@ -62,7 +64,7 @@ class LoadingChecks(unittest.TestCase):
         with self.assertRaises(ValueError):
             providers.inventory()
         del self.catalogue["unregistered"]
-        self.catalogue["dtu23"].size_bytes = 5_000_000_000
+        self.catalogue["dtu23"].size = 5_000_000_000
         with self.assertRaises(ValueError):
             providers.inventory()
 

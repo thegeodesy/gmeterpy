@@ -338,3 +338,65 @@ def test_schedule_validation_and_conflicting_replacements(fitted_project):
 def test_invalid_certificates(changes, error):
     with pytest.raises(error):
         certificate(**changes)
+
+
+def test_physical_log_binds_the_component_and_issue(fitted_project):
+    from gmeterpy.analysis import AbsoluteOccupation
+    from gmeterpy.survey import InstrumentConfiguration, InstrumentHistory
+
+    profile = VerticalGravityProfile(
+        [0, -300], station="A", height_datum="mark", height_range=(0, 1.5)
+    )
+    laser = certificate(
+        instrument="laser-7",
+        configuration="mode B",
+        parameter="laser_scale",
+        certificate_id="L",
+    )
+    other = CalibrationSchedule(
+        instrument=laser.instrument,
+        configuration=laser.configuration,
+        certificates=[laser],
+    )
+    revised = (
+        fitted_project.snapshot()
+        .assign_calibrations(schedule(certificate()), other, reason="Counter and laser")
+        .transfer(
+            height=1.2 * u.m, profile=profile, height_datum="mark", reason="Report"
+        )
+    )
+    visit = AbsoluteOccupation.from_gabl(
+        revised,
+        point="bolt",
+        instrument="AG",
+        tide_system="zero tide",
+        correction_basis="test",
+    )
+    config = InstrumentConfiguration(
+        name="field",
+        valid_from=BEGIN,
+        valid_until=END,
+        event="deployment",
+        label="absolute",
+        location="lab",
+        reference="log",
+        continuity="a",
+        calibrations=(
+            ("clock_scale", "counter-3", "mode A", "C", "1"),
+            ("laser_scale", "laser-7", "mode B", "L", "1"),
+        ),
+    )
+    meter = InstrumentHistory("AG", "GABL", "009", [config])
+
+    assert visit.instrument_configuration(meter) == config
+    with pytest.raises(ValueError, match="GABL"):
+        visit.instrument_configuration(replace(meter, id="different"))
+    wrong = replace(
+        config,
+        calibrations=(
+            ("clock_scale", "counter-4", "mode A", "C", "1"),
+            config.calibrations[1],
+        ),
+    )
+    with pytest.raises(ValueError, match="approved"):
+        visit.instrument_configuration(replace(meter, configurations=[wrong]))

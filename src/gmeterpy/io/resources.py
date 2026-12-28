@@ -1,7 +1,6 @@
 """Download and verify the original model archives used by gMeterPy."""
 
 import os
-import stat
 from dataclasses import dataclass
 from pathlib import Path
 from types import MappingProxyType
@@ -18,24 +17,15 @@ class Dataset:
     ----------
     title : str
         Product, edition and contents of the archive.
-    filename : str
-        Versioned name used in the local cache.
-    url : str
-        HTTPS download URL for this release.
-    size_bytes : int
-        Size of the unmodified archive in bytes, for planning disk usage.
-    sha256 : str
-        Lowercase hexadecimal SHA-256 of the entire archive. The model also
-        checks its individual inputs when calculating station harmonics.
+    file : thegeodesy.data.DatasetFile
+        Versioned filename, provider edition and URL, byte count and
+        SHA-256 digest of the unmodified archive.
     citation : str
         Source credit, licence and link to the provider or dataset record.
     """
 
     title: str
-    filename: str
-    url: str
-    size_bytes: int
-    sha256: str
+    file: DatasetFile
     citation: str
 
 
@@ -45,58 +35,82 @@ DATASETS = MappingProxyType(
     {
         "eot20": Dataset(
             title="EOT20 v1.0.0 ocean and load tides",
-            filename="EOT20-1.0.0.zip",
-            url="https://www.seanoe.org/data/00683/79489/data/85762.zip",
-            size_bytes=2_330_678_793,
-            sha256="bced7af7eb7c34896d4fd04680a751cc9f5a4c7a3c03852997d9263d61e07018",
+            file=DatasetFile(
+                id="eot20",
+                edition="1.0.0",
+                filename="EOT20-1.0.0.zip",
+                url="https://www.seanoe.org/data/00683/79489/data/85762.zip",
+                size=2_330_678_793,
+                sha256="bced7af7eb7c34896d4fd04680a751cc9f5a4c7a3c03852997d9263d61e07018",
+            ),
             citation="Hart-Davis et al. (2021), CC BY 4.0, https://doi.org/10.17882/79489",
         ),
         "dtu23": Dataset(
             title="DTU23 v1 global ocean tide model",
-            filename="DTU23_OceanTide.zip",
-            url="https://ndownloader.figshare.com/files/41815905",
-            size_bytes=454_665_008,
-            sha256="d41e3febe175e297a775cc5e2eed9d1bdb28d9a9d12a1294cf4e3fcbaf220b06",
+            file=DatasetFile(
+                id="dtu23",
+                edition="1",
+                filename="DTU23_OceanTide.zip",
+                url="https://ndownloader.figshare.com/files/41815905",
+                size=454_665_008,
+                sha256="d41e3febe175e297a775cc5e2eed9d1bdb28d9a9d12a1294cf4e3fcbaf220b06",
+            ),
             citation="Andersen (2023), CC BY-NC 4.0, https://doi.org/10.11583/DTU.23828874.v1",
         ),
         "got5.5": Dataset(
             title="GOT5.5 ocean and load tides",
-            filename="GOT5.5.tar.gz",
-            url="https://earth.gsfc.nasa.gov/sites/default/files/2024-07/GOT5.5.tar.gz",
-            size_bytes=875_310_842,
-            sha256="4377544bcf0a8a56d93bc44f06ed71767012b29ef0ff96c5dc1cab373f2cc64a",
+            file=DatasetFile(
+                id="got5.5",
+                edition="5.5",
+                filename="GOT5.5.tar.gz",
+                url="https://earth.gsfc.nasa.gov/sites/default/files/2024-07/GOT5.5.tar.gz",
+                size=875_310_842,
+                sha256="4377544bcf0a8a56d93bc44f06ed71767012b29ef0ff96c5dc1cab373f2cc64a",
+            ),
             citation="R. D. Ray, NASA GSFC, https://earth.gsfc.nasa.gov/geo/data/ocean-tide-models",
         ),
         "re14": Dataset(
             title="RE14 long-period ocean and load tides",
-            filename="re14_longperiodtides.tar",
-            url="https://earth.gsfc.nasa.gov/sites/default/files/2025-06/re14_longperiodtides.tar",
-            size_bytes=65_069_568,
-            sha256="1c2b9cb3a321d4074ad8dc6350f76865ebc1db8f86e86c183e17c415f0984227",
+            file=DatasetFile(
+                id="re14",
+                edition="RE14",
+                filename="re14_longperiodtides.tar",
+                url="https://earth.gsfc.nasa.gov/sites/default/files/2025-06/re14_longperiodtides.tar",
+                size=65_069_568,
+                sha256="1c2b9cb3a321d4074ad8dc6350f76865ebc1db8f86e86c183e17c415f0984227",
+            ),
             citation="Ray and Erofeeva (2014), NASA GSFC, https://doi.org/10.1002/2013JB010830",
         ),
         "gshhg": Dataset(
             title="GSHHG 2.3.7 shoreline shapefiles",
-            filename="gshhg-shp-2.3.7.zip",
-            url=(
-                "https://github.com/GenericMappingTools/gshhg-gmt/releases/download/"
-                "2.3.7/gshhg-shp-2.3.7.zip"
+            file=DatasetFile(
+                id="gshhg",
+                edition="2.3.7",
+                filename="gshhg-shp-2.3.7.zip",
+                url=(
+                    "https://github.com/GenericMappingTools/gshhg-gmt/releases/download/"
+                    "2.3.7/gshhg-shp-2.3.7.zip"
+                ),
+                size=149_157_845,
+                sha256="8dbbe7e071e77e9e75f2d639239099ebca8d5c16d6a07df8169729d49f15cf41",
             ),
-            size_bytes=149_157_845,
-            sha256="8dbbe7e071e77e9e75f2d639239099ebca8d5c16d6a07df8169729d49f15cf41",
             citation="Wessel and Smith, LGPL-3.0-or-later, https://www.soest.hawaii.edu/pwessel/gshhg/",
         ),
         "scar-7.12": Dataset(
             title="SCAR ADD v7.12 high-resolution Antarctic coastline polygons",
-            filename="add_coastline_high_res_polygon_v7_12.shp.zip",
-            url=(
-                "https://ramadda.data.bas.ac.uk/repository/entry/get/"
-                "add_coastline_high_res_polygon_v7_12.shp.zip?"
-                "entryid=synth%3A13c4d2f1-8903-4d7f-8977-592121975554%3A"
-                "L2FkZF9jb2FzdGxpbmVfaGlnaF9yZXNfcG9seWdvbl92N18xMi5zaHAuemlw"
+            file=DatasetFile(
+                id="scar-7.12",
+                edition="7.12",
+                filename="add_coastline_high_res_polygon_v7_12.shp.zip",
+                url=(
+                    "https://ramadda.data.bas.ac.uk/repository/entry/get/"
+                    "add_coastline_high_res_polygon_v7_12.shp.zip?"
+                    "entryid=synth%3A13c4d2f1-8903-4d7f-8977-592121975554%3A"
+                    "L2FkZF9jb2FzdGxpbmVfaGlnaF9yZXNfcG9seWdvbl92N18xMi5zaHAuemlw"
+                ),
+                size=72_864_027,
+                sha256="66d82fa69f86eb8dbe8b04f01505cb2129feafec608455459ee4ed19d1dc38d4",
             ),
-            size_bytes=72_864_027,
-            sha256="66d82fa69f86eb8dbe8b04f01505cb2129feafec608455459ee4ed19d1dc38d4",
             citation=(
                 "Gerrish et al. (2026), CC BY 4.0, "
                 "https://doi.org/10.5285/13c4d2f1-8903-4d7f-8977-592121975554"
@@ -104,15 +118,19 @@ DATASETS = MappingProxyType(
         ),
         "scar-7.13": Dataset(
             title="SCAR ADD v7.13 high-resolution Antarctic coastline polygons",
-            filename="add_coastline_high_res_polygon_v7_13.shp.zip",
-            url=(
-                "https://ramadda.data.bas.ac.uk/repository/entry/get/"
-                "add_coastline_high_res_polygon_v7_13.shp.zip?"
-                "entryid=synth%3A1c81cf24-576f-43df-be72-a5c7dbb51ffb%3A"
-                "L2FkZF9jb2FzdGxpbmVfaGlnaF9yZXNfcG9seWdvbl92N18xMy5zaHAuemlw"
+            file=DatasetFile(
+                id="scar-7.13",
+                edition="7.13",
+                filename="add_coastline_high_res_polygon_v7_13.shp.zip",
+                url=(
+                    "https://ramadda.data.bas.ac.uk/repository/entry/get/"
+                    "add_coastline_high_res_polygon_v7_13.shp.zip?"
+                    "entryid=synth%3A1c81cf24-576f-43df-be72-a5c7dbb51ffb%3A"
+                    "L2FkZF9jb2FzdGxpbmVfaGlnaF9yZXNfcG9seWdvbl92N18xMy5zaHAuemlw"
+                ),
+                size=72_957_803,
+                sha256="1e9103e9afaa012b0746eec487c0a473c70834bfc85220f89082e747658aaa66",
             ),
-            size_bytes=72_957_803,
-            sha256="1e9103e9afaa012b0746eec487c0a473c70834bfc85220f89082e747658aaa66",
             citation=(
                 "Gerrish et al. (2026), CC BY 4.0, "
                 "https://doi.org/10.5285/1c81cf24-576f-43df-be72-a5c7dbb51ffb"
@@ -137,23 +155,22 @@ def _absolute(path):
 
 
 def _cache(cache_dir):
-    """Resolve the same platform location as Pooch without importing it."""
     if cache_dir is None:
         cache_dir = os.environ.get("GMETERPY_DATA") or platformdirs.user_cache_dir(
             "gmeterpy"
         )
-    return _absolute(cache_dir)
+    root = _absolute(cache_dir)
+    for directory in (root, *root.parents):
+        if directory.is_symlink() or directory.is_junction():
+            directory.resolve(strict=True)
+    return root
 
 
-def _entry(name, dataset, filename):
-    return DatasetFile(
-        name.lower(),
-        dataset.filename,
-        filename,
-        dataset.size_bytes,
-        dataset.sha256,
-        dataset.url,
-    )
+def _local(archive, path):
+    # Field archives may live on a removable drive. Only read existing
+    # link targets. A dangling link must never become a download location.
+    archive.verify_path(path)
+    return path
 
 
 def check(name, path=None, *, cache_dir=None):
@@ -183,7 +200,7 @@ def check(name, path=None, *, cache_dir=None):
     ------
     ValueError
         If the name is unknown, both locations are supplied, the path
-        is invalid or the SHA-256 differs from the registered release.
+        is invalid or the size or SHA-256 differs from the registered release.
     OSError
         If the file is missing or cannot be read.
 
@@ -205,27 +222,15 @@ def check(name, path=None, *, cache_dir=None):
     if path is not None and cache_dir is not None:
         raise ValueError("Supply either an archive path or a cache directory")
 
-    if path is None:
-        path = _cache(cache_dir) / dataset.filename
-    else:
-        path = _absolute(path)
+    archive = dataset.file
+    if path is not None:
+        return _local(archive, _absolute(path))
 
-    if not stat.S_ISREG(path.stat().st_mode):
-        raise ValueError(f"Expected a regular archive file at {path}")
-    # gMeterPy accepts existing links to archives on removable drives.
-    # Validate their targets and return the original caller-visible path.
-    target = path.resolve(strict=True)
-    entry = _entry(name, dataset, dataset.filename)
-    try:
-        if target.name == dataset.filename:
-            entry.verify(target.parent)
-        else:
-            entry.verify_path(target)
-    except ValueError as exc:
-        raise ValueError(
-            f"Size or SHA-256 mismatch for {dataset.title} at {path}"
-        ) from exc
-    return path
+    root = _cache(cache_dir)
+    cached = root / archive.filename
+    if cached.is_symlink():
+        return _local(archive, cached)
+    return archive.verify(root)
 
 
 def fetch(name, *, cache_dir=None, progress=False):
@@ -245,7 +250,6 @@ def fetch(name, *, cache_dir=None, progress=False):
     cache_dir : str or path-like, optional
         Directory for the original archive. Defaults to ``GMETERPY_DATA`` if
         set and nonempty, then to the platform cache for gMeterPy.
-        New downloads require a filesystem supporting hard links.
     progress : bool, optional
         Show download progress on standard error. Default is False.
 
@@ -257,18 +261,19 @@ def fetch(name, *, cache_dir=None, progress=False):
     Raises
     ------
     ValueError
-        If the name is unknown, the path is invalid or an archive fails
-        integrity checks. An existing mismatched file is left untouched.
+        If the name is unknown, the path is invalid, or cached bytes or
+        the downloaded size differ. Existing files are left untouched.
     OSError
-        If the provider cannot be reached or the cache cannot be used.
+        If transfer or download verification fails, or the cache cannot
+        publish the verified file using a hard link.
     ImportError
         If a download is needed and the gmeterpy[fetch] extra is absent.
 
     Notes
     -----
-    The shared verifier checks archive size and SHA-256 on every cache hit.
-    On a miss Pooch checks the download against the registered SHA-256
-    before the shared verifier publishes the original bytes. Use
+    The shared cache checks the byte count and SHA-256 of the archive on
+    every call. On a miss it creates the cache directory as needed and
+    verifies the temporary download before linking it into place. Use
     `check` to require a local file without attempting a download.
 
     Examples
@@ -276,20 +281,20 @@ def fetch(name, *, cache_dir=None, progress=False):
     Inspect the size in bytes offline, then explicitly fetch a shoreline.
 
     >>> from gmeterpy.io.resources import DATASETS, fetch
-    >>> DATASETS["gshhg"].size_bytes
+    >>> DATASETS["gshhg"].file.size
     149157845
     >>> coast = fetch("gshhg")  # doctest: +SKIP
     """
-    dataset = _dataset(name)
+    archive = _dataset(name).file
     root = _cache(cache_dir)
+    cached = root / archive.filename
+    if cached.is_symlink():
+        return _local(archive, cached)
 
-    # Preserve broken links to temporarily unavailable field drives.
-    cached = root / dataset.filename
-    if cached.exists() or cached.is_symlink():
-        return check(name, cached)
-
+    if cached.exists():
+        return archive.verify(root)
     try:
-        return _entry(name, dataset, dataset.filename).fetch(root, progress=progress)
+        return archive.fetch(root, progress=progress)
     except ImportError as exc:
         raise ImportError(
             "Install gmeterpy[fetch] to download missing archives"

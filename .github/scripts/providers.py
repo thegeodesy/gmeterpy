@@ -37,7 +37,7 @@ _STATION_REFERENCES = {}
 def _datasets():
     from gmeterpy.io.resources import DATASETS
 
-    return DATASETS
+    return {key: dataset.file for key, dataset in DATASETS.items()}
 
 
 def inventory():
@@ -45,23 +45,23 @@ def inventory():
     datasets = _datasets()
     if datasets.keys() != _PROVIDERS.keys():
         raise ValueError("Update monitoring for changed model registrations")
-    if sum(d.size_bytes for d in datasets.values()) > _BUDGET:
+    if sum(d.size for d in datasets.values()) > _BUDGET:
         raise ValueError("Review monthly transfer budget")
     resources = {}
     for key, item in datasets.items():
         if (
             urlsplit(item.url).scheme != "https"
             or not re.fullmatch(r"[0-9a-f]{64}", item.sha256)
-            or item.size_bytes < _SAMPLE
+            or item.size < _SAMPLE
         ):
             raise ValueError("Invalid model registration")
         resources[key] = Resource(
             project=PROJECT,
             adapter="loading-2",
             provider=_PROVIDERS[key],
-            edition=item.filename,
+            edition=item.edition,
             url=item.url,
-            size_bytes=item.size_bytes,
+            size_bytes=item.size,
             sha256=item.sha256,
             capability="loading",
             reference=_STATION_REFERENCES.get(key),
@@ -70,7 +70,7 @@ def inventory():
                 if key == "gshhg" or key.startswith("scar-")
                 else "station_reference"
             },
-            budget_bytes=item.size_bytes + _SAMPLE + (262145 if key == "eot20" else 0),
+            budget_bytes=item.size + _SAMPLE + (262145 if key == "eot20" else 0),
             catalogue=_SEANOE if key == "eot20" else None,
             full=4,
             gates=((5, 5),),
@@ -119,8 +119,7 @@ def _eot_metadata(item):
         and doc.get("@type") == "Dataset"
         and doc.get("identifier") == "https://doi.org/10.17882/79489"
         and any(
-            entry.get("contentUrl") == item.url
-            and entry.get("fileSize") == item.size_bytes
+            entry.get("contentUrl") == item.url and entry.get("fileSize") == item.size
             for entry in doc.get("distribution", [])
         )
         for doc in map(json.loads, records)
@@ -128,7 +127,7 @@ def _eot_metadata(item):
         raise ValueError("SEANOE distribution changed")
     headers = probes.metadata(item.url, project="gMeterPy")
     disposition = headers.get("Content-Disposition", "")
-    if headers.get("Content-Length") != str(item.size_bytes) or not re.fullmatch(
+    if headers.get("Content-Length") != str(item.size) or not re.fullmatch(
         r'attachment;\s*filename=(?:85762\.zip|"85762\.zip")', disposition, re.I
     ):
         raise ValueError("EOT20 attachment changed")
@@ -141,7 +140,7 @@ def _sample(key, item):
             raise RuntimeError("Unexpected discovery document")
         return
     data = probes.sample(
-        item.url, project="gMeterPy", max_bytes=_SAMPLE, size=item.size_bytes
+        item.url, project="gMeterPy", max_bytes=_SAMPLE, size=item.size
     )
     if key == "re14":
         valid = data[257:262] == b"ustar"
@@ -170,7 +169,7 @@ def _fetch(key, item, directory):
                 sys.executable,
                 "-c",
                 _FETCH,
-                str(item.size_bytes),
+                str(item.size),
                 key,
                 directory,
             ],
@@ -185,7 +184,7 @@ def _fetch(key, item, directory):
 
     check_transfer(result.returncode)
     path = Path(directory) / item.filename
-    if path.stat().st_size != item.size_bytes:
+    if path.stat().st_size != item.size:
         raise ValueError("Archive length changed")
     return path
 
@@ -359,7 +358,7 @@ def probe(key, mode):
         _eot_metadata(item)
         metadata = {
             "levels": {"L1": "passed", "L2": "unverified"},
-            "metrics": {"declared_bytes": item.size_bytes},
+            "metrics": {"declared_bytes": item.size},
         }
         if mode == "daily":
             return metadata
@@ -380,7 +379,7 @@ def probe(key, mode):
         }
     if key == "eot20" and mode in ("monthly", "candidate"):
         levels["L2"] = "unverified"
-        metrics = {"declared_bytes": item.size_bytes}
+        metrics = {"declared_bytes": item.size}
     else:
         levels["L2"] = "passed"
         metrics = {"sample_bytes": _SAMPLE}
@@ -399,7 +398,7 @@ def probe(key, mode):
                 return {**result, "status": "content"}
             levels["L2"] = "passed"
             levels["L3"] = "passed"
-            metrics.update(bytes=item.size_bytes, sha256=item.sha256)
+            metrics.update(bytes=item.size, sha256=item.sha256)
             try:
                 metrics.update(_read(key, path))
             except PredictionFailure:

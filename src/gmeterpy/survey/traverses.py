@@ -4,6 +4,7 @@ from dataclasses import dataclass
 
 import pandas as pd
 
+from .instruments import InstrumentHistory
 from .relative import RelativeObservations, _label
 
 
@@ -54,6 +55,37 @@ class RelativeTraverse:
     def meter(self):
         """Physical (model, serial) identity, preserving leading zeros."""
         return self.readings.instrument, self.readings.serial
+
+    def instrument_configuration(self, history):
+        """Check physical identity and continuity for the complete traverse.
+
+        Parameters
+        ----------
+        history : InstrumentHistory
+            Dated log of this model and serial.
+
+        Returns
+        -------
+        InstrumentConfiguration
+            Configuration covering every UTC reading, including exclusions.
+
+        Raises
+        ------
+        ValueError
+            For a different meter, state or incomplete interval.
+        """
+        if not isinstance(history, InstrumentHistory) or self.meter != (
+            history.model,
+            history.serial,
+        ):
+            raise ValueError("Instrument model and serial must match the traverse")
+        table = self.readings.table
+        if table.utc.isna().any():
+            raise ValueError("Missing observation epoch")
+        config = history.at(table.utc.min(), table.utc.max())
+        if config.continuity != self.continuity:
+            raise ValueError("Instrument continuity differs from the traverse")
+        return config
 
     @property
     def key(self):

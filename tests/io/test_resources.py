@@ -1,4 +1,4 @@
-"""Exercise Pooch's cache and integrity checks without using the network."""
+"""Exercise the shared dataset cache and integrity checks without using the network."""
 
 from dataclasses import replace
 from hashlib import sha256
@@ -8,6 +8,7 @@ import numpy as np
 import platformdirs
 import pooch
 import pytest
+from thegeodesy.data import DatasetFile
 
 from gmeterpy.cli import data as command
 from gmeterpy.cli import otl
@@ -32,15 +33,16 @@ def offline(monkeypatch, tmp_path):
 
 @pytest.fixture
 def downloads(monkeypatch):
-    """Keep Pooch's staging and hashing real, replacing only the HTTP transfer."""
+    """Keep staging and hashing real, replacing only the HTTP transfer."""
     files = {"eot20": ATLAS.read_bytes(), "gshhg": b"synthetic shoreline"}
     registry = dict(resources.DATASETS)
     contents = {}
     for name, raw in files.items():
         entry = registry[name]
-        contents[entry.url] = raw
+        contents[entry.file.url] = raw
         registry[name] = replace(
-            entry, size_bytes=len(raw), sha256=sha256(raw).hexdigest()
+            entry,
+            file=replace(entry.file, size=len(raw), sha256=sha256(raw).hexdigest()),
         )
 
     requests = []
@@ -67,15 +69,17 @@ def test_catalogue_is_offline_and_identifies_each_release(tmp_path, capsys):
         "scar-7.12",
         "scar-7.13",
     }
-    assert len({d.filename for d in resources.DATASETS.values()}) == len(
+    assert len({d.file.filename for d in resources.DATASETS.values()}) == len(
         resources.DATASETS
     )
     for name, entry in resources.DATASETS.items():
+        assert isinstance(entry.file, DatasetFile)
+        assert entry.file.id == name
         assert name in output and entry.title in output and entry.citation in output
-        assert f"{entry.size_bytes / 1e6:.1f} MB" in output
-        assert entry.url.startswith("https://")
-        assert len(bytes.fromhex(entry.sha256)) == 32
-        assert Path(entry.filename).name == entry.filename
+        assert f"{entry.file.size / 1e6:.1f} MB" in output
+        assert entry.file.url.startswith("https://")
+        assert len(bytes.fromhex(entry.file.sha256)) == 32
+        assert Path(entry.file.filename).name == entry.file.filename
     assert not (tmp_path / "cache").exists()
 
 
@@ -90,12 +94,15 @@ def test_fetch_reuses_the_verified_cache_and_honours_explicit_directory(
     other = resources.fetch("eot20", cache_dir="field data")
 
     assert (
-        first == again == resources.check("eot20") == tmp_path / "cache" / item.filename
+        first
+        == again
+        == resources.check("eot20")
+        == tmp_path / "cache" / item.file.filename
     )
     assert other == resources.check("eot20", cache_dir="field data")
-    assert other == tmp_path / "field data" / item.filename
+    assert other == tmp_path / "field data" / item.file.filename
     assert first.read_bytes() == other.read_bytes() == ATLAS.read_bytes()
-    assert downloads == [item.url, item.url]
+    assert downloads == [item.file.url, item.file.url]
 
 
 def test_default_platform_cache(monkeypatch, tmp_path, downloads):
@@ -104,7 +111,7 @@ def test_default_platform_cache(monkeypatch, tmp_path, downloads):
 
     path = resources.fetch("gshhg")
 
-    assert path == tmp_path / "gmeterpy" / resources.DATASETS["gshhg"].filename
+    assert path == tmp_path / "gmeterpy" / resources.DATASETS["gshhg"].file.filename
     assert resources.check("gshhg") == path
     assert len(downloads) == 1
 
@@ -136,19 +143,19 @@ def test_missing_files_and_unknown_names_do_not_trigger_downloads(tmp_path):
 
 def test_modified_cache_is_never_silently_replaced(downloads):
     path = resources.fetch("gshhg")
-    path.write_bytes(b"unexpected data")
+    path.write_bytes(b"X" * len(b"synthetic shoreline"))
 
     with pytest.raises(ValueError, match="SHA-256"):
         resources.check("gshhg")
     with pytest.raises(ValueError, match="SHA-256"):
         resources.fetch("gshhg")
 
-    assert path.read_bytes() == b"unexpected data"
+    assert path.read_bytes() == b"X" * len(b"synthetic shoreline")
     assert len(downloads) == 1
 
 
 def test_cache_link_can_be_reused_but_never_replaced(tmp_path, downloads):
-    link = tmp_path / resources.DATASETS["eot20"].filename
+    link = tmp_path / resources.DATASETS["eot20"].file.filename
     archive = tmp_path / "external.zip"
     try:
         link.symlink_to(archive)
@@ -166,10 +173,10 @@ def test_cache_link_can_be_reused_but_never_replaced(tmp_path, downloads):
 
 
 def test_directory_cannot_stand_in_for_a_zip(tmp_path):
-    location = tmp_path / resources.DATASETS["gshhg"].filename
+    location = tmp_path / resources.DATASETS["gshhg"].file.filename
     location.mkdir()
 
-    with pytest.raises(ValueError, match="regular archive file"):
+    with pytest.raises(ValueError, match="regular file"):
         resources.fetch("gshhg", cache_dir=tmp_path)
 
 
@@ -236,7 +243,7 @@ def test_cli_paths_feed_the_existing_offline_model(
     command.main(["check", *args])
     assert capsys.readouterr().out.splitlines() == paths
     assert paths == [
-        str(cache / resources.DATASETS[k].filename) for k in ("gshhg", "eot20")
+        str(cache / resources.DATASETS[k].file.filename) for k in ("gshhg", "eot20")
     ]
 
     # The example atlas has a coarse grid and a single wet equatorial node.
@@ -257,7 +264,33 @@ def test_cli_paths_feed_the_existing_offline_model(
     site = read_blq(output).gravity_harmonics("Test")
 
     assert len(site.coefficients_uGal) == 10
-    assert downloads == [resources.DATASETS[k].url for k in ("gshhg", "eot20")]
+    assert downloads == [resources.DATASETS[k].file.url for k in ("gshhg", "eot20")]
+
+
+def test_truncated_file_is_rejected_before_hashing(downloads):
+    path = resources.fetch("gshhg")
+    path.write_bytes(b"truncated")
+    for operation in (resources.fetch, resources.check):
+        with pytest.raises(ValueError, match="bytes"):
+            operation("gshhg")
+
+    assert path.read_bytes() == b"truncated"
+    assert len(downloads) == 1
+
+
+def test_unmounted_cache_root_cannot_trigger_a_transfer(tmp_path, downloads):
+    link = tmp_path / "drive"
+    missing = tmp_path / "unmounted"
+    try:
+        link.symlink_to(missing, target_is_directory=True)
+    except OSError as exc:
+        pytest.skip(f"Cannot create symbolic links here: {exc}")
+
+    with pytest.raises(FileNotFoundError):
+        resources.fetch("gshhg", cache_dir=link / "cache")
+
+    assert not missing.exists()
+    assert downloads == []
 
 
 def test_offline_verification_without_fetch_extra(downloads, monkeypatch, capsys):
@@ -279,8 +312,6 @@ def test_offline_verification_without_fetch_extra(downloads, monkeypatch, capsys
 def test_shared_verifier_and_downloader(downloads):
     from unittest.mock import patch
 
-    from thegeodesy.data import DatasetFile
-
     with (
         patch.object(
             DatasetFile, "fetch", autospec=True, side_effect=DatasetFile.fetch
@@ -292,8 +323,8 @@ def test_shared_verifier_and_downloader(downloads):
         archive = resources.fetch("EOT20")
         assert resources.fetch("eot20") == archive
         assert resources.check("EOT20", archive) == archive
-    assert fetch.call_count == 1 and verify.call_count == 2
-    assert fetch.call_args.args[0].sha256 == resources.DATASETS["eot20"].sha256
+    assert fetch.call_count == 1 and verify.call_count == 1
+    assert fetch.call_args.args[0].sha256 == resources.DATASETS["eot20"].file.sha256
     assert fetch.call_args.kwargs == {"progress": False}
 
 

@@ -10,6 +10,7 @@ _EXPORTS = {
     "read_blq": "blq",
     "read_prolet": "prolet",
     "read_tsf": "tsoft",
+    "replay_marks": "gravity",
     "resources": "resources",
     "write_blq": "blq",
 }
