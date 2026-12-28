@@ -8,6 +8,7 @@ from numpy.testing import assert_allclose
 from thegeodesy import u
 from thegeodesy.data.records import load_record, save_record
 from thegeodesy.metrology import Quantity, SourceRegistry
+from thegeodesy.referencing import Epoch
 
 from gmeterpy.analysis import AbsoluteOccupation
 from gmeterpy.io import occupation_record
@@ -248,3 +249,67 @@ def test_unique_anchor_and_target_identity_and_report_height(tied_mark, survey_m
     clash = replace(a, ties=(replace(a.ties[0], end=b.id),))
     with pytest.raises(ValueError, match="one station history"):
         occupation_record(visits, marks | {"A": clash})
+
+
+def test_signed_rows_at_binary64_resolution(survey_mark, tmp_path):
+    # Changes are in last-place units at terrestrial gravity. A matrix
+    # product on the uncentred absolutes can lose a step here.
+    base = 980000000.0
+    step = np.spacing(base)
+    common = Quantity(base * u.uGal)
+    steps = {"A": 1, "B": 5, "C": 13}
+    visits = {
+        key: replace(
+            v, gravity=common + Quantity(steps[key] * step * u.uGal, uncertainty=1)
+        )
+        for key, v in _visits().items()
+    }
+    marks = {key: survey_mark(key) for key in visits}
+    record = occupation_record(
+        visits,
+        marks,
+        differences={"ba": ("B", "A")},
+        means={"signed": {"C": 1.25, "A": -0.5, "B": 0.25}},
+        epochs={"B": Epoch.from_iso("2025-01-01T00:12:00", scale="utc")},
+    )
+    save_record(tmp_path / "weighted", record)
+    saved = load_record(tmp_path / "weighted")
+
+    assert saved["samples"]["B"]["epoch"].isoformat().startswith("2025-01-01T00:12:00")
+    q = saved["observations"].values
+    assert q[1].uncertainty.missing
+    # Remove the same unknown from the stored parents. The two finite
+    # contrasts now have rows (1,-1,0) and (-1.5,0.25,1.25) in ABC order.
+    a = saved["parents"].take(("A",)).values[0]
+    delta = Quantity.stack([q[0], q[1] - a])
+    np.testing.assert_array_equal(delta.nominal.m_as(u.uGal) / step, [-4, 16])
+    assert_allclose(
+        delta.covariance(delta).m_as(u.uGal**2),
+        [[2, -1.75], [-1.75, 3.875]],
+        rtol=0,
+        atol=1e-14,
+    )
+    with pytest.raises(ValueError, match="sum to one"):
+        occupation_record(
+            visits, marks, means={"m": {"A": -0.5, "B": 0.25, "C": 1.25 + 2e-14}}
+        )
+
+
+def test_repeated_gabl_reduction_uses_visits_as_samples(repeated_campaign, survey_mark):
+    visits = dict(repeated_campaign.items())
+    record = occupation_record(
+        visits,
+        dict.fromkeys(visits, survey_mark()),
+        differences={"ac": ("A", "C")},
+        means={"m": {"B": 0.5, "C": 0.25, "A": 0.25}},
+    )
+
+    samples = record["samples"]
+    assert len({s["epoch"].isoformat() for s in samples.values()}) == 3
+    assert len({s["offset"].mark for s in samples.values()}) == 1
+    a, b, c = (visits[key].gravity for key in "ABC")
+    q = record["observations"].values
+    assert_allclose((q[0] - (c - a)).uncertainty.std.m_as(u.uGal), 0, atol=1e-14)
+    expected = b + ((c - b) + (a - b)) * 0.25
+    assert_allclose((q[1] - expected).uncertainty.std.m_as(u.uGal), 0, atol=1e-14)
+    assert_allclose((q[1] - expected).nominal.m_as(u.uGal), 0, atol=1.2e-7)

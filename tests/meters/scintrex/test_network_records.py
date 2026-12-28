@@ -145,3 +145,32 @@ def test_tied_setups_both_meters_and_unreported_points(prepared, tied_mark, tmp_
     rejected["sensor"] = replace(rejected["sensor"], id="wrong")
     with pytest.raises(ValueError, match="reading position"):
         replay_marks(loaded)
+
+
+def test_mixed_meter_directed_closure(prepared, survey_mark):
+    first = prepared("AB", [5, 17], meter=ScintrexCG5, error=1 * u.uGal)
+    second = prepared("BC", [10, 7], loop="east", meter=ScintrexCG6, error=2 * u.uGal)
+    fit = RelativeGravityModel(
+        reference="C", drift="none", weighting="covariance"
+    ).adjust([second, first], epoch="day")
+    data = network_record(
+        fit,
+        {k: survey_mark(k) for k in "CBA"},
+        {"CA": ("C", "A"), "AB": ("A", "B"), "BC": ("B", "C")},
+        epoch=Epoch.from_iso("2020-01-01T01:00:00", scale="utc"),
+        correction_basis="static",
+        reference="closure",
+    )
+
+    obs = data["observations"]
+    assert obs.ids == ("CA", "AB", "BC")
+    q = obs.values
+    assert_allclose(q.nominal.m_as(u.uGal), [-9, 12, -3], rtol=0, atol=1e-9)
+    # The closing difference is minus the sum of both independent legs.
+    assert_allclose(
+        q.covariance(q).m_as(u.uGal**2),
+        [[10, -2, -8], [-2, 2, 0], [-8, 0, 8]],
+        rtol=0,
+        atol=2e-12,
+    )
+    assert_allclose((q[0] + q[1] + q[2]).uncertainty.std.m_as(u.uGal), 0, atol=1e-13)
