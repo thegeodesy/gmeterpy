@@ -51,6 +51,10 @@ Installation
 
    python -m pip install gmeterpy
 
+For new model downloads with ``gmeterpy-data fetch``, install
+``"gmeterpy[fetch]"``. Listing, checking and reusing existing archives
+work offline with the base installation.
+
 Units and uncertainty
 ---------------------
 

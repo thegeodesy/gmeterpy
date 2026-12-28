@@ -47,7 +47,7 @@ jobs:
         with:
           python-version: "3.14"
           activate-environment: true
-      - run: uv pip install .
+      - run: uv pip install ".[fetch]"
       - name: Restore the preceding scheduled report
         if: github.event_name == 'schedule'
         run: python .github/scripts/heartbeat.py --previous "$MODE"

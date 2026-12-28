@@ -21,6 +21,6 @@ jobs:
         with:
           python-version: "3.14"
           activate-environment: true
-      - run: uv pip install pytest .
+      - run: uv pip install pytest ".[fetch]"
       - run: python .github/scripts/monitor.py inventory
       - run: python -m pytest -o addopts='' .github/scripts/tests/test_monitor.py .github/scripts/tests/test_providers.py

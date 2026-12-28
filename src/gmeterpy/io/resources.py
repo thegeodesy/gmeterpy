@@ -3,10 +3,13 @@
 import os
 import stat
 from dataclasses import dataclass
+from hashlib import file_digest
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from types import MappingProxyType
 
-import pooch
+import platformdirs
+from thegeodesy.data import DatasetFile
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -135,17 +138,23 @@ def _absolute(path):
         raise ValueError(f"Cannot expand the home directory in {path}") from exc
 
 
-def _store(cache_dir):
-    """Build the Pooch registry without creating or inspecting any files."""
+def _cache(cache_dir):
+    """Resolve the same platform location as Pooch without importing it."""
     if cache_dir is None:
-        cache_dir = os.environ.get("GMETERPY_DATA") or pooch.os_cache("gmeterpy")
+        cache_dir = os.environ.get("GMETERPY_DATA") or platformdirs.user_cache_dir(
+            "gmeterpy"
+        )
+    return _absolute(cache_dir)
 
-    return pooch.create(
-        path=_absolute(cache_dir),
-        base_url="",
-        registry={d.filename: f"sha256:{d.sha256}" for d in DATASETS.values()},
-        urls={d.filename: d.url for d in DATASETS.values()},
-        allow_updates=False,
+
+def _entry(name, dataset, filename):
+    return DatasetFile(
+        name.lower(),
+        dataset.filename,
+        filename,
+        dataset.size_bytes,
+        dataset.sha256,
+        dataset.url,
     )
 
 
@@ -199,14 +208,32 @@ def check(name, path=None, *, cache_dir=None):
         raise ValueError("Supply either an archive path or a cache directory")
 
     if path is None:
-        path = _store(cache_dir).abspath / dataset.filename
+        path = _cache(cache_dir) / dataset.filename
     else:
         path = _absolute(path)
 
     if not stat.S_ISREG(path.stat().st_mode):
         raise ValueError(f"Expected a regular archive file at {path}")
-    if pooch.file_hash(path, alg="sha256") != dataset.sha256:
-        raise ValueError(f"SHA-256 mismatch for {dataset.title} at {path}")
+    # gMeterPy accepts existing links to archives on removable drives.
+    # Validate their targets and return the original caller-visible path.
+    target = path.resolve(strict=True)
+    if target.name == dataset.filename:
+        try:
+            _entry(name, dataset, dataset.filename).verify(target.parent)
+        except ValueError as exc:
+            raise ValueError(
+                f"Size or SHA-256 mismatch for {dataset.title} at {path}"
+            ) from exc
+    else:
+        # External files may have local names forbidden in portable manifests.
+        with target.open("rb") as stream:
+            if (
+                target.stat().st_size != dataset.size_bytes
+                or file_digest(stream, "sha256").hexdigest() != dataset.sha256
+            ):
+                raise ValueError(
+                    f"Size or SHA-256 mismatch for {dataset.title} at {path}"
+                )
     return path
 
 
@@ -227,6 +254,7 @@ def fetch(name, *, cache_dir=None, progress=False):
     cache_dir : str or path-like, optional
         Directory for the original archive. Defaults to ``GMETERPY_DATA`` if
         set and nonempty, then to the platform cache for gMeterPy.
+        New downloads require a filesystem supporting hard links.
     progress : bool, optional
         Show download progress on standard error. Default is False.
 
@@ -242,12 +270,14 @@ def fetch(name, *, cache_dir=None, progress=False):
         integrity checks. An existing mismatched file is left untouched.
     OSError
         If the provider cannot be reached or the cache cannot be used.
+    ImportError
+        If a download is needed and the gmeterpy[fetch] extra is absent.
 
     Notes
     -----
-    Pooch checks the complete archive against its registered SHA-256 on
-    every call. On a miss it creates the cache directory as needed and
-    verifies the temporary download before moving it into place. Use
+    The shared verifier checks archive size and SHA-256 on every cache hit.
+    On a miss Pooch checks the download against the registered SHA-256
+    before the shared verifier publishes the original bytes. Use
     `check` to require a local file without attempting a download.
 
     Examples
@@ -260,14 +290,40 @@ def fetch(name, *, cache_dir=None, progress=False):
     >>> coast = fetch("gshhg")  # doctest: +SKIP
     """
     dataset = _dataset(name)
-    store = _store(cache_dir)
+    root = _cache(cache_dir)
 
     # Preserve broken links to temporarily unavailable field drives.
-    cached = store.abspath / dataset.filename
+    cached = root / dataset.filename
     if cached.exists() or cached.is_symlink():
         return check(name, cached)
+
+    try:
+        import pooch
+    except ImportError as exc:
+        raise ImportError(
+            "Install gmeterpy[fetch] to download missing archives"
+        ) from exc
+    # Check atomic publication support before requesting a large archive.
+    root.mkdir(parents=True, exist_ok=True)
+    with TemporaryDirectory(dir=root) as folder:
+        probe = Path(folder) / "probe"
+        probe.touch()
+        try:
+            os.link(probe, Path(folder) / "link")
+        except OSError as exc:
+            raise OSError(
+                "Select a writable cache supporting hard links with --cache-dir"
+            ) from exc
 
     downloader = pooch.HTTPDownloader(
         progressbar=progress, chunk_size=1024 * 1024, timeout=60
     )
-    return Path(store.fetch(dataset.filename, downloader=downloader))
+    try:
+        return _entry(name, dataset, dataset.filename).fetch(
+            root, downloader=downloader
+        )
+    except OSError as exc:
+        # Preserve the original transfer and integrity errors for CLI callers.
+        if isinstance(exc.__cause__, (ValueError, OSError)):
+            raise exc.__cause__ from None
+        raise
