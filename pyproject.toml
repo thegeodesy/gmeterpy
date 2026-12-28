@@ -29,7 +29,7 @@ dependencies = [
   "networkx",
   "numpy",
   "pandas",
-  "pooch>=1.9",
+  "platformdirs>=2.5",
   "pyerfa",
   "pyfive>=1.3.1",
   # Wave-group selection uses the KSM03 arrays exposed by this release.
@@ -40,14 +40,16 @@ dependencies = [
   "scipy",
   "shapely>=2.0",
   "statsmodels",
-  "thegeodesy[fetch]>=0.0.4",
+  "thegeodesy>=0.0.5",
   "tqdm",
 ]
 
 [project.optional-dependencies]
-test = ["pytest", "pytest-cov"]
+fetch = ["thegeodesy[fetch]>=0.0.5"]
+test = ["thegeodesy[fetch]>=0.0.5", "pytest", "pytest-cov"]
 docs = ["sphinx>=8", "furo"]
 dev = [
+  "thegeodesy[fetch]>=0.0.5",
   "build",
   "check-wheel-contents",
   "packaging",

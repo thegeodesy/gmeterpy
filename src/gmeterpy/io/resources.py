@@ -1,12 +1,12 @@
 """Download and verify the original model archives used by gMeterPy."""
 
 import os
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from pathlib import Path
 from types import MappingProxyType
 
-import pooch
-from thegeodesy.data import DatasetFile
+import platformdirs
+from thegeodesy.data import DatasetFile, TransferError
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -156,7 +156,9 @@ def _absolute(path):
 
 def _cache(cache_dir):
     if cache_dir is None:
-        cache_dir = os.environ.get("GMETERPY_DATA") or pooch.os_cache("gmeterpy")
+        cache_dir = os.environ.get("GMETERPY_DATA") or platformdirs.user_cache_dir(
+            "gmeterpy"
+        )
     root = _absolute(cache_dir)
     for directory in (root, *root.parents):
         if directory.is_symlink() or directory.is_junction():
@@ -167,8 +169,7 @@ def _cache(cache_dir):
 def _local(archive, path):
     # Field archives may live on a removable drive. Only read existing
     # link targets. A dangling link must never become a download location.
-    target = path.resolve(strict=True)
-    replace(archive, filename=target.name).verify(target.parent)
+    archive.verify_path(path)
     return path
 
 
@@ -177,7 +178,7 @@ def check(name, path=None, *, cache_dir=None):
 
     Use this to check a previously downloaded archive before taking it
     into the field. No directory is created and no file is downloaded,
-    moved or modified. Use a portable filename for the archive.
+    moved or modified. The archive can have any local name.
 
     Parameters
     ----------
@@ -265,6 +266,8 @@ def fetch(name, *, cache_dir=None, progress=False):
     OSError
         If transfer or download verification fails, or the cache cannot
         publish the verified file using a hard link.
+    ImportError
+        If a download is needed and the gmeterpy[fetch] extra is absent.
 
     Notes
     -----
@@ -288,7 +291,16 @@ def fetch(name, *, cache_dir=None, progress=False):
     if cached.is_symlink():
         return _local(archive, cached)
 
-    downloader = pooch.HTTPDownloader(
-        progressbar=progress, chunk_size=1024 * 1024, timeout=60
-    )
-    return archive.fetch(root, downloader=downloader)
+    if cached.exists():
+        return archive.verify(root)
+    try:
+        return archive.fetch(root, progress=progress)
+    except ImportError as exc:
+        raise ImportError(
+            "Install gmeterpy[fetch] to download missing archives"
+        ) from exc
+    except TransferError as exc:
+        # Preserve the original transfer and integrity errors for CLI callers.
+        if isinstance(exc.__cause__, (ValueError, OSError)):
+            raise exc.__cause__ from None
+        raise

@@ -15,7 +15,7 @@ def main(argv=None):
     argv : sequence of str, optional
         Arguments after ``gmeterpy-data``. By default, read the process
         command line. Use ``list`` for releases, download sizes and credits.
-        Use ``fetch NAME ...`` to download missing archives and ``check NAME ...``
+        Install ``gmeterpy[fetch]`` for downloads. Use ``fetch NAME ...`` to download missing archives and ``check NAME ...``
         for offline verification. Both accept ``--cache-dir DIR``, overriding
         ``GMETERPY_DATA`` and the platform cache. To verify one archive in place,
         use ``check NAME --file PATH`` instead of selecting a cache.
@@ -91,7 +91,7 @@ def main(argv=None):
                 )
             else:
                 path = resources.check(name, args.file, cache_dir=args.cache_dir)
-        except (OSError, ValueError) as exc:
+        except (ImportError, OSError, ValueError) as exc:
             detail = (
                 f"{exc}: {exc.__cause__}"
                 if isinstance(exc, OSError) and exc.__cause__

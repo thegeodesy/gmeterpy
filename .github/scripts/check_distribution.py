@@ -51,11 +51,27 @@ def main():
         if args.project == "gmeterpy":
             # Resolve each extra independently so its constraints cannot
             # hide a dependency introduced by another installation.
-            for name in ("base", "docs", "dev"):
+            for name in ("base", "fetch", "docs", "dev"):
                 requirement = artifact if name == "base" else f"{artifact}[{name}]"
-                check_environment(
-                    install(work / name, environment, requirement), environment
-                )
+                python = install(work / name, environment, requirement)
+                check_environment(python, environment)
+                if name in ("base", "fetch"):
+                    subprocess.run(
+                        [
+                            str(python),
+                            "-I",
+                            "-c",
+                            "import sys; from gmeterpy.io import resources; "
+                            "assert resources.DATASETS and 'pooch' not in sys.modules; "
+                            + (
+                                "from importlib.util import find_spec; assert find_spec('pooch') is not None"
+                                if name == "fetch"
+                                else "from importlib.util import find_spec; assert find_spec('pooch') is None"
+                            ),
+                        ],
+                        check=True,
+                        env=environment,
+                    )
             python = install(work / "venv", environment, f"{artifact}[test]")
             check_environment(python, environment)
         else:

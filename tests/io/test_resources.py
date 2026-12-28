@@ -5,6 +5,7 @@ from hashlib import sha256
 from pathlib import Path
 
 import numpy as np
+import platformdirs
 import pooch
 import pytest
 from thegeodesy.data import DatasetFile
@@ -48,7 +49,7 @@ def downloads(monkeypatch):
 
     def download(self, url, output_file, pooch):
         requests.append(url)
-        Path(output_file).write_bytes(contents[url])
+        output_file.write(contents[url])
 
     monkeypatch.setattr(resources, "DATASETS", registry)
     monkeypatch.setattr(pooch.HTTPDownloader, "__call__", download)
@@ -106,7 +107,7 @@ def test_fetch_reuses_the_verified_cache_and_honours_explicit_directory(
 
 def test_default_platform_cache(monkeypatch, tmp_path, downloads):
     monkeypatch.delenv("GMETERPY_DATA")
-    monkeypatch.setattr(pooch, "os_cache", lambda name: tmp_path / name)
+    monkeypatch.setattr(platformdirs, "user_cache_dir", lambda name: tmp_path / name)
 
     path = resources.fetch("gshhg")
 
@@ -196,7 +197,7 @@ def test_failed_transfer_leaves_no_cached_file(
     monkeypatch, tmp_path, capsys, interrupted
 ):
     def incomplete(self, url, output_file, pooch):
-        Path(output_file).write_bytes(b"truncated archive")
+        output_file.write(b"truncated archive")
         if interrupted:
             raise OSError("connection closed")
 
@@ -208,7 +209,7 @@ def test_failed_transfer_leaves_no_cached_file(
     assert exc.value.code == 2
     assert not result.out
     assert "scar-7.13" in result.err
-    message = "connection closed" if interrupted else "SHA256"
+    message = "connection closed" if interrupted else "Incomplete transfer"
     assert message in result.err
     assert not list((tmp_path / "cache").iterdir())
 
@@ -290,3 +291,62 @@ def test_unmounted_cache_root_cannot_trigger_a_transfer(tmp_path, downloads):
 
     assert not missing.exists()
     assert downloads == []
+
+
+def test_offline_verification_without_fetch_extra(downloads, monkeypatch, capsys):
+    import sys
+
+    cached = resources.fetch("gshhg")
+    monkeypatch.setitem(sys.modules, "pooch", None)
+    assert resources.check("gshhg") == cached
+    assert resources.fetch("gshhg") == cached
+    with pytest.raises(ImportError, match=r"gmeterpy\[fetch\]"):
+        resources.fetch("eot20")
+    with pytest.raises(SystemExit) as error:
+        command.main(["fetch", "eot20"])
+    assert error.value.code == 2
+    assert "gmeterpy[fetch]" in capsys.readouterr().err
+    assert len(downloads) == 1
+
+
+def test_shared_verifier_and_downloader(downloads):
+    from unittest.mock import patch
+
+    with (
+        patch.object(
+            DatasetFile, "fetch", autospec=True, side_effect=DatasetFile.fetch
+        ) as fetch,
+        patch.object(
+            DatasetFile, "verify", autospec=True, side_effect=DatasetFile.verify
+        ) as verify,
+    ):
+        archive = resources.fetch("EOT20")
+        assert resources.fetch("eot20") == archive
+        assert resources.check("EOT20", archive) == archive
+    assert fetch.call_count == 1 and verify.call_count == 1
+    assert fetch.call_args.args[0].sha256 == resources.DATASETS["eot20"].file.sha256
+    assert fetch.call_args.kwargs == {"progress": False}
+
+
+def test_existing_local_filename_outside_portable_manifest(tmp_path, downloads):
+    import os
+
+    if os.name == "nt":
+        pytest.skip("Colon is reserved on Windows")
+    path = tmp_path / "survey:2025.zip"
+    path.write_bytes(ATLAS.read_bytes())
+    assert resources.check("eot20", path) == path
+    path.write_bytes(bytes(path.stat().st_size))
+    with pytest.raises(ValueError, match="SHA-256"):
+        resources.check("eot20", path)
+    assert not downloads
+
+
+def test_unsupported_cache_rejected_before_download(downloads, monkeypatch):
+    def unsupported(*args):
+        raise OSError("unsupported")
+
+    monkeypatch.setattr(resources.os, "link", unsupported)
+    with pytest.raises(OSError, match="hard links"):
+        resources.fetch("eot20")
+    assert not downloads
