@@ -1,11 +1,11 @@
 """Tie survey labels and local levels to supplied dated mark solutions."""
 
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field, replace
 
 from thegeodesy.geometry import Site
 from thegeodesy.referencing import Epoch, Interval
-from thegeodesy.referencing.stations import HeightAboveMark, StationHistory
+from thegeodesy.referencing.stations import HeightAboveMark, LocalTie, StationHistory
 
 from .relative import _label
 
@@ -35,8 +35,21 @@ class SurveyMark:
         ellipsoid normal, positive upwards. Convert plumb-line offsets
         separately using a measured tie.
     history : StationHistory
-        Dated solutions for the same unique mark ID, in a single frame
+        Dated solutions for a single reference mark in a single frame
         with UTC epochs. Supply zero velocity explicitly for a fixed mark.
+    ties : sequence of LocalTie, optional
+        One measured Cartesian displacement from the reference mark to
+        the survey mark per solution segment, in segment order. Each
+        tie must be dated within its own segment. Omit when the solution
+        is already at the survey mark.
+
+    Notes
+    -----
+    The survey mark shares the reference velocity within each segment.
+    Its position is X(t) + delta, with delta equal to target minus
+    reference in the same frame. Split the history and supply a new
+    tie at each discontinuity. The resulting `solution` retains the
+    uncertainty of both the displacement and the station motion.
 
     Examples
     --------
@@ -60,6 +73,8 @@ class SurveyMark:
     point: str
     height_datum: str
     history: StationHistory
+    ties: tuple[LocalTie, ...] = ()
+    solution: StationHistory = field(init=False, repr=False)
 
     def __post_init__(self):
         for name in ("station", "point", "height_datum"):
@@ -69,13 +84,36 @@ class SurveyMark:
         if self.history.segments[0].start.scale != "utc":
             raise ValueError("Station solutions must use UTC")
 
+        if not isinstance(self.ties, (tuple, list)):
+            raise TypeError("Supply the local ties in segment order")
+        ties = tuple(self.ties)
+        object.__setattr__(self, "ties", ties)
+        solution = self.history
+        if ties:
+            if len(ties) != len(self.history.segments) or not all(
+                isinstance(t, LocalTie) for t in ties
+            ):
+                raise ValueError("Supply one measured local tie per segment")
+            segments = []
+            for segment, tie in zip(self.history.segments, ties, strict=True):
+                # Validate the actual measurement epoch. Keep the original
+                # coordinate epoch so the shared velocity acts only once.
+                target = tie.apply(segment.at(tie.epoch))
+                origin = segment.site.position
+                position = replace(origin, xyz=origin.xyz + tie.delta)
+                segments.append(
+                    replace(segment, site=replace(target, position=position))
+                )
+            solution = StationHistory(segments)
+        object.__setattr__(self, "solution", solution)
+
     @property
     def id(self):
         """Unique mark ID shared by all dated solutions."""
-        return self.history.segments[0].site.id
+        return self.solution.segments[0].site.id
 
     def _covering(self, start, end):
-        for segment in self.history.segments:
+        for segment in self.solution.segments:
             if _elapsed(start, segment.start) >= 0 and _elapsed(end, segment.end) < 0:
                 return segment
         raise ValueError(f"No single station solution covers the interval at {self.id}")
@@ -155,7 +193,7 @@ def _survey_marks(marks, points, datum):
         {(m.station, m.point) for m in selected.values()}
     ) != len(selected):
         raise ValueError("Distinct points need distinct survey marks")
-    positions = [m.history.segments[0].site.position for m in selected.values()]
+    positions = [m.solution.segments[0].site.position for m in selected.values()]
     if any(
         p.frame != positions[0].frame or p.ellipsoid != positions[0].ellipsoid
         for p in positions

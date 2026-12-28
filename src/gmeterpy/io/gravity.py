@@ -11,7 +11,7 @@ from thegeodesy.data import ObservationVector
 from thegeodesy.data.records import scientific_record
 from thegeodesy.metrology import Quantity, propagate
 
-from gmeterpy.survey.marks import _elapsed, _survey_marks, _utc
+from gmeterpy.survey.marks import SurveyMark, _elapsed, _survey_marks, _utc
 from gmeterpy.survey.relative import _label
 
 
@@ -20,37 +20,52 @@ def _sample(loc):
         station=loc.mark.station,
         point=loc.mark.point,
         height_datum=loc.mark.height_datum,
-        history=loc.mark.history,
+        history=loc.mark.solution,
         offset=loc.offset,
         epoch=loc.site.position.epoch,
     )
 
 
-def _record(tide, basis, samples, rows, values, parents, evidence, reduction):
-    locations = {}
-    solutions = {}
+def _mark_records(marks):
+    records = {}
+    histories = {}
+    bindings = {}
     labels = {}
     frames = set()
-    for sample in samples.values():
-        site = sample["history"].segments[0].site
-        frames.add((site.position.frame, site.position.ellipsoid))
-        definition = scientific_record(sample["history"])["sha256"]
-        if solutions.setdefault(site.id, definition) != definition:
-            raise ValueError("Use one station history per physical mark")
-        key = (sample["station"], sample["point"], sample["height_datum"])
-        if (
-            locations.setdefault(key, site.id) != site.id
-            or labels.setdefault(site.id, key) != key
-        ):
+    for key, mark in marks.items():
+        for history in (mark.history, mark.solution) if mark.ties else (mark.history,):
+            site = history.segments[0].site
+            frames.add((site.position.frame, site.position.ellipsoid))
+            digest = scientific_record(history)["sha256"]
+            if histories.setdefault(site.id, digest) != digest:
+                raise ValueError("Use one station history per physical mark")
+        label = (mark.station, mark.point, mark.height_datum)
+        if labels.setdefault(label, mark.id) != mark.id:
             raise ValueError("Inconsistent station and mark identifiers")
+        record = dict(
+            station=mark.station,
+            point=mark.point,
+            height_datum=mark.height_datum,
+            history=mark.history,
+            ties=mark.ties,
+        )
+        signature = scientific_record(record)["sha256"]
+        if bindings.setdefault(mark.id, signature) != signature:
+            raise ValueError("Inconsistent station and mark identifiers or local ties")
+        records[key] = record
     if len(frames) != 1:
         raise ValueError("Use one frame and ellipsoid")
+    return records
+
+
+def _record(tide, basis, samples, rows, values, parents, evidence, reduction, marks):
     return dict(
         schema="gravity-observations/1",
         direction="downward",
         tide_system=tide_system(tide),
         correction_basis=_label(basis, "correction basis"),
         samples=samples,
+        marks=_mark_records(marks),
         rows=rows,
         observations=ObservationVector(tuple(rows), values),
         parents=parents,
@@ -195,7 +210,8 @@ def occupation_record(
         retains the ordered samples and signed weights for applying the same
         operation to a field. Parent visits retain shared uncertainty. GABL
         drop changes are additive in µGal. A missing drop table means the
-        upstream reduction is unspecified. No correction is applied here.
+        upstream reduction is unspecified. Rebuild the dated marks and
+        local ties with `replay_marks`. No correction is applied here.
 
     Raises
     ------
@@ -259,6 +275,7 @@ def occupation_record(
         loc = v.locate(marks[key], epoch=epochs.get(key), height=heights.get(key))
         samples[key] = _sample(loc)
         evidence[key] = _visit(v)
+        evidence[key]["report"] = loc.site
 
     parents = ObservationVector(
         tuple(visits), Quantity.stack(v.gravity for v in visits.values())
@@ -278,6 +295,7 @@ def occupation_record(
         parents,
         evidence,
         dict(kind="occupations"),
+        marks,
     )
 
 
@@ -298,6 +316,7 @@ def _readings(item, marks):
             source=(row.source, row.source_line),
             sensor=loc.sensor.site,
             sensor_offset=loc.sensor.offset,
+            report_offset=loc.report.offset,
             report=loc.report.site,
             solution=loc.report.reference,
             epoch=loc.report.site.position.epoch,
@@ -368,7 +387,9 @@ def network_record(fit, marks, differences, *, epoch, correction_basis, referenc
         Subtract the fixed numerical offsets in ``centres_ugal`` first.
         Parameters are in µGal with drift expressed as a one-hour increment.
         Evidence includes rejected readings and signed additive changes in
-        µGal. Unlisted upstream corrections are unspecified.
+        µGal. Rebuild the sensor and reporting geometry from the
+        retained local ties with `replay_marks`. Unlisted upstream
+        corrections are unspecified.
 
     Raises
     ------
@@ -397,8 +418,7 @@ def network_record(fit, marks, differences, *, epoch, correction_basis, referenc
     selected = _survey_marks(marks, labels, datum)
     evidence = {}
     for item in problem.traverses:
-        delta = (item.levels.height - height).uncertainty
-        if delta.missing or delta.std.magnitude != 0:
+        if not _same_report(item.levels.height, height):
             raise ValueError("Use one common measured reporting height")
         evidence.update(_readings(item, selected))
 
@@ -429,4 +449,136 @@ def network_record(fit, marks, differences, *, epoch, correction_basis, referenc
         parents,
         evidence,
         _network_map(fit, ties.pairs, reference),
+        selected,
     )
+
+
+def replay_marks(record):
+    """Rebuild dated marks and verify geometry in a gravity export.
+
+    Parameters
+    ----------
+    record : mapping
+        A loaded gravity record from `occupation_record` or `network_record`
+        with original station solutions and measured local ties.
+
+    Returns
+    -------
+    dict of str to SurveyMark
+        Marks by visit ID for occupations or by point label for a relative
+        survey. Reapply the archived heights along the tied mark normal.
+        For a network, check the sensor and reporting position of every
+        reading, including rejections and points outside the output pairs.
+
+    Raises
+    ------
+    ValueError
+        For absent geometry, conflicting solutions, ties, epochs or
+        positions, including any changed signed uncertainty response.
+
+    Notes
+    -----
+    This checks geometry only. It does not refit observations or establish
+    the validity of the original survey or the assumption of shared motion.
+    """
+    try:
+        if record["schema"] != "gravity-observations/1":
+            raise ValueError("Unknown gravity record")
+        marks = {key: SurveyMark(**data) for key, data in record["marks"].items()}
+        if not marks:
+            raise ValueError("Missing survey marks")
+        if scientific_record(_mark_records(marks)) != scientific_record(
+            record["marks"]
+        ):
+            raise ValueError("Incomplete survey mark evidence")
+        kind = record["reduction"]["kind"]
+        evidence = record["evidence"]
+        samples = record["samples"]
+        if kind == "occupations":
+            if set(marks) != set(samples) or set(evidence) != set(samples):
+                raise ValueError("Inconsistent visit geometry")
+        elif kind == "network":
+            if set(marks) != {item["point"] for item in evidence.values()}:
+                raise ValueError("Inconsistent reading geometry")
+        else:
+            raise ValueError("Unknown gravity reduction")
+
+        if set(samples) != {
+            k for row in record["rows"].values() for k in row["samples"]
+        }:
+            raise ValueError("Missing or unused reporting geometry")
+        for key, sample in samples.items():
+            mark = marks[key]
+            t = sample["epoch"]
+            height = sample["offset"].height
+            if kind == "occupations":
+                visit = evidence[key]
+                loc = mark._visit(visit["start"], visit["end"], height, t)
+                if scientific_record(loc.site) != scientific_record(visit["report"]):
+                    raise ValueError("Inconsistent visit geometry")
+            else:
+                loc = mark.locate(t, height, point=f"{mark.id}/report")
+            if scientific_record(_sample(loc)) != scientific_record(sample):
+                raise ValueError("Inconsistent reporting geometry")
+
+        if kind == "network":
+            _replay_readings(marks, samples, evidence)
+    except (KeyError, AttributeError, TypeError, IndexError) as exc:
+        raise ValueError("Incomplete survey geometry") from exc
+    return marks
+
+
+def _same_report(a, b):
+    # Allow rounding when converting the same level to metres.
+    delta = (a - b).uncertainty
+    return (
+        isclose(
+            float(a.nominal.m_as(u.m)),
+            float(b.nominal.m_as(u.m)),
+            rel_tol=4 * np.finfo(float).eps,
+        )
+        and not delta.missing
+        and delta.std.magnitude == 0
+    )
+
+
+def _replay_readings(marks, samples, evidence):
+    first = next(iter(samples.values()), None)
+    if first is None:
+        raise ValueError("Missing network samples")
+    epoch = first["epoch"]
+    _survey_marks(marks, marks, first["height_datum"])
+    if any(_elapsed(s["epoch"], epoch) for s in samples.values()):
+        raise ValueError("Conflicting reporting epochs")
+    heights = [s["offset"].height for s in samples.values()]
+    heights.extend(item["report_offset"].height for item in evidence.values())
+    for height in heights[1:]:
+        if not _same_report(height, heights[0]):
+            raise ValueError("Conflicting reporting heights")
+    times = [
+        _elapsed(item["epoch"], epoch) for item in evidence.values() if item["accepted"]
+    ]
+    if not times or min(times) > 0 or max(times) < 0:
+        raise ValueError("Reporting epoch outside the survey interval")
+    installations = {}
+    for item in evidence.values():
+        if (
+            installations.setdefault(item["installation"], item["point"])
+            != item["point"]
+        ):
+            raise ValueError("An installation must use one physical point")
+        mark = marks[item["point"]]
+        t = item["epoch"]
+        if _elapsed(t, epoch) < 0:
+            mark._covering(t, epoch)
+        else:
+            mark._covering(epoch, t)
+        for label in ("sensor", "report"):
+            offset = item[label + "_offset"]
+            location = mark.locate(t, offset.height, point=f"{mark.id}/{label}")
+            if (
+                offset.mark != mark.id
+                or location.reference != item["solution"]
+                or scientific_record(location.site) != scientific_record(item[label])
+            ):
+                raise ValueError("Inconsistent reading position")

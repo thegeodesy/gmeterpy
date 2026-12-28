@@ -98,3 +98,45 @@ def test_network_epoch_must_cover_adjustment(prepared, survey_mark):
             epoch=Epoch.from_iso("2020-01-02", scale="utc"),
             **args,
         )
+
+
+def test_tied_setups_both_meters_and_unreported_points(prepared, tied_mark, tmp_path):
+    from dataclasses import replace
+
+    from gmeterpy.io import replay_marks
+
+    west = prepared("AAB", [0, 80, 10], meter=ScintrexCG5, reject=[1])
+    east = prepared("BC", [0, -20], meter=ScintrexCG6, loop="east")
+    fit = RelativeGravityModel(
+        reference="B", drift="none", weighting="covariance"
+    ).adjust([east, west], epoch="day")
+    common = Quantity([0, 0, 0] * u.m, uncertainty=[0.002, 0, 0])
+    marks = {
+        key: tied_mark(key, common + [i, 0, 0] * u.m) for i, key in enumerate("ABC")
+    }
+    epoch = Epoch.from_iso("2020-01-01T01:00:00", scale="utc")
+    data = network_record(
+        fit,
+        marks,
+        {"AC": ("A", "C")},
+        epoch=epoch,
+        correction_basis="static",
+        reference="ties",
+    )
+    save_record(tmp_path / "network", data)
+
+    loaded = load_record(tmp_path / "network")
+    restored = replay_marks(loaded)
+    assert set(restored) == set("ABC")
+    assert "B" not in loaded["samples"]
+    assert len(loaded["evidence"]) == 5
+    a, c = [restored[k].solution.at(epoch).position.xyz for k in "AC"]
+    assert_allclose(a.covariance(c).m_as(u.mm**2), np.diag([4, 0, 0]), rtol=1e-14)
+    assert_allclose((c - a).uncertainty.std.m_as(u.m), 0)
+    with pytest.raises(ValueError, match="reporting geometry"):
+        replay_marks(loaded | {"samples": {"A": loaded["samples"]["A"]}})
+    rejected = loaded["evidence"][west.traverse.readings.ids[1]]
+    assert not rejected["accepted"]
+    rejected["sensor"] = replace(rejected["sensor"], id="wrong")
+    with pytest.raises(ValueError, match="reading position"):
+        replay_marks(loaded)

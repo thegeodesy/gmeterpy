@@ -36,3 +36,28 @@ def survey_mark():
         return SurveyMark(station, point, datum, StationHistory(segments))
 
     return make
+
+
+@pytest.fixture
+def tied_mark(survey_mark):
+    from thegeodesy.referencing.stations import LocalTie
+
+    def make(station, delta, *, change=None, velocity=None):
+        base = survey_mark("origin", change=change, velocity=velocity)
+        ties = []
+        for i, seg in enumerate(base.history.segments):
+            p = seg.site.position
+            ties.append(
+                LocalTie(
+                    base.id,
+                    station + "-mark",
+                    delta,
+                    p.ellipsoid,
+                    p.frame,
+                    seg.start,
+                    f"tie {i}",
+                )
+            )
+        return SurveyMark(station, "bolt", "mark", base.history, ties)
+
+    return make
