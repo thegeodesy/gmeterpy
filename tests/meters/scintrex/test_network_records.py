@@ -1,0 +1,100 @@
+"""Independent checks on adjusted differences and reading evidence."""
+
+import numpy as np
+import pytest
+from numpy.testing import assert_allclose
+from thegeodesy import u
+from thegeodesy.data.records import load_record, save_record
+from thegeodesy.metrology import Quantity
+from thegeodesy.referencing import Epoch
+
+from gmeterpy.analysis import RelativeGravityModel
+from gmeterpy.io import network_record
+from gmeterpy.meters.scintrex import ScintrexCG5, ScintrexCG6
+
+
+def test_adjusted_pairs_and_provenance(prepared, survey_mark, tmp_path):
+    scale = Quantity(1.0, uncertainty=0.001)
+    west = prepared(
+        "AAB",
+        [0, 80, 10],
+        meter=ScintrexCG5,
+        scale=scale,
+        offset=0,
+        reject=[1],
+        reverse=True,
+    )
+    east = prepared(
+        "BC",
+        [0, -20],
+        meter=ScintrexCG6,
+        loop="east",
+        scale=scale,
+        offset=0,
+        error=2 * u.uGal,
+    )
+    model = RelativeGravityModel(reference="B", drift="none", weighting="covariance")
+    fit = model.adjust([east, west], epoch="day")
+    marks = {k: survey_mark(k) for k in "ABC"}
+    pairs = {"CB": ("C", "B"), "AB": ("A", "B")}
+    t = Epoch.from_iso("2020-01-01T01:00:00", scale="utc")
+    data = network_record(
+        fit, marks, pairs, epoch=t, correction_basis="static", reference="survey"
+    )
+    save_record(tmp_path / "ties", data)
+    saved = load_record(tmp_path / "ties")
+
+    assert saved["tide_system"] == "zero-tide"
+    assert saved["observations"].ids == ("CB", "AB")
+    assert saved["rows"]["CB"]["samples"] == ("C", "B")
+    assert saved["samples"]["C"]["epoch"] == t
+    assert len(saved["evidence"]) == 5
+    rejected = west.traverse.readings.ids[1]
+    assert rejected not in saved["parents"].ids
+    assert not saved["evidence"][rejected]["accepted"]
+    assert saved["evidence"][rejected]["installation"] == (*west.traverse.key, 1)
+    for item in saved["evidence"].values():
+        assert_allclose(
+            item["initial_ugal"] + sum(item["changes_ugal"].values()),
+            item["result_ugal"],
+            atol=1e-10,
+            rtol=0,
+        )
+    q = saved["observations"].values
+    expected = [20, 10]
+    cov = np.diag([8, 2]) + 1e-6 * np.outer(expected, expected)
+    assert_allclose(q.nominal.m_as(u.uGal), expected, rtol=0, atol=1e-9)
+    assert_allclose(q.covariance(q).m_as(u.uGal**2), cov, rtol=0, atol=2e-12)
+    assert_allclose(q.covariance(scale).m_as(u.uGal), [2e-5, 1e-5], rtol=0, atol=1e-15)
+    matrix = np.array(saved["reduction"]["coefficients"])
+    parents = saved["parents"].values
+    assert_allclose(
+        matrix @ (parents.nominal.m_as(u.uGal) - saved["reduction"]["centres_ugal"]),
+        expected,
+        rtol=0,
+        atol=1e-9,
+    )
+    assert_allclose(
+        matrix @ parents.covariance(parents).m_as(u.uGal**2) @ matrix.T,
+        cov,
+        rtol=0,
+        atol=2e-12,
+    )
+
+
+def test_network_epoch_must_cover_adjustment(prepared, survey_mark):
+    model = RelativeGravityModel(reference="A", drift="none")
+    fit = model.adjust([prepared("AB", [0, 5])], epoch="day")
+    t = Epoch.from_iso("2020-01-01T01:00:00", scale="utc")
+    marks = {"A": survey_mark(change=t), "B": survey_mark("B")}
+    args = dict(correction_basis="test", reference="report")
+    with pytest.raises(ValueError, match="single station"):
+        network_record(fit, marks, {"AB": ("A", "B")}, epoch=t, **args)
+    with pytest.raises(ValueError, match="outside"):
+        network_record(
+            fit,
+            marks,
+            {"AB": ("A", "B")},
+            epoch=Epoch.from_iso("2020-01-02", scale="utc"),
+            **args,
+        )

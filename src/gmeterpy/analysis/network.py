@@ -501,6 +501,14 @@ class RelativeDesign:
             out["override"] = out.installation.isin(dict(self.model.setup_weights))
         return out
 
+    def _centre(self):
+        """Numerical zero per parameter in µGal, fixed in the reduction map."""
+        centre = np.zeros(len(self.labels))
+        for i, (kind, _) in enumerate(self.labels):
+            if kind == "zero":
+                centre[i] = self.values.nominal.magnitude[np.argmax(self._matrix[:, i])]
+        return centre
+
     def adjust(self):
         """Solve the network, estimating trial weights only when explicitly requested.
 
@@ -543,10 +551,7 @@ class RelativeDesign:
 
         # Remove large offsets before solving. These are numerical constants,
         # so sensitivities still use the gain on the original observations.
-        centre = np.zeros(len(self.labels))
-        for i, (kind, _) in enumerate(self.labels):
-            if kind == "zero":
-                centre[i] = self.values.nominal.magnitude[np.argmax(self._matrix[:, i])]
+        centre = self._centre()
         y = self.values - (self._matrix @ centre) * u.uGal
         beta = transform(gain, y)
         residuals = y - transform(self._matrix, beta)
