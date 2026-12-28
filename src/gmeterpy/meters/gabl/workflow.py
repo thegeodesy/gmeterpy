@@ -4,18 +4,16 @@ import math
 from pathlib import Path
 
 from thegeodesy import u
-from thegeodesy.referencing import Epoch
 
 from gmeterpy.io import read_blq, read_prolet
 from gmeterpy.io.prolet import PROLET_OCEAN_MODES
 from gmeterpy.meters.freefall.drop import DROP_MODELS
 from gmeterpy.meters.freefall.fsol import LIGHT_SAMPLING
-from gmeterpy.models._iers import installed_orientation
-from gmeterpy.models.measurement import Measurement
 from gmeterpy.models.ocean_loading._admittance import (
     ADMITTANCE_MODES,
     resolve_admittance,
 )
+from gmeterpy.models.polar_motion import get_polar_motion
 
 from . import corrections
 from .core import GROUPS, GABLProject
@@ -138,18 +136,9 @@ def _apply_polar_motion(project, polar_model, polar_iers, geometry):
             earth_orientation=polar_iers or "final",
         )
     else:
-        epochs = Epoch.from_datetime64(
-            project.index.to_numpy(dtype="datetime64[ns]"), scale="utc"
-        )
-        policy = polar_iers or "final"
-        table = installed_orientation(epochs, policy, component="pole")
-        metadata = {
-            "earth_orientation_policy": policy,
-            "earth_orientation": table.metadata,
-            "inputs_sha256": table.inputs_sha256,
-        }
-        for name, angle in zip(("xp", "yp"), table.pole(epochs), strict=True):
-            project.add_quantity_column(name, Measurement(angle * u.arcsec, metadata))
+        xp, yp = get_polar_motion(project.time, earth_orientation=polar_iers or "final")
+        project.add_quantity_column("xp", xp)
+        project.add_quantity_column("yp", yp)
 
 
 def _source_notes(project):

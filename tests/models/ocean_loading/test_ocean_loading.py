@@ -6,9 +6,8 @@ from dataclasses import replace
 import numpy as np
 import pandas as pd
 import pytest
-from astropy.time import Time
-from astropy.utils import iers
 from thegeodesy import u
+from thegeodesy.referencing import Epoch
 
 from gmeterpy.io import BLQTable, read_blq, write_blq
 from gmeterpy.models.ocean_loading import OceanLoadingHarmonics, ocean_loading
@@ -43,7 +42,7 @@ STATION = OceanLoadingHarmonics(
 def test_ten_waves_across_a_leap_second(monkeypatch):
     # pyTMD 3.1.0 predict.ocean_load.time_series, FES modulation, TT−UT1
     # in days from Astropy IERS B (astropy-iers-data 0.2026.12.21.0.35.56).
-    epochs = Time(
+    epochs = Epoch.from_iso(
         [
             "2000-01-01T00:00:00",
             "2016-12-31T23:59:59",
@@ -51,7 +50,8 @@ def test_ten_waves_across_a_leap_second(monkeypatch):
             "2017-01-01T00:00:00",
             "2020-06-01T12:00:00.125",
             "2020-06-02T00:00:00",
-        ]
+        ],
+        scale="utc",
     )
     expected = [
         -1.105966987749,
@@ -61,9 +61,9 @@ def test_ten_waves_across_a_leap_second(monkeypatch):
         -1.981851767744,
         -2.043068480961,
     ]
-    epochs.delta_ut1_utc = 0.9
+    parts = epochs.jd1.copy(), epochs.jd2.copy()
     monkeypatch.setattr(
-        iers.IERS_Auto, "open", lambda *a, **kw: pytest.fail("network lookup")
+        "socket.create_connection", lambda *a, **kw: pytest.fail("network lookup")
     )
 
     result = ocean_loading(epochs, STATION)
@@ -71,7 +71,7 @@ def test_ten_waves_across_a_leap_second(monkeypatch):
     np.testing.assert_allclose(
         result.quantity.m_as(u.uGal), expected, atol=2e-9, rtol=0
     )
-    np.testing.assert_array_equal(epochs.delta_ut1_utc, 0.9)
+    np.testing.assert_array_equal((epochs.jd1, epochs.jd2), parts)
     assert result.metadata["earth_orientation"]["source"] == "IERS B"
     assert result.metadata["constituents"] == STATION.constituents
     assert result.metadata["nodal"] == "FES"
@@ -94,10 +94,13 @@ def test_solar_semidiurnal_sign_phase_and_time_order():
     # S2 has no nodal modulation. Its Greenwich argument runs twice per
     # UT1 day and z = 2 - 3i represents the effect 2 cos(G) + 3 sin(G).
     station = replace(STATION, constituents=("S2",), coefficients_uGal=(2 - 3j,))
-    epochs = Time(["2020-06-02T00:00:00", "2020-06-01T03:00:00", "2020-06-02T00:00:00"])
-    with iers.conf.set_temp("auto_download", False):
-        epochs.delta_ut1_utc = iers.IERS_B.open(iers.IERS_B_FILE).ut1_utc(epochs)
-        phase = 4 * np.pi * (epochs.ut1.mjd % 1)
+    epochs = Epoch.from_iso(
+        ["2020-06-02T00:00:00", "2020-06-01T03:00:00", "2020-06-02T00:00:00"],
+        scale="utc",
+    )
+    # C04 midnight offsets in seconds on 1 and 2 June 2020.
+    dut1 = np.interp(epochs.mjd, [59001, 59002], [-0.2546473, -0.2552647])
+    phase = 4 * np.pi * ((epochs.mjd + dut1 / 86400) % 1)
     expected = -2 * np.cos(phase) - 3 * np.sin(phase)
 
     values = ocean_loading(epochs, station)
@@ -112,7 +115,7 @@ def test_solar_semidiurnal_sign_phase_and_time_order():
 def test_solar_semiannual_argument_at_j2000():
     # At TT J2000 the ASTRO5 mean solar longitude h is 280.4662556°.
     # Ssa has argument 2h and no nodal modulation.
-    epoch = Time("2000-01-01T11:58:55.816", scale="utc")
+    epoch = Epoch.from_iso("2000-01-01T11:58:55.816", scale="utc")
     ssa = replace(STATION, constituents=("SSA",), coefficients_uGal=(2 - 3j,))
     phase = np.deg2rad(2 * 280.4662556)
     expected = -2 * np.cos(phase) - 3 * np.sin(phase)
@@ -135,7 +138,7 @@ def test_admittance_against_independent_station_expansion(mode, expected, count)
     # Rephase with ASTRO5 TT and IERS B UT1 at the UTC epochs below. For
     # short periods add Mm and Mf with FES modulation. Allow for the
     # reference's rounded potential heights and single-precision spline.
-    epochs = Time(
+    epochs = Epoch.from_iso(
         [
             "2000-01-01T00:00:00",
             "2016-12-31T23:59:59",
@@ -143,9 +146,10 @@ def test_admittance_against_independent_station_expansion(mode, expected, count)
             "2017-01-01T00:00:00",
             "2020-06-01T12:00:00.125",
             "2024-06-22T16:23:01.104",
-        ]
+        ],
+        scale="utc",
     )
-    epochs.delta_ut1_utc = 0.9
+    parts = epochs.jd1.copy(), epochs.jd2.copy()
 
     result = ocean_loading(epochs, STATION, admittance=mode)
 
@@ -159,7 +163,7 @@ def test_admittance_against_independent_station_expansion(mode, expected, count)
         atol=1e-6,
         rtol=0,
     )
-    np.testing.assert_array_equal(epochs.delta_ut1_utc, 0.9)
+    np.testing.assert_array_equal((epochs.jd1, epochs.jd2), parts)
     meta = result.metadata
     assert meta["admittance"] == mode
     assert meta["line_count"] == count
@@ -178,7 +182,7 @@ def _subset(indices):
 
 
 def test_short_expansion_preserves_explicit_long_periods():
-    epochs = Time(["2021-01-01", "2000-01-01", "2021-01-01"])
+    epochs = Epoch.from_iso(["2021-01-01", "2000-01-01", "2021-01-01"], scale="utc")
     major = _subset(slice(8))
     long_period = _subset(slice(8, None))
 
@@ -223,7 +227,7 @@ def test_missing_and_zero_ssa_remain_distinct_through_blq(tmp_path):
         constituents=(*STATION.constituents, "SSA"),
         coefficients_uGal=(*STATION.coefficients_uGal, 0j),
     )
-    epoch = Time("2020-06-01", scale="utc")
+    epoch = Epoch.from_iso("2020-06-01", scale="utc")
     results = []
     for station in (STATION, explicit):
         path = tmp_path / f"{len(station.constituents)}.blq"
@@ -251,7 +255,7 @@ def test_admittance_order_blocks_and_single_long_period():
         constituents=station.constituents[::-1],
         coefficients_uGal=station.coefficients_uGal[::-1],
     )
-    epochs = Time(["2020-06-01", "2000-01-01", "2016-12-31"])
+    epochs = Epoch.from_iso(["2020-06-01", "2000-01-01", "2016-12-31"], scale="utc")
     order = np.arange(2051) % 3
 
     expected = ocean_loading(epochs, station, admittance="full")
@@ -285,7 +289,9 @@ def test_admittance_spline_reproduces_quadratics_and_holds_endpoints():
 )
 def test_invalid_expansion(mode, station, message):
     with pytest.raises(ValueError, match=message):
-        ocean_loading(Time("2020-06-01"), station, admittance=mode)
+        ocean_loading(
+            Epoch.from_iso("2020-06-01", scale="utc"), station, admittance=mode
+        )
 
 
 def test_register_as_one_correction_in_observation_units():
@@ -330,17 +336,16 @@ def test_invalid_station(changes):
 
 
 def test_invalid_epochs_and_input():
-    masked = Time(["2020-01-01"])
-    masked[0] = np.ma.masked
+    with pytest.raises(ValueError):
+        Epoch.from_mjd(np.ma.array([59000], mask=[True]), scale="utc")
     for epochs in (
-        masked,
-        Time([], format="mjd"),
-        Time([[59000]], format="mjd"),
-        Time("2020-01-01", scale="tt"),
+        Epoch.from_mjd([], scale="utc"),
+        Epoch.from_mjd([[59000]], scale="utc"),
+        Epoch.from_iso("2020-01-01", scale="tt"),
         [59000],
     ):
         with pytest.raises(ValueError, match="UTC"):
             ocean_loading(epochs, STATION)
 
     with pytest.raises(TypeError, match="OceanLoadingHarmonics"):
-        ocean_loading(Time("2020-01-01"), {"M2": 1})
+        ocean_loading(Epoch.from_iso("2020-01-01", scale="utc"), {"M2": 1})

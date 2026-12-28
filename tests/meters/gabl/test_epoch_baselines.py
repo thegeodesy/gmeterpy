@@ -5,15 +5,13 @@ from zipfile import ZipFile
 
 import numpy as np
 import pytest
-from astropy.time import Time
 from thegeodesy import u
+from thegeodesy.data import IERSTable
 from thegeodesy.metrology import Quantity, SourceRegistry
-from thegeodesy.referencing import Epoch, epoch_record
+from thegeodesy.referencing import Epoch, epoch_record, select_orientation
 
 from gmeterpy.io import _gabl
 from gmeterpy.meters.gabl import GABLRevision, PressureSeries
-from gmeterpy.models._earth_orientation import EarthOrientation
-from gmeterpy.models.ocean_loading._prediction import _time_scales
 
 
 def test_original_pressure_record_at_leap_second():
@@ -74,35 +72,37 @@ def test_pressure_epoch_record_preserves_clock_history_and_detects_damage():
 
 def test_continuous_rotation_across_utc_step():
     # A synthetic constant UT1 minus TAI of -36.4 s on both sides.
-    table = EarthOrientation(
+    final = IERSTable(
+        series="IERS B",
         mjd=np.arange(57753, 57756),
-        days=np.arange("2016-12-31", "2017-01-03", dtype="datetime64[D]"),
+        pole_flags=["B"] * 3,
+        ut1_flags=["B"] * 3,
         x=np.zeros(3),
         y=np.zeros(3),
         ut1_utc=np.array([-0.4, 0.6, 0.6]),
-        tai_utc=np.array([36, 37, 37]),
         source_sha256="0" * 64,
         data_version="synthetic",
     )
-    epochs = Time(
+    epochs = Epoch.from_iso(
         [
             "2017-01-01T00:00:00",
             "2016-12-31T23:59:60.5",
             "2016-12-31T23:59:59",
             "2017-01-01T00:00:00",
-        ]
+        ],
+        scale="utc",
     )
 
-    mjd, delta = _time_scales(epochs, table)
+    rotation = select_orientation(epochs, final, component="ut1").rotation(epochs)
 
     # Two float64 MJD increments allow the conversion and final subtraction.
     np.testing.assert_allclose(
-        mjd - 57754,
+        rotation.mjd - 57754,
         np.array([0.6, 0.1, -1.4, 0.6]) / 86400,
         rtol=0,
         atol=2 * np.spacing(57754.0),
     )
-    np.testing.assert_allclose(delta * 86400, 68.584, rtol=3e-16)
+    np.testing.assert_allclose(rotation.tt_minus_ut1, 68.584, rtol=3e-16)
 
 
 def test_pressure_clock_and_review_survive_restore(fitted_project, tmp_path):

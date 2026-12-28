@@ -11,7 +11,7 @@ import numpy as np
 import pooch
 import pytest
 import shapely
-from astropy.time import Time
+from thegeodesy.referencing import Epoch
 
 from gmeterpy.cli import otl
 from gmeterpy.io import read_blq, resources
@@ -191,7 +191,7 @@ def test_cli_exports_only_supplied_waves(
     assert any("CC BY-NC 4.0" in c for c in table.comments) == (name == "dtu23")
     assert all(f"SHA256 {n} {h}" in table.comments for n, h in site.source_sha256)
 
-    epochs = Time(["2013-07-01", "2020-01-01"], scale="utc")
+    epochs = Epoch.from_iso(["2013-07-01", "2020-01-01"], scale="utc")
     np.testing.assert_allclose(
         ocean_loading(epochs, restored).quantity.magnitude,
         ocean_loading(epochs, site).quantity.magnitude,

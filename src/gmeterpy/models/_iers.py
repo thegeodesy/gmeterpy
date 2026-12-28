@@ -22,8 +22,12 @@ def _installed(reader, path):
     return _read(reader, path, data.__version__, checksum)
 
 
-def installed_orientation(epochs, policy, *, component):
+def installed_orientation(epochs, policy, *, component, previous_day=False):
     """Use installed C04 and read Bulletin A only when an extension is needed."""
+    if policy not in ("final", "rapid", "predicted"):
+        raise ValueError(
+            "Expected earth_orientation to be 'final', 'rapid' or 'predicted'"
+        )
     final = _installed(read_iers_b, data.IERS_B_FILE)
     bulletin = None
     if policy in ("rapid", "predicted"):
@@ -32,5 +36,10 @@ def installed_orientation(epochs, policy, *, component):
             bulletin = _installed(read_iers_a, data.IERS_A_FILE)
 
     return select_orientation(
-        epochs, final, bulletin=bulletin, component=component, policy=policy
+        epochs,
+        final,
+        bulletin=bulletin,
+        component=component,
+        policy=policy,
+        previous_day=previous_day,
     )

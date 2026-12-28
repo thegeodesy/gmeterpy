@@ -6,10 +6,9 @@ from threading import Lock
 import numpy as np
 import pandas as pd
 import pygtide
-from astropy.time import Time
-from astropy.utils import iers
+from thegeodesy.referencing import Epoch
 
-from .._earth_orientation import select_earth_orientation
+from .._iers import installed_orientation
 from ._response import station_response
 from ._worker import TideWorker
 
@@ -115,7 +114,9 @@ def _synthesize(epochs, station, latitude, worker):
         )
         # Quality can only decrease with time. The last observation day
         # already accounts for its following interpolation midnight.
-        status = worker.table.status(Time(block[-1], scale="utc")).item()
+        status = worker.table.status(
+            Epoch.from_datetime64(block[-1], scale="utc")
+        ).item()
         blocks.append(
             dict(
                 start_utc=start.isoformat(),
@@ -139,7 +140,7 @@ def predict(time, latitude_deg, longitude_deg, height_m, *, earth_orientation="f
 
     Parameters
     ----------
-    time : astropy.time.Time
+    time : thegeodesy.referencing.Epoch
         Nonempty vector of UTC epochs. The order of the observations is
         independent of the chronological order of the prediction blocks.
     latitude_deg : float
@@ -189,9 +190,9 @@ def predict(time, latitude_deg, longitude_deg, height_m, *, earth_orientation="f
     Inspect the sampling interval and number of wave groups selected for
     an observation between minute marks.
 
-    >>> from astropy.time import Time
+    >>> from thegeodesy.referencing import Epoch
     >>> from gmeterpy.models.tides._pygtide import predict
-    >>> epochs = Time(["2020-06-01T17:23:15.250"], scale="utc")
+    >>> epochs = Epoch.from_iso(["2020-06-01T17:23:15.250"], scale="utc")
     >>> values, metadata = predict(epochs, 45.0, 12.0, 100.0)
     >>> values.round(3).tolist()
     [-24.82]
@@ -202,25 +203,21 @@ def predict(time, latitude_deg, longitude_deg, height_m, *, earth_orientation="f
     station = (latitude_deg, longitude_deg, height_m)
 
     with _LOCK:
-        if np.any(time < Time("1972-01-01", scale="utc")):
+        if np.any(time < Epoch.from_iso("1972-01-01", scale="utc")):
             raise ValueError("The correction requires UTC dates from 1972 onwards")
 
-        table = select_earth_orientation(
+        table = installed_orientation(
             time, earth_orientation, component="ut1", previous_day=True
         )
 
-        if (time.ymdhms.second >= 60).any():
-            raise ValueError("PyGTide cannot represent a UTC leap second")
-
-        # Converting UTC to TT can trigger a leap-second update in Astropy.
-        with iers.conf.set_temp("auto_download", False):
-            tt = time.tt
+        epochs = time.to_datetime64()
+        tt = time.to_scale("tt")
         centuries = (tt.jd1 - 2451545.0 + tt.jd2) / 36525
         latitude, permanent = station_response(latitude_deg, height_m, centuries)
 
         worker = _get_worker(table)
         try:
-            periodic, blocks = _synthesize(time.datetime64, station, latitude, worker)
+            periodic, blocks = _synthesize(epochs, station, latitude, worker)
         except BaseException:
             _close_worker()
             raise

@@ -2,28 +2,15 @@
 
 from importlib.metadata import version
 
-import erfa
 import numpy as np
-from astropy.time import Time
 from thegeodesy import u
+from thegeodesy.referencing import Epoch
 
 from gmeterpy.models.measurement import Measurement
 
-from .._earth_orientation import select_earth_orientation
+from .._iers import installed_orientation
 from . import _admittance
 from ._harmonics import MAJOR, OceanLoadingHarmonics
-
-
-def _time_scales(epochs, table):
-    """Return UT1 MJD and TT minus UT1 in days for both prediction paths."""
-    # UT1 − UTC jumps at a leap second. Interpolate the continuous UT1 − TAI
-    # instead, preserving UTC leap seconds in the conversion to atomic time.
-    ut1_tai = np.interp(epochs.mjd, table.mjd, table.ut1_utc - table.tai_utc)
-    tai = erfa.utctai(epochs.jd1, epochs.jd2)
-    day, fraction = erfa.taiut1(*tai, ut1_tai)
-    ut1_mjd = (day - erfa.DJM0) + fraction
-    tt_minus_ut1 = (32.184 - ut1_tai) / erfa.DAYSEC
-    return ut1_mjd, tt_minus_ut1
 
 
 def _fes_arguments(ut1_mjd, tt_minus_ut1, constituents):
@@ -86,7 +73,7 @@ def ocean_loading(time, harmonics, *, earth_orientation="final", admittance="off
 
     Parameters
     ----------
-    time : astropy.time.Time
+    time : thegeodesy.referencing.Epoch
         Unmasked UTC epoch or nonempty one-dimensional array. Repeated,
         irregular and unordered epochs and UTC leap seconds are supported.
     harmonics : OceanLoadingHarmonics
@@ -128,10 +115,10 @@ def ocean_loading(time, harmonics, *, earth_orientation="final", admittance="off
     TypeError
         If `harmonics` is not a prepared station solution.
     ValueError
-        If UTC epochs, coverage or either prediction option is invalid,
-        or a requested expansion lacks the required waves.
+        If UTC epochs, coverage, an input checksum or either prediction
+        option is invalid, or an expansion lacks the required waves.
     RuntimeError
-        If an input table changes during use or prediction is incomplete.
+        If prediction is incomplete or the UTC table changes during use.
     OSError
         If IERS or catalogue files cannot be read or pyTMD cannot create
         its cache.
@@ -182,14 +169,14 @@ def ocean_loading(time, harmonics, *, earth_orientation="final", admittance="off
 
     Examples
     --------
-    >>> from astropy.time import Time
+    >>> from thegeodesy.referencing import Epoch
     >>> from gmeterpy.models.ocean_loading import OceanLoadingHarmonics, ocean_loading
     >>> station = OceanLoadingHarmonics(
     ...     point="A", latitude_deg=48, longitude_deg=15, height_above_sea_m=250,
     ...     model="Synthetic", method="Example", mass_policy="native",
     ...     constituents=("M2", "K1"), coefficients_uGal=(1.25 - 0.75j, -0.4 + 0.2j),
     ... )
-    >>> epochs = Time(["2020-06-01T12:00:00", "2020-06-02T00:00:00"], scale="utc")
+    >>> epochs = Epoch.from_iso(["2020-06-01T12:00:00", "2020-06-02T00:00:00"], scale="utc")
     >>> ocean_loading(epochs, station).quantity.magnitude.round(4).tolist()
     [-0.0339, -0.8534]
 
@@ -208,27 +195,27 @@ def ocean_loading(time, harmonics, *, earth_orientation="final", admittance="off
     if not isinstance(harmonics, OceanLoadingHarmonics):
         raise TypeError("Expected OceanLoadingHarmonics for one station")
     if (
-        not isinstance(time, Time)
+        not isinstance(time, Epoch)
         or time.scale != "utc"
-        or time.ndim > 1
-        or not time.size
-        or time.mask.any()
-        or not np.isfinite(time.jd).all()
+        or len(time.shape) > 1
+        or not time.jd1.size
     ):
         raise ValueError("Expected an unmasked UTC scalar or nonempty vector")
 
     requested_admittance = admittance
     admittance = _admittance.resolve_admittance(harmonics.constituents, admittance)
-    epochs = time.reshape(-1)
-    table = select_earth_orientation(epochs, earth_orientation, component="ut1")
-    ut1, delta = _time_scales(epochs, table)
+    epochs = time if time.shape else time[None]
+    table = installed_orientation(epochs, earth_orientation, component="ut1")
+    rotation = table.rotation(epochs)
     inputs = table.inputs_sha256
 
-    values, line_count, nodal, digest = _predict(ut1, delta, harmonics, admittance)
+    values, line_count, nodal, digest = _predict(
+        rotation.mjd, rotation.tt_minus_ut1 / 86400, harmonics, admittance
+    )
     if digest is not None:
         inputs["hw1995_tab.txt"] = digest
 
-    if values.shape != (time.size,) or not np.isfinite(values).all():
+    if values.shape != (time.jd1.size,) or not np.isfinite(values).all():
         raise RuntimeError("Incomplete ocean loading prediction")
 
     correction = values.reshape(time.shape) * u.uGal

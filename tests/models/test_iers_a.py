@@ -1,17 +1,17 @@
 """Offline rapid and predicted Earth orientation for tides and pole coordinates."""
 
 import json
+from datetime import date, timedelta
 from hashlib import sha256
 from pathlib import Path
 
+import astropy_iers_data as iers
 import numpy as np
 import pytest
-from astropy import units as astro_units
-from astropy.time import Time
-from astropy.utils import iers
 from thegeodesy import u
+from thegeodesy.referencing import Epoch, Interval
 
-from gmeterpy.models._earth_orientation import final_earth_orientation
+from gmeterpy.models._iers import installed_orientation
 from gmeterpy.models.ocean_loading import OceanLoadingHarmonics, ocean_loading
 from gmeterpy.models.polar_motion import get_polar_motion
 from gmeterpy.models.tides import _pygtide, solid_earth_tide
@@ -36,37 +36,42 @@ def _ocean(time, **kwargs):
     return ocean_loading(time, station, **kwargs)
 
 
+def _write_bulletin(columns):
+    rows = []
+    for i, mjd in enumerate(columns["MJD"]):
+        day = date(1858, 11, 17) + timedelta(days=int(mjd))
+        x, y = columns["PM_x_A"][i], columns["PM_y_A"][i]
+        ut1 = columns["UT1_UTC_A"][i]
+        rows.append(
+            f"{day:%y%m%d} {mjd:8.2f} {columns['PolPMFlag_A'][i]} {x:9.6f}"
+            f"          {y:9.6f}           {columns['UT1Flag_A'][i]}{ut1:10.7f}\n"
+        )
+    Path(iers.IERS_A_FILE).write_text("".join(rows), encoding="ascii")
+
+
 @pytest.fixture
 def bulletin(tmp_path, monkeypatch):
     # B ends on MJD 59000. Its last row overlaps a deliberately different A
     # row. UT1 becomes predictive one day earlier than the pole coordinates.
-    final = iers.IERS_B(
-        {
-            "MJD": np.arange(58996, 59001) * astro_units.day,
-            "PM_x": np.full(5, 0.12) * astro_units.arcsec,
-            "PM_y": np.full(5, 0.32) * astro_units.arcsec,
-            "UT1_UTC": np.full(5, -0.25) * astro_units.s,
-        }
-    )
-    extension = iers.IERS_A(
-        {
-            "MJD": np.arange(59000, 59007) * astro_units.day,
-            "PM_x_A": [0.9, 0.14, 0.16, 0.18, 0.20, 0.22, 0.24] * astro_units.arcsec,
-            "PM_y_A": [0.9, 0.30, 0.28, 0.26, 0.24, 0.22, 0.20] * astro_units.arcsec,
-            "UT1_UTC_A": [0.5, -0.251, -0.252, -0.253, -0.254, -0.255, -0.256]
-            * astro_units.s,
-            "PolPMFlag_A": list("IIIIPPP"),
-            "UT1Flag_A": list("IIIPPPP"),
-        }
-    )
-
     for name in ("IERS_B_FILE", "IERS_A_FILE"):
-        path = tmp_path / name
-        path.write_text(name)
-        monkeypatch.setattr(iers, name, str(path))
-
-    monkeypatch.setattr(iers.IERS_B, "read", lambda _: final)
-    monkeypatch.setattr(iers.IERS_A, "read", lambda _: extension)
+        monkeypatch.setattr(iers, name, str(tmp_path / name))
+    rows = []
+    for mjd in range(58996, 59001):
+        day = date(1858, 11, 17) + timedelta(days=mjd)
+        rows.append(
+            f"{day.year:4d}{day.month:4d}{day.day:4d}   0{mjd:10.2f}"
+            f"{0.12:12.6f}{0.32:12.6f}{-0.25:12.7f}\n"
+        )
+    Path(iers.IERS_B_FILE).write_text("".join(rows), encoding="ascii")
+    extension = {
+        "MJD": np.arange(59000, 59007),
+        "PM_x_A": [0.9, 0.14, 0.16, 0.18, 0.20, 0.22, 0.24],
+        "PM_y_A": [0.9, 0.30, 0.28, 0.26, 0.24, 0.22, 0.20],
+        "UT1_UTC_A": [0.5, -0.251, -0.252, -0.253, -0.254, -0.255, -0.256],
+        "PolPMFlag_A": list("IIIIPPP"),
+        "UT1Flag_A": list("IIIPPPP"),
+    }
+    _write_bulletin(extension)
     return extension
 
 
@@ -74,8 +79,9 @@ def bulletin(tmp_path, monkeypatch):
 def test_final_is_offline_and_preferred(monkeypatch, tmp_path, model):
     # Even a permissive request for historical observations needs only B.
     monkeypatch.setattr(iers, "IERS_A_FILE", str(tmp_path / "absent"))
-    epoch = Time("2020-06-01")
-    end = Time(final_earth_orientation().days[-1])
+    epoch = Epoch.from_iso("2020-06-01", scale="utc")
+    table = installed_orientation(epoch, "final", component="ut1")
+    end = Epoch.from_datetime64(table.days[-1], scale="utc")
     reference = model(epoch)
 
     for choice in ("rapid", "predicted"):
@@ -96,7 +102,7 @@ def test_final_is_offline_and_preferred(monkeypatch, tmp_path, model):
 
 
 def test_mixed_pole_intervals(bulletin):
-    epochs = Time([[59003.5, 58999.5], [59000.5, 59003.5]], format="mjd")
+    epochs = Epoch.from_mjd([[59003.5, 58999.5], [59000.5, 59003.5]], scale="utc")
 
     x, y, status = get_polar_motion(epochs, True, earth_orientation="predicted")
 
@@ -110,9 +116,9 @@ def test_mixed_pole_intervals(bulletin):
         == sha256(Path(iers.IERS_A_FILE).read_bytes()).hexdigest()
     )
 
-    transition = Time(59003, format="mjd")
+    transition = Epoch.from_mjd(59003, scale="utc")
     before = get_polar_motion(
-        transition - 1 * astro_units.ns, True, earth_orientation="rapid"
+        transition + Interval(-1), True, earth_orientation="rapid"
     )
     assert before[2] == ["IERS_A"]
     with pytest.raises(ValueError, match="rapid"):
@@ -120,7 +126,7 @@ def test_mixed_pole_intervals(bulletin):
 
 
 def test_independent_ut1_and_pole_flags(bulletin):
-    epoch = Time(59002, format="mjd")
+    epoch = Epoch.from_mjd(59002, scale="utc")
 
     x, _, status = get_polar_motion(epoch, True, earth_orientation="predicted")
 
@@ -136,7 +142,7 @@ def test_independent_ut1_and_pole_flags(bulletin):
 def test_ocean_uses_bracketing_ut1_values_across_bulletins(bulletin):
     # The first B day is sufficient for the ocean model. The B/A boundary
     # retains the B value at the shared midnight despite a different A row.
-    times = Time([59002.5, 58996.0, 59000.5], format="mjd")
+    times = Epoch.from_mjd([59002.5, 58996.0, 59000.5], scale="utc")
     offsets = np.array([-0.2525, -0.25, -0.2505])
     expected = np.sin(4 * np.pi * (times.mjd % 1 + offsets / 86400))
 
@@ -170,16 +176,15 @@ def test_full_spectrum_uses_selected_ut1_and_independent_tt(bulletin):
         constituents=("M2", "S2", "N2", "K2", "K1", "O1", "P1", "Q1", "MF", "MM"),
         coefficients_uGal=tuple(complex(k, -0.5) for k in range(10)),
     )
-    times = Time([59002.5, 58999.5, 59000.5], format="mjd")
+    times = Epoch.from_mjd([59002.5, 58999.5, 59000.5], scale="utc")
     # UT1 on a forecast interval, a final interval and the B/A boundary.
-    times.delta_ut1_utc = [-0.2525, -0.25, -0.2505]
-    s, h, p, node, peri = mean_longitudes(times.tt.mjd, method="ASTRO5")
-    tau = 360 * (times.ut1.mjd % 1) - s + h
+    ut1 = times.mjd + np.array([-0.2525, -0.25, -0.2505]) / 86400
+    s, h, p, node, peri = mean_longitudes(times.mjd + 69.184 / 86400, method="ASTRO5")
+    tau = 360 * (ut1 % 1) - s + h
     angles = np.column_stack((tau, s, h, p, -node, peri))
     codes, coefficients, _ = _expand(station, "full")
     expected = -(np.exp(1j * np.deg2rad(angles @ codes.T)) @ coefficients).real
 
-    times.delta_ut1_utc = 0.8
     result = ocean_loading(
         times, station, earth_orientation="predicted", admittance="full"
     )
@@ -196,7 +201,7 @@ def test_full_spectrum_uses_selected_ut1_and_independent_tt(bulletin):
 
 
 def test_rapid_ut1_stops_before_forecasts(bulletin):
-    epoch = Time(59001.5, format="mjd")
+    epoch = Epoch.from_mjd(59001.5, scale="utc")
 
     rapid = _tide(epoch, earth_orientation="rapid")
     permissive = _tide(epoch, earth_orientation="predicted")
@@ -205,11 +210,11 @@ def test_rapid_ut1_stops_before_forecasts(bulletin):
     assert rapid.metadata["earth_orientation"]["status"] == "rapid"
     assert permissive.metadata["earth_orientation"]["status"] == "rapid"
     assert _pygtide._worker.table.mjd[-1] == 59002
-    assert _pygtide._worker.table.ut1_utc[-1] == bulletin["UT1_UTC_A"][2].value
+    assert _pygtide._worker.table.ut1_utc[-1] == bulletin["UT1_UTC_A"][2]
 
 
 def test_mixed_tide_blocks(bulletin):
-    times = Time([59004.25, 58997.25, 59000.5], format="mjd")
+    times = Epoch.from_mjd([59004.25, 58997.25, 59000.5], scale="utc")
 
     tide = _tide(times, earth_orientation="predicted")
     meta = tide.metadata
@@ -229,12 +234,12 @@ def test_mixed_tide_blocks(bulletin):
 
     table = _pygtide._worker.table
     np.testing.assert_array_equal(table.ut1_utc[:5], np.full(5, -0.25))
-    np.testing.assert_array_equal(table.ut1_utc[5:], bulletin["UT1_UTC_A"][1:].value)
+    np.testing.assert_array_equal(table.ut1_utc[5:], bulletin["UT1_UTC_A"][1:])
     assert not table.ut1_utc.flags.writeable
 
 
 def test_updated_predictions_reach_eterna(bulletin):
-    hours = Time(59004 + np.arange(24) / 24, format="mjd")
+    hours = Epoch.from_mjd(59004 + np.arange(24) / 24, scale="utc")
     before = _tide(hours, earth_orientation="predicted")
     worker = _pygtide._worker
 
@@ -244,8 +249,8 @@ def test_updated_predictions_reach_eterna(bulletin):
     reference = _tide(hours, longitude=12 + shift / 240, earth_orientation="predicted")
     assert _pygtide._worker is worker
 
-    bulletin["UT1_UTC_A"][4] += shift * astro_units.s
-    Path(iers.IERS_A_FILE).write_text("revised prediction")
+    bulletin["UT1_UTC_A"][4] += shift
+    _write_bulletin(bulletin)
     after = _tide(hours, earth_orientation="predicted")
 
     assert _pygtide._worker is not worker
@@ -262,8 +267,8 @@ def test_updated_predictions_reach_eterna(bulletin):
 
 @pytest.mark.parametrize("model", [get_polar_motion, _tide, _ocean])
 def test_last_prediction_is_an_endpoint(bulletin, model):
-    end = Time(59006, format="mjd")
-    model(end - 1 * astro_units.s, earth_orientation="predicted")
+    end = Epoch.from_mjd(59006, scale="utc")
+    model(end + Interval(-1_000_000_000), earth_orientation="predicted")
 
     with pytest.raises(ValueError, match="predicted"):
         model(end, earth_orientation="predicted")
@@ -272,28 +277,38 @@ def test_last_prediction_is_an_endpoint(bulletin, model):
 @pytest.mark.parametrize(
     ("column", "index", "value", "message"),
     [
-        ("MJD", 1, 59002 * astro_units.day, "consecutive"),
-        ("UT1_UTC_A", 3, np.nan * astro_units.s, "UT1_UTC_A"),
-        ("PolPMFlag_A", 2, "?", "PolPMFlag_A"),
+        ("MJD", 1, 59002, "consecutive"),
+        ("UT1_UTC_A", 3, np.nan, "fixed-width"),
+        ("PolPMFlag_A", 2, "?", "quality flag"),
         ("PolPMFlag_A", 1, "P", "follow predictions"),
     ],
 )
 def test_invalid_extension(bulletin, column, index, value, message):
     bulletin[column][index] = value
+    _write_bulletin(bulletin)
 
     with pytest.raises(ValueError, match=message):
-        get_polar_motion(Time(59004, format="mjd"), earth_orientation="predicted")
+        get_polar_motion(
+            Epoch.from_mjd(59004, scale="utc"), earth_orientation="predicted"
+        )
 
 
 def test_installed_predictions(monkeypatch):
     def unexpected_download(*args, **kwargs):
         pytest.fail("The models must use the installed IERS files offline")
 
-    monkeypatch.setattr(iers.IERS_Auto, "open", unexpected_download)
-    source = iers.IERS_A.read(iers.IERS_A_FILE)
-    # Choose a bracket late in the forecast without fixing the release date.
-    time = Time(source["MJD"][-2].value + 0.25, format="mjd")
-    expected = source.pm_xy(time)
+    monkeypatch.setattr("socket.create_connection", unexpected_download)
+    # Interpolate the last two populated fixed-width rows independently.
+    rows = [
+        line
+        for line in Path(iers.IERS_A_FILE).read_text(encoding="ascii").splitlines()
+        if line[58:68].strip()
+    ]
+    left, right = rows[-2:]
+    time = Epoch.from_mjd(float(left[7:15]) + 0.25, scale="utc")
+    expected = [
+        0.75 * float(left[k : k + 9]) + 0.25 * float(right[k : k + 9]) for k in (18, 37)
+    ]
 
     x, y, status = get_polar_motion(time, True, earth_orientation="predicted")
     tide = _tide(time, earth_orientation="predicted")
@@ -301,8 +316,8 @@ def test_installed_predictions(monkeypatch):
     assert status == ["IERS_A_PREDICTION"]
     for value, reference in zip((x, y), expected, strict=True):
         np.testing.assert_allclose(
-            value.quantity.magnitude, reference.to_value(astro_units.arcsec), atol=1e-12
+            value.quantity.magnitude, reference, atol=1e-12, rtol=0
         )
     assert tide.metadata["earth_orientation"]["status"] == "predicted"
     assert np.isfinite(tide.quantity.magnitude)
-    assert _pygtide._worker.table.ut1_utc[-1] == source["UT1_UTC_A"][-1].value
+    assert _pygtide._worker.table.ut1_utc[-1] == float(right[58:68])

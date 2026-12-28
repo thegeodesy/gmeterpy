@@ -222,9 +222,10 @@ def eot20_harmonics(
     tide_gauge : str or path-like, optional
         UTF-8 CSV for one representative gauge. The header selects the
         input type. Use ``time_utc,water_level_m`` for quality-controlled
-        observations such as ``2020-03-13T00:00:00Z,4.73``. Supply finite
-        levels relative to a single datum, in strictly increasing UTC
-        order, spanning at least 365 days. Omit gaps. Hourly sampling
+        observations such as ``2020-03-13T00:00:00Z,4.73``. Omit seconds for
+        whole minutes or give up to nine fractional digits for seconds.
+        Supply finite levels relative to a single datum in strictly increasing
+        UTC order, spanning at least 365 days. Omit gaps. Hourly sampling
         is suitable. The fit requires final IERS B coverage.
 
         Alternatively, use ``constituent,amplitude_m,greenwich_lag_deg``

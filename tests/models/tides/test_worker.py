@@ -6,14 +6,14 @@ import sys
 from pathlib import Path
 from shutil import copyfile
 
+import astropy_iers_data as iers
 import numpy as np
 import pygtide
 import pytest
-from astropy.time import Time
-from astropy.utils import iers
 from thegeodesy import u
+from thegeodesy.referencing import Epoch
 
-from gmeterpy.models._earth_orientation import final_earth_orientation
+from gmeterpy.models._iers import installed_orientation
 from gmeterpy.models.tides import _pygtide, solid_earth_tide
 from gmeterpy.models.tides._worker import _check_binary
 
@@ -25,7 +25,9 @@ def _correction(times, longitude=12):
 def test_source_change_replaces_worker(tmp_path, monkeypatch):
     # Retain a short piece of C04 and perturb only one UT1-UTC entry. This
     # detects a worker reusing a previous file even if both cover the dates.
-    table = final_earth_orientation()
+    table = installed_orientation(
+        Epoch.from_iso("2020-06-01", scale="utc"), "final", component="ut1"
+    )
     index = int(np.flatnonzero(table.days == np.datetime64("2020-06-01"))[0])
     lines = Path(iers.IERS_B_FILE).read_text(encoding="ascii").splitlines(keepends=True)
     rows = lines[6 + index - 1 : 6 + index + 4]
@@ -33,8 +35,10 @@ def test_source_change_replaces_worker(tmp_path, monkeypatch):
     source.write_text("".join(lines[:6] + rows), encoding="ascii")
     monkeypatch.setattr(iers, "IERS_B_FILE", str(source))
 
-    hours = Time([f"2020-06-01T{hour:02d}:00:00" for hour in range(24)])
-    tomorrow = Time("2020-06-02")
+    hours = Epoch.from_iso(
+        [f"2020-06-01T{hour:02d}:00:00" for hour in range(24)], scale="utc"
+    )
+    tomorrow = Epoch.from_iso("2020-06-02", scale="utc")
     before = _correction(hours)
     worker = _pygtide._worker
     following = _correction(tomorrow)
@@ -81,7 +85,7 @@ def test_installed_files_are_read_only(tmp_path, monkeypatch):
     monkeypatch.setattr(pygtide, "__file__", str(tmp_path / "__init__.py"))
 
     try:
-        result = _correction(Time("2020-06-01"))
+        result = _correction(Epoch.from_iso("2020-06-01", scale="utc"))
         directory = _pygtide._worker.directory
         assert result.quantity.magnitude == pytest.approx(-76.64710036, abs=2e-6)
         assert not (data / "etpolut1.bin").exists()
@@ -96,8 +100,10 @@ def test_installed_files_are_read_only(tmp_path, monkeypatch):
 
 
 def test_corrupt_native_table(tmp_path):
-    table = final_earth_orientation()
-    _correction(Time("2020-06-01"))
+    table = installed_orientation(
+        Epoch.from_iso("2020-06-01", scale="utc"), "final", component="ut1"
+    )
+    _correction(Epoch.from_iso("2020-06-01", scale="utc"))
     path = tmp_path / "etpolut1.bin"
     copyfile(_pygtide._worker.directory / path.name, path)
 
@@ -114,7 +120,7 @@ def test_corrupt_native_table(tmp_path):
 
 
 def test_worker_recovery():
-    time = Time("2020-06-01")
+    time = Epoch.from_iso("2020-06-01", scale="utc")
     before = _correction(time)
     worker = _pygtide._worker
     worker.process.kill()

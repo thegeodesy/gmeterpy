@@ -10,7 +10,7 @@ import numpy as np
 import pyfive
 import pytest
 import shapely
-from astropy.time import Time
+from thegeodesy.referencing import Epoch
 
 from gmeterpy.cli import otl
 from gmeterpy.io import BLQTable, read_blq
@@ -137,7 +137,7 @@ def test_cli_mixed_files_preserve_source_and_prediction(
     assert restored.attribution == direct.attribution
     assert set(BLQTable.from_gravity(direct).comments) <= set(table.comments)
 
-    epochs = Time(["2013-07-01", "2020-01-01"], scale="utc")
+    epochs = Epoch.from_iso(["2013-07-01", "2020-01-01"], scale="utc")
     correction = ocean_loading(epochs, restored)
     assert correction.metadata["mass_policy"] == policy
     assert correction.metadata["attribution"] == direct.attribution

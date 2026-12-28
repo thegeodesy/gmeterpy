@@ -11,9 +11,8 @@ import astropy_iers_data
 import numpy as np
 import pandas as pd
 import pytest
-from astropy.time import Time
-from astropy.utils import iers
 from thegeodesy import u
+from thegeodesy.referencing import Epoch
 
 from gmeterpy.cli import gabl, otl
 from gmeterpy.io import read_blq
@@ -1561,7 +1560,9 @@ def test_cli_reports_with_and_without_ocean_loading(tmp_path):
     pd.testing.assert_series_equal(loaded.g, baseline.g)
 
     # Each report rounds gravity independently to 0.01 µGal.
-    epochs = Time(["2025-01-01T" + clock for clock in loaded.time], scale="utc")
+    epochs = Epoch.from_iso(
+        ["2025-01-01T" + clock for clock in loaded.time], scale="utc"
+    )
     site = read_blq(blq).gravity_harmonics()
     expected = ocean_loading(epochs, site, admittance="full").quantity.magnitude
     np.testing.assert_allclose(loaded.c_ocean, expected, atol=0.005, rtol=0)
@@ -1630,8 +1631,11 @@ def test_cli_predicts_blq_gravity_at_each_drop(tmp_path, capsys, reports, body):
     # S2 has a 90° Greenwich lag and 20 nm/s² upward amplitude. Its
     # correction is +2 sin(G) µGal, with G increasing twice per UT1 day.
     epochs = project.time
-    epochs.delta_ut1_utc = iers.IERS_B.open(iers.IERS_B_FILE).ut1_utc(epochs)
-    expected = 2 * np.sin(4 * np.pi * (epochs.ut1.mjd % 1))
+    # UT1 minus UTC in seconds from C04 for 1 and 2 January 2025.
+    fraction = (rows.index - pd.Timestamp("2025-01-01")) / pd.Timedelta(days=1)
+    dut1 = 0.0463221 + fraction.to_numpy() * (0.0464717 - 0.0463221)
+    ut1 = (epochs.jd1 - 2400000.5) + (epochs.jd2 + dut1 / 86400)
+    expected = 2 * np.sin(4 * np.pi * (ut1 % 1))
     np.testing.assert_allclose(rows.c_ocean, expected, atol=2e-10, rtol=0)
     total = rows.g + rows.c_polar + rows.c_vac + rows.c_atm + rows.c_dop
     np.testing.assert_array_equal(rows.g_result, total + rows.c_tide + rows.c_ocean)
@@ -1901,7 +1905,7 @@ def test_cli_eot20_to_gabl_occupation(
     # index, a direct degree-16384 Legendre sum (0.025618573077615 µGal/cm
     # including attraction), pyTMD 3.1.0 and IERS B from astropy-iers-data
     # 0.2026.12.21.0.35.56.
-    epochs = Time(utc.to_numpy(), scale="utc")
+    epochs = Epoch.from_datetime64(utc.to_numpy(), scale="utc")
     ocean = ocean_loading(epochs, station, admittance=mode).quantity.m_as(u.uGal)
     np.testing.assert_allclose(rows.c_ocean, ocean, atol=1e-12, rtol=0)
     np.testing.assert_allclose(rows.c_ocean.iloc[[0, -1]], endpoints, atol=2e-9, rtol=0)

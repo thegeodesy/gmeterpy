@@ -33,9 +33,9 @@ from typing import NamedTuple
 
 import erfa
 import numpy as np
-from astropy.time import Time
 from thegeodesy import u
 from thegeodesy.metrology import magnitude_in
+from thegeodesy.referencing import Epoch
 
 from gmeterpy.models import Measurement
 from gmeterpy.models import ocean_loading as loading
@@ -73,10 +73,10 @@ def _angle(name, angle, shape, limit):
 
 def _station(time, latitude, longitude, ellipsoidal_height):
     if (
-        not isinstance(time, Time)
+        not isinstance(time, Epoch)
         or time.scale != "utc"
-        or time.ndim != 1
-        or not time.size
+        or len(time.shape) != 1
+        or not time.jd1.size
     ):
         raise ValueError("Expected a nonempty vector of UTC drop times")
 
@@ -108,7 +108,7 @@ def solid_earth_tide(
 
     Parameters
     ----------
-    time : astropy.time.Time
+    time : thegeodesy.referencing.Epoch
         Nonempty vector of UTC drop times. Repeated and unsorted times
         are allowed. Bind the observation index with ``time="time"``.
     latitude, longitude : pint.Quantity
@@ -141,8 +141,8 @@ def solid_earth_tide(
     Examples
     --------
     >>> from thegeodesy import u
-    >>> from astropy.time import Time
-    >>> epochs = Time(["2020-06-01T12:00:00"], scale="utc")
+    >>> from thegeodesy.referencing import Epoch
+    >>> epochs = Epoch.from_iso(["2020-06-01T12:00:00"], scale="utc")
     >>> tide = solid_earth_tide(epochs, 48 * u.deg, 15 * u.deg, 280 * u.m)
     >>> tide.quantity.shape, tide.quantity.units == u.uGal
     ((1,), True)
@@ -175,7 +175,7 @@ def ocean_loading(
 
     Parameters
     ----------
-    time : astropy.time.Time
+    time : thegeodesy.referencing.Epoch
         Nonempty vector of UTC drop epochs. Bind the observation index
         with ``time="time"``.
     latitude, longitude : pint.Quantity
@@ -251,7 +251,12 @@ def ocean_loading(
     """
     if not isinstance(harmonics, loading.OceanLoadingHarmonics):
         raise TypeError("Expected OceanLoadingHarmonics for one station")
-    if not isinstance(time, Time) or time.ndim != 1 or not time.size:
+    if (
+        not isinstance(time, Epoch)
+        or time.scale != "utc"
+        or len(time.shape) != 1
+        or not time.jd1.size
+    ):
         raise ValueError("Expected a nonempty vector of UTC drop times")
 
     lat = _angle("latitude", latitude, time.shape, 90)
@@ -295,7 +300,7 @@ def polar_motion(
 
     Parameters
     ----------
-    time : astropy.time.Time
+    time : thegeodesy.referencing.Epoch
         Nonempty UTC vector in drop order, including repeated epochs.
     latitude, longitude : pint.Quantity
         WGS84 geodetic angles, positive north (±90°) and east (±180°).
@@ -335,8 +340,8 @@ def polar_motion(
     Examples
     --------
     >>> from thegeodesy import u
-    >>> from astropy.time import Time
-    >>> epochs = Time(["2020-06-01T12:00:00"], scale="utc")
+    >>> from thegeodesy.referencing import Epoch
+    >>> epochs = Epoch.from_iso(["2020-06-01T12:00:00"], scale="utc")
     >>> pole = polar_motion(epochs, 48 * u.deg, 15 * u.deg, 280 * u.m)
     >>> pole.correction.quantity.shape, pole.xp.quantity.units == u.arcsec
     ((1,), True)

@@ -7,7 +7,6 @@ from pathlib import Path
 from unittest.mock import patch
 
 import numpy as np
-from astropy.utils import data, iers
 from replay_client import forbidden, offline
 
 from gmeterpy.analysis import Occupations
@@ -31,8 +30,6 @@ def assess(visits):
 
 def run(paths):
     sys.addaudithook(offline)
-    data.conf.allow_internet = False
-    iers.conf.auto_download = False
     with ExitStack() as session:
         for obj, method in (
             (GABLProject, "load"),
