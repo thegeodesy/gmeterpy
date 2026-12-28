@@ -2,13 +2,13 @@
 
 from dataclasses import replace
 
+import astropy_iers_data as iers
 import numpy as np
 import pandas as pd
 import pytest
-from astropy.coordinates import EarthLocation
-from astropy.time import Time
-from astropy.utils import iers
 from thegeodesy import u
+from thegeodesy.data import read_iers_a
+from thegeodesy.referencing import Epoch
 
 from gmeterpy.meters.gabl import GABLProject, corrections
 from gmeterpy.models import Measurement
@@ -92,12 +92,13 @@ def test_station_ids_must_agree_in_an_existing_drop_table(project):
 
 def test_tide_matches_model_at_utc_epochs_and_keeps_other_terms(project):
     original = project.data.copy()
-    utc = Time(
+    utc = Epoch.from_iso(
         [
             "2020-06-02T00:00:00.125",
             "2020-06-01T23:59:59.875",
             "2020-06-02T00:00:00.125",
-        ]
+        ],
+        scale="utc",
     )
     expected = solid_earth_tide(utc, 48 * u.deg, 15 * u.deg, 280 * u.m)
 
@@ -273,13 +274,17 @@ def test_loading_at_a_station_without_separate_header_elevation(project):
 def test_pole_replaces_instrument_term_using_station_geometry(project):
     original = project.data.copy()
     xp, yp = get_polar_motion(project.time)
-    station = EarthLocation.from_geodetic(15, 48, 280)
-    x, y, z = station.to_geocentric()
-    radius = np.sqrt(x**2 + y**2 + z**2)
-    latitude = np.arcsin(z / radius).to_value("rad") * u.rad
-    radius = radius.to_value("m") * u.m
+    # Compute the WGS84 meridian section independently at 48 degrees north.
+    phi = np.deg2rad(48)
+    f = 1 / 298.257223563
+    e2 = f * (2 - f)
+    n = 6378137 / np.sqrt(1 - e2 * np.sin(phi) ** 2)
+    rho = (n + 280) * np.cos(phi)
+    z = (n * (1 - e2) + 280) * np.sin(phi)
+    radius = np.hypot(rho, z) * u.m
+    latitude = np.arctan2(z, rho) * u.rad
     expected = polar_motion_correction(
-        xp.quantity, yp.quantity, latitude, station.lon.to_value("deg") * u.deg, radius
+        xp.quantity, yp.quantity, latitude, 15 * u.deg, radius
     )
 
     project.set_correction("c_polar", corrections.polar_motion, **STATION)
@@ -348,7 +353,7 @@ def test_refresh_poles_updates_dependent_terms_atomically(project, monkeypatch):
 def test_model_rejects_invalid_inputs_without_changing_project(project, name, model):
     original = project.data.copy()
     for key, invalid in (
-        ("time", project.time.tt),
+        ("time", project.time.to_scale("tt")),
         ("latitude", [48, 48] * u.deg),
         ("latitude", (48 + 1j) * u.deg),
         ("latitude", [48, 49, 48] * u.deg),
@@ -441,8 +446,8 @@ def test_poles_without_instrument_inputs(project):
 
 def test_forecasts_require_separate_opt_ins(project):
     # Use the last complete UTC day in the installed Bulletin A.
-    bulletin = iers.IERS_A.read(iers.IERS_A_FILE)
-    start = Time(bulletin["MJD"][-2].value, format="mjd").datetime
+    bulletin = read_iers_a(iers.IERS_A_FILE, version=iers.__version__)
+    start = pd.Timestamp("1858-11-17") + pd.Timedelta(days=bulletin.mjd[-2])
     project.data.index = pd.date_range(start, periods=3, freq="min")
     original = project.data.copy()
 

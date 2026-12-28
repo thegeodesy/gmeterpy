@@ -7,16 +7,14 @@ import numpy as np
 import pandas as pd
 import pygtide
 import pytest
-from astropy import units as astro_units
-from astropy.time import Time
-from astropy.utils import iers
 from thegeodesy import u
+from thegeodesy.referencing import Epoch, Interval
 
-from gmeterpy.models._earth_orientation import final_earth_orientation
+from gmeterpy.models._iers import installed_orientation
 from gmeterpy.models.tides import _etpred, _pygtide, solid_earth_tide
 
 STATION = dict(latitude=45 * u.deg, longitude=12 * u.deg, height=100 * u.m)
-EPOCHS = Time(
+EPOCHS = Epoch.from_iso(
     [
         "2020-06-01T00:00:00",
         "2020-06-01T06:00:00",
@@ -29,7 +27,9 @@ EPOCHS = Time(
 
 def test_station_uses_terrestrial_centuries(monkeypatch):
     # TT was 64.184 s ahead of UTC at J2000.0 and one Julian day later.
-    epochs = Time(["2000-01-01T11:58:55.816", "2000-01-02T11:58:55.816"], scale="utc")
+    epochs = Epoch.from_iso(
+        ["2000-01-01T11:58:55.816", "2000-01-02T11:58:55.816"], scale="utc"
+    )
     response = _pygtide.station_response
     received = []
 
@@ -64,10 +64,12 @@ def test_signed_correction_and_provenance():
     assert meta["tide_system"] == "zero-tide"
     assert not meta["pole"] and not meta["lod"]
     assert meta["ellipsoidal_height_m"] == 100
-    table = final_earth_orientation()
+    table = installed_orientation(
+        Epoch.from_iso("2020-06-01", scale="utc"), "final", component="ut1"
+    )
     assert meta["earth_orientation"] == table.metadata
     assert meta["earth_orientation"]["status"] == "final"
-    assert meta["inputs_sha256"]["iers_b"] == table.source_sha256
+    assert meta["inputs_sha256"]["iers_b"] == table.final.source_sha256
 
     assert set(meta["inputs_sha256"]) == {
         "ksm03.bin",
@@ -118,15 +120,21 @@ def test_scalar_and_equivalent_units():
     assert value.metadata["blocks"][0]["step_s"] == 3600
 
 
+def test_masked_time_rejected_before_prediction():
+    with pytest.raises(ValueError):
+        Epoch.from_mjd(np.ma.array([58000], mask=[True]), scale="utc")
+
+
 def test_time_order_interpolation_and_gaps():
-    epochs = Time(
+    epochs = Epoch.from_iso(
         [
             "2020-06-01T17:24:00",
             "2000-01-01T06:00:00",
             "2020-06-01T17:23:15.250",
             "2020-06-01T17:23:00",
             "2020-06-01T17:23:15.250",
-        ]
+        ],
+        scale="utc",
     )
 
     result = solid_earth_tide(epochs, **STATION)
@@ -149,12 +157,16 @@ def test_block_limit():
     assert [len(block) for block in _pygtide._blocks(days)] == [366, 1]
 
 
-def test_leap_boundary_and_offline_scope():
-    epochs = Time(["2016-12-31T23:59:59", "2017-01-01T00:00:00", "2017-01-01T00:00:01"])
+def test_leap_boundary_and_offline_scope(monkeypatch):
+    epochs = Epoch.from_iso(
+        ["2016-12-31T23:59:59", "2017-01-01T00:00:00", "2017-01-01T00:00:01"],
+        scale="utc",
+    )
 
-    with iers.conf.set_temp("auto_download", True):
-        values = solid_earth_tide(epochs, **STATION)
-        assert iers.conf.auto_download
+    monkeypatch.setattr(
+        "socket.create_connection", lambda *a, **kw: pytest.fail("network lookup")
+    )
+    values = solid_earth_tide(epochs, **STATION)
 
     np.testing.assert_allclose(
         values.quantity.magnitude,
@@ -166,21 +178,27 @@ def test_leap_boundary_and_offline_scope():
 
 def test_stale_time_file_at_interpolation_endpoint():
     # Simulate an engine file missing the new TT offset on 1 January 2017.
-    table = final_earth_orientation()
+    table = installed_orientation(
+        Epoch.from_iso("2020-06-01", scale="utc"), "final", component="ut1"
+    )
     worker = _pygtide._get_worker(table)
     (worker.directory / "etddt.dat").write_text("2015.49589 2457204.50000 68.184\n")
 
     with pytest.raises(ValueError, match="TT minus UTC"):
-        solid_earth_tide(Time("2016-12-31T23:59:59.5"), **STATION)
+        solid_earth_tide(
+            Epoch.from_iso("2016-12-31T23:59:59.5", scale="utc"), **STATION
+        )
 
     assert not worker.directory.exists()
 
 
 def test_final_grid_endpoint():
-    table = final_earth_orientation()
-    last = Time(table.days[-1])
+    table = installed_orientation(
+        Epoch.from_iso("2020-06-01", scale="utc"), "final", component="ut1"
+    )
+    last = Epoch.from_datetime64(table.days[-1], scale="utc")
 
-    result = solid_earth_tide(last - 1 * astro_units.ns, **STATION)
+    result = solid_earth_tide(last + Interval(-1), **STATION)
 
     assert np.isfinite(result.quantity.magnitude)
     assert result.metadata["blocks"][0]["hours"] == 24
@@ -253,13 +271,12 @@ def test_parallel_stations():
     "time, message",
     [
         ("2020-06-01", "UTC"),
-        (EPOCHS.tt, "UTC"),
-        (Time([], format="mjd"), "nonempty"),
-        (EPOCHS.reshape(2, 2), "scalar"),
-        (Time(np.ma.array([58000], mask=[True]), format="mjd"), "unmasked"),
-        (Time("2016-12-31T23:59:60.5"), "leap second"),
-        (Time("1971-12-31"), "1972"),
-        (Time(90000, format="mjd"), "IERS B"),
+        (EPOCHS.to_scale("tt"), "UTC"),
+        (Epoch.from_mjd([], scale="utc"), "nonempty"),
+        (EPOCHS[[[0, 1], [2, 3]]], "scalar"),
+        (Epoch.from_iso("2016-12-31T23:59:60.5", scale="utc"), "leap second"),
+        (Epoch.from_iso("1971-12-31", scale="utc"), "1972"),
+        (Epoch.from_mjd(90000, scale="utc"), "IERS B"),
     ],
 )
 def test_invalid_time(time, message):

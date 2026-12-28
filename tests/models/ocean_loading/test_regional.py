@@ -12,8 +12,8 @@ import numpy as np
 import pytest
 import shapefile
 import shapely
-from astropy.time import Time
 from scipy.integrate import quad
+from thegeodesy.referencing import Epoch
 
 from gmeterpy.cli import otl
 from gmeterpy.io import read_blq
@@ -206,7 +206,7 @@ def test_coastline_enables_local_water_and_records_provenance(
     ]
 
     site = eot20_harmonics(atlas, coastline=shoreline, **STATION)
-    prediction = ocean_loading(Time("2020-06-01T12:00:00", scale="utc"), site)
+    prediction = ocean_loading(Epoch.from_iso("2020-06-01T12:00:00", scale="utc"), site)
     otl.main(args)
     table = read_blq(output)
     restored = table.gravity_harmonics("Island")
@@ -428,7 +428,7 @@ def test_local_attraction_round_trip_and_unselected_waves(shoreline, atlas, tmp_
         else:
             assert new == original
 
-    time = Time("2020-06-01T12:00:00", scale="utc")
+    time = Epoch.from_iso("2020-06-01T12:00:00", scale="utc")
     correction = ocean_loading(time, site)
     assert correction.metadata["method"] == site.method
     assert ocean_loading(time, restored).quantity.magnitude == pytest.approx(
@@ -533,10 +533,10 @@ def test_observed_levels_in_blq_keep_the_regional_long_waves(
     survey = tmp_path / "land.geojson"
     survey.write_text(shapely.to_geojson(shapely.box(-0.001, -0.001, 0.001, 0.001)))
     gauge = tmp_path / "levels.csv"
-    epochs = Time(58849 + np.arange(8800) / 24, format="mjd", scale="utc")
+    epochs = Epoch.from_mjd(58849 + np.arange(8800) / 24, scale="utc")
     with gauge.open("w", encoding="utf-8") as stream:
         stream.write("time_utc,water_level_m\n")
-        for timestamp in epochs.isot:
+        for timestamp in epochs.isoformat():
             stream.write(f"{timestamp}Z,4.75\n")
     output = tmp_path / "site.blq"
 

@@ -5,14 +5,16 @@ import sys
 import tempfile
 from pathlib import Path
 
-from astropy.time import Time
 from thegeodesy import u
+from thegeodesy.referencing import Epoch
 
 from gmeterpy.models.tides import _pygtide, solid_earth_tide
 
 
 def predict():
-    return solid_earth_tide(Time("2020-06-01"), 45 * u.deg, 12 * u.deg, 100 * u.m)
+    return solid_earth_tide(
+        Epoch.from_iso("2020-06-01", scale="utc"), 45 * u.deg, 12 * u.deg, 100 * u.m
+    )
 
 
 def predict_in_child():

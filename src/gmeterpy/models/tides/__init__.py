@@ -1,9 +1,9 @@
 """Tidal gravity predictions."""
 
 import numpy as np
-from astropy.time import Time
 from thegeodesy import u
 from thegeodesy.metrology import magnitude_in
+from thegeodesy.referencing import Epoch
 
 from gmeterpy.models.measurement import Measurement
 
@@ -34,7 +34,7 @@ def solid_earth_tide(
 
     Parameters
     ----------
-    time : astropy.time.Time
+    time : thegeodesy.referencing.Epoch
         Observation epoch or nonempty one-dimensional array of epochs in
         UTC. Epochs may be irregular, repeated or out of order. Masked
         values and instants during a leap second are unsupported. See
@@ -141,9 +141,9 @@ def solid_earth_tide(
     Calculate two corrections at a station 100 m above the ellipsoid.
 
     >>> from thegeodesy import u
-    >>> from astropy.time import Time
+    >>> from thegeodesy.referencing import Epoch
     >>> from gmeterpy.models.tides import solid_earth_tide
-    >>> epochs = Time(["2020-06-01T00:00:00", "2020-06-01T06:00:00"], scale="utc")
+    >>> epochs = Epoch.from_iso(["2020-06-01T00:00:00", "2020-06-01T06:00:00"], scale="utc")
     >>> correction = solid_earth_tide(
     ...     epochs, latitude=45 * u.deg, longitude=12 * u.deg, height=100 * u.m
     ... )
@@ -173,28 +173,23 @@ def solid_earth_tide(
     if model != "pygtide":
         raise ValueError("The only supported solid Earth tide model is 'pygtide'")
 
-    if not isinstance(time, Time) or time.scale != "utc":
-        raise ValueError("Expected astropy.time.Time in UTC")
+    if not isinstance(time, Epoch) or time.scale != "utc":
+        raise ValueError("Expected thegeodesy.referencing.Epoch in UTC")
 
-    if (
-        time.ndim > 1
-        or not time.size
-        or time.mask.any()
-        or not np.isfinite(time.jd).all()
-    ):
+    if len(time.shape) > 1 or not time.jd1.size:
         raise ValueError("Expected an unmasked UTC scalar or nonempty vector")
 
     from . import _pygtide
 
     values, metadata = _pygtide.predict(
-        time.reshape(-1).copy(),
+        time if time.shape else time[None],
         _coordinate("latitude", latitude, u.deg, -90, 90),
         _coordinate("longitude", longitude, u.deg, -180, 180),
         _coordinate("height", height, u.m, -500, 5000),
         earth_orientation=earth_orientation,
     )
 
-    if values.shape != (time.size,) or not np.isfinite(values).all():
+    if values.shape != (time.jd1.size,) or not np.isfinite(values).all():
         raise RuntimeError("Incomplete solid Earth tide prediction")
 
     correction = values.reshape(time.shape) * u.uGal

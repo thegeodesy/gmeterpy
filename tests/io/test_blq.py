@@ -5,8 +5,8 @@ from hashlib import sha256
 
 import numpy as np
 import pytest
-from astropy.time import Time
 from thegeodesy import u
+from thegeodesy.referencing import Epoch
 
 from gmeterpy.io import BLQStation, BLQTable, read_blq, write_blq
 from gmeterpy.models.ocean_loading import OceanLoadingHarmonics, ocean_loading
@@ -83,7 +83,7 @@ def test_gravity_direction_lags_order_and_provenance(tmp_path):
     np.testing.assert_allclose(site.coefficients_uGal[:4], [-1, 2j, -3j, 4], atol=1e-14)
     np.testing.assert_allclose(site.coefficients_uGal[-3:], [9j, -10, -11j], atol=1e-14)
 
-    result = ocean_loading(Time("2020-02-01"), site)
+    result = ocean_loading(Epoch.from_iso("2020-02-01", scale="utc"), site)
     assert result.metadata["source_sha256"] == {
         "blq": sha256(GRAVITY.encode()).hexdigest()
     }
@@ -324,7 +324,9 @@ def test_ssa_in_reordered_gravity_table(tmp_path):
     text = text.replace("0 90 -90", "90 0 0")
     solution = read_text(tmp_path, text).gravity_harmonics()
 
-    result = ocean_loading(Time("2000-01-01T11:58:55.816"), solution)
+    result = ocean_loading(
+        Epoch.from_iso("2000-01-01T11:58:55.816", scale="utc"), solution
+    )
 
     assert solution.constituents[0] == "SSA"
     expected = np.sin(np.deg2rad(2 * 280.4662556))
@@ -372,7 +374,7 @@ def test_export_and_recover_a_gravity_solution(tmp_path, method, policy):
     np.testing.assert_allclose(
         restored.coefficients_uGal, [-2, 0, 0.123 - 0.456j], atol=1e-14, rtol=0
     )
-    time = Time(["2016-12-31T23:59:60", "2020-01-01"])
+    time = Epoch.from_iso(["2016-12-31T23:59:60", "2020-01-01"], scale="utc")
     np.testing.assert_allclose(
         ocean_loading(time, restored).quantity.magnitude,
         ocean_loading(time, solution).quantity.magnitude,
@@ -472,17 +474,16 @@ def test_legacy_fixed_width_fields(tmp_path):
 
 
 def test_no_download_or_unknown_height_when_using_gabl(tmp_path, monkeypatch):
-    from astropy.utils import iers
 
     from gmeterpy.meters.gabl.corrections import ocean_loading as gabl_ocean
 
     monkeypatch.setattr(
-        iers.IERS_Auto, "open", lambda *a, **kw: pytest.fail("network lookup")
+        "socket.create_connection", lambda *a, **kw: pytest.fail("network lookup")
     )
     solution = read_text(tmp_path, COMBINED).gravity_harmonics(
         "A", recorded_elevation_m=8.3
     )
-    times = Time(["2020-01-01", "2016-12-31T23:59:60"])
+    times = Epoch.from_iso(["2020-01-01", "2016-12-31T23:59:60"], scale="utc")
 
     # Zero amplitudes with defined phases are supplied waves. This
     # gravity+tilt table supports the full expansion, including Ssa.

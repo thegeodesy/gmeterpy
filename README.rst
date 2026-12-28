@@ -73,7 +73,9 @@ When migrating a script, replace the old units import with
 top-level ``Quantity`` name have been removed. Use ``q.units`` and
 ``q.magnitude`` on a physical quantity, or ``q.m_as(unit)`` to convert before
 reading a numerical value. Use ``u.mmHg`` for millimetres of mercury.
-Time arguments documented as Astropy time objects remain unchanged.
+Use ``thegeodesy.referencing.Epoch`` for model times. For example,
+``Epoch.from_iso(["2025-01-01T00:00:00"], scale="utc")`` gives a UTC vector.
+``Readings.time`` returns epochs in observation order.
 
 Citation
 --------

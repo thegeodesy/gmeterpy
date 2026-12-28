@@ -5,7 +5,6 @@ import sys
 from contextlib import ExitStack
 from unittest.mock import patch
 
-from astropy.utils import data, iers
 from thegeodesy import u
 from thegeodesy.metrology import Quantity, SourceRegistry
 
@@ -24,8 +23,6 @@ def forbidden(*args, **kwargs):
 
 def run(paths):
     sys.addaudithook(offline)
-    data.conf.allow_internet = False
-    iers.conf.auto_download = False
 
     with ExitStack() as session:
         for obj, method in (

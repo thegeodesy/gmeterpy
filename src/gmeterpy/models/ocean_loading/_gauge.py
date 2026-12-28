@@ -1,7 +1,7 @@
 """Principal water-level harmonics for local coastal loading."""
 
 import csv
-import warnings
+import re
 from cmath import rect
 from hashlib import sha256
 from io import BytesIO, TextIOWrapper
@@ -10,12 +10,11 @@ from math import isfinite, radians
 from pathlib import Path
 
 import numpy as np
-from astropy.time import Time
-from erfa import ErfaWarning
+from thegeodesy.referencing import Epoch
 
-from .._earth_orientation import final_earth_orientation
+from .._iers import installed_orientation
 from ._harmonics import MAJOR
-from ._prediction import _fes_arguments, _time_scales
+from ._prediction import _fes_arguments
 
 # Fit neighbouring lines, long periods and shallow-water terms along with
 # the eight principal waves. Only the latter supply observed local heights.
@@ -81,7 +80,7 @@ def _fit_levels(rows):
     the design matrix bounded even for multi-year minute records and
     preserves the singular values used to detect poor sampling.
     """
-    table = final_earth_orientation()
+    table = None
     reduced = np.empty((0, 3 + 2 * len(_FIT)))
     start = last = None
     count = 0
@@ -96,12 +95,14 @@ def _fit_levels(rows):
             )
 
         times, values = zip(*block, strict=True)
-        # ERFA otherwise normalizes a spurious leap second into the next minute.
+        # A gauge reporting whole minutes can omit the seconds field.
+        labels = [
+            t[:-1] + ":00Z" if re.fullmatch(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}Z", t) else t
+            for t in times
+        ]
         try:
-            with warnings.catch_warnings():
-                warnings.simplefilter("error", ErfaWarning)
-                epochs = Time([t[:-1] for t in times], format="isot", scale="utc")
-        except (ErfaWarning, ValueError) as exc:
+            epochs = Epoch.from_iso(labels, scale="utc", precision=3)
+        except ValueError as exc:
             raise ValueError(f"Invalid UTC gauge timestamp: {exc}") from exc
 
         levels = np.asarray(values, dtype=float)
@@ -112,13 +113,16 @@ def _fit_levels(rows):
         ):
             raise ValueError("Gauge times must be strictly increasing")
 
-        table.check_coverage(epochs)
         if start is None:
+            table = installed_orientation(epochs, "final", component="ut1")
             start = epochs[0]
         last = epochs[-1]
         count += len(block)
 
-        phase, factor, greenwich = _fes_arguments(*_time_scales(epochs, table), _FIT)
+        rotation = table.rotation(epochs)
+        phase, factor, greenwich = _fes_arguments(
+            rotation.mjd, rotation.tt_minus_ut1 / 86400, _FIT
+        )
         waves = factor * np.exp(1j * (np.deg2rad(greenwich) + phase))
         trend = (epochs.mjd - start.mjd) / 365.25
         system = np.column_stack(
@@ -141,12 +145,12 @@ def _fit_levels(rows):
     coefficients = dict(zip(_FIT, real + 1j * imag, strict=True))
     description = (
         f"31-wave gauge fit with final IERS B and FES nodal factors, "
-        f"{count} levels from {start.isot} to {last.isot} UTC"
+        f"{count} levels from {start.isoformat()} to {last.isoformat()} UTC"
     )
     return (
         {name: coefficients[name] for name in MAJOR},
         description,
-        table.source_sha256,
+        table.final.source_sha256,
     )
 
 

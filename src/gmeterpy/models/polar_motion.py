@@ -1,14 +1,14 @@
 """Terrestrial pole coordinates and their separate gravity correction."""
 
 import numpy as np
-from astropy.time import Time
 from thegeodesy import u
 from thegeodesy.conventions.constants import omega
 from thegeodesy.metrology import magnitude_in
+from thegeodesy.referencing import Epoch
 
 from gmeterpy.models.measurement import Measurement
 
-from ._earth_orientation import select_earth_orientation
+from ._iers import installed_orientation
 
 __all__ = ["get_polar_motion", "polar_motion_correction"]
 
@@ -23,7 +23,7 @@ def get_polar_motion(time, return_status=False, *, earth_orientation="final"):
 
     Parameters
     ----------
-    time : astropy.time.Time or array_like
+    time : thegeodesy.referencing.Epoch or array_like
         UTC observation times. Numeric values are Julian dates in UTC,
         including the 2 400 000.5 day offset from modified Julian dates.
         Scalars and nonempty arrays are accepted. Times may repeat and
@@ -55,8 +55,7 @@ def get_polar_motion(time, return_status=False, *, earth_orientation="final"):
         If a time is missing, nonfinite, outside the selected coverage or
         supplied in a time scale other than UTC, the policy is unknown,
         or the data contain a gap or invalid quality flag.
-    RuntimeError
-        If an input file changes while being read.
+        A checksum mismatch also raises this error.
 
     Notes
     -----
@@ -69,10 +68,10 @@ def get_polar_motion(time, return_status=False, *, earth_orientation="final"):
 
     Examples
     --------
-    >>> from astropy.time import Time
+    >>> from thegeodesy.referencing import Epoch
     >>> from thegeodesy import u
     >>> from gmeterpy.models.polar_motion import get_polar_motion
-    >>> epochs = Time(["2020-06-01T12:00:00", "2020-06-02T00:00:00"], scale="utc")
+    >>> epochs = Epoch.from_iso(["2020-06-01T12:00:00", "2020-06-02T00:00:00"], scale="utc")
     >>> xp, yp, status = get_polar_motion(epochs, return_status=True)
     >>> xp.quantity.shape, yp.quantity.units == u.arcsec, status
     ((2,), True, ['IERS_B', 'IERS_B'])
@@ -80,26 +79,21 @@ def get_polar_motion(time, return_status=False, *, earth_orientation="final"):
     >>> xp.metadata["earth_orientation"]["status"]
     'final'
     """
-    if not isinstance(time, Time):
-        time = Time(time, format="jd", scale="utc")
+    if not isinstance(time, Epoch):
+        time = Epoch(time, scale="utc")
 
-    if (
-        time.scale != "utc"
-        or not time.size
-        or time.mask.any()
-        or not np.isfinite(time.jd).all()
-    ):
+    if time.scale != "utc" or not time.jd1.size:
         raise ValueError("Expected nonempty, unmasked UTC epochs")
 
-    table = select_earth_orientation(time, earth_orientation, component="pole")
+    table = installed_orientation(time, earth_orientation, component="pole")
 
-    xp = np.interp(time.mjd, table.mjd, table.x) * u.arcsec
-    yp = np.interp(time.mjd, table.mjd, table.y) * u.arcsec
+    xp, yp = table.pole(time)
     metadata = {
+        "earth_orientation_policy": earth_orientation,
         "earth_orientation": table.metadata,
         "inputs_sha256": table.inputs_sha256,
     }
-    xp, yp = Measurement(xp, metadata), Measurement(yp, metadata)
+    xp, yp = Measurement(xp * u.arcsec, metadata), Measurement(yp * u.arcsec, metadata)
 
     if return_status:
         labels = {

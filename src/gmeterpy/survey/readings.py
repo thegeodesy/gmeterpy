@@ -6,9 +6,9 @@ from graphlib import TopologicalSorter
 
 import numpy as np
 import pandas as pd
-from astropy.time import Time
 from thegeodesy import u
 from thegeodesy.metrology import magnitude_in
+from thegeodesy.referencing import Epoch
 
 __all__ = ["Readings"]
 
@@ -99,7 +99,7 @@ class Readings:
 
         Returns
         -------
-        astropy.time.Time
+        thegeodesy.referencing.Epoch
             One UTC time per row, including repetitions. A timezone-aware
             index is converted to UTC. A naive index must already represent
             UTC, with any instrument clock offset applied on import.
@@ -122,7 +122,7 @@ class Readings:
         if index.tz is not None:
             index = index.tz_convert(None)
 
-        return Time(index.to_numpy(), format="datetime64", scale="utc")
+        return Epoch.from_datetime64(index.to_numpy(), scale="utc")
 
     def copy(self):
         return copy.deepcopy(self)
@@ -344,7 +344,7 @@ class Readings:
         **kwargs
             Keyword arguments for a callable. A string naming a column
             supplies its quantity. The string ``"time"`` supplies the current
-            UTC epochs as an Astropy Time vector. Other values are passed
+            UTC epochs as a ``thegeodesy.referencing.Epoch`` vector. Other values are passed
             literally, including scalar station coordinates with units.
             Bind row-dependent inputs by column name so that they follow
             the readings through reordering or filtering. Literal model
@@ -383,7 +383,7 @@ class Readings:
         Bind a time-dependent model to the UTC observation index.
 
         >>> def drift(time):
-        ...     return (time - time[0]).to_value("min") * u.uGal
+        ...     return (time - time[0]).seconds / 60 * u.uGal
         >>> rows.set_correction("c_drift", drift, time="time")
         >>> rows.data.g_result.round(6).tolist()
         [9.0, 24.0]

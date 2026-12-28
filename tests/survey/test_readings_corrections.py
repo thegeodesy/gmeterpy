@@ -3,8 +3,8 @@
 import numpy as np
 import pandas as pd
 import pytest
-from astropy.time import Time
 from thegeodesy import u
+from thegeodesy.referencing import Epoch
 
 from gmeterpy.models import Measurement
 from gmeterpy.models.tides import solid_earth_tide
@@ -116,18 +116,18 @@ def test_utc_binding_uses_current_rows_and_preserves_nanoseconds(readings):
     )
     readings.data.index = index
     readings.data["time"] = index
-    midnight = Time("2020-01-02", scale="utc")
+    midnight = Epoch.from_iso("2020-01-02", scale="utc")
 
     def model(epochs):
-        assert epochs.scale == "utc"
-        return (epochs - midnight).to_value("ns") * u.uGal
+        assert isinstance(epochs, Epoch) and epochs.scale == "utc"
+        return (epochs - midnight).nanoseconds * u.uGal
 
     readings.set_correction("c_clock", model, epochs="time")
-    np.testing.assert_allclose(readings.data.c_clock, [1, -1, 1], atol=0.02)
+    np.testing.assert_array_equal(readings.data.c_clock, [1, -1, 1])
 
     readings.data = readings.data.iloc[[2, 1]]
     readings.refresh_corrections()
-    np.testing.assert_allclose(readings.data.c_clock, [1, -1], atol=0.02)
+    np.testing.assert_array_equal(readings.data.c_clock, [1, -1])
 
 
 def test_invalid_epochs_leave_existing_state_intact(readings):
