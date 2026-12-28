@@ -24,7 +24,6 @@ classifiers = [
   "Topic :: Scientific/Engineering",
 ]
 dependencies = [
-  "astropy>=6",
   "astropy-iers-data",
   "matplotlib",
   "networkx",

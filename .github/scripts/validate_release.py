@@ -7,6 +7,8 @@ import zipfile
 from email.parser import BytesParser
 from pathlib import Path
 
+from check_dependencies import check_dependencies
+from packaging.requirements import Requirement
 from packaging.utils import canonicalize_name
 from packaging.version import Version
 
@@ -37,6 +39,10 @@ def validate(project: str, directory: Path, tag: str = "") -> str:
     for metadata in (wheel, sdist):
         if canonicalize_name(metadata["Name"]) != canonicalize_name(project):
             raise ValueError("Distribution project name does not match")
+        if canonicalize_name(project) == "gmeterpy":
+            check_dependencies(
+                Requirement(text).name for text in metadata.get_all("Requires-Dist", [])
+            )
         version = Version(metadata["Version"])
         if str(version) in {"0.0.0", "0+unknown"}:
             raise ValueError("Fallback versions cannot be distributed")

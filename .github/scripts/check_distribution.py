@@ -9,6 +9,29 @@ import tempfile
 from pathlib import Path
 
 
+def install(directory, environment, *requirements):
+    """Resolve one distribution and extra in a fresh environment."""
+    subprocess.run(
+        [sys.executable, "-m", "venv", "--without-pip", str(directory)], check=True
+    )
+    python = directory / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
+    subprocess.run(
+        ["uv", "pip", "install", "--python", str(python), "--upgrade", *requirements],
+        check=True,
+        env=environment,
+    )
+    return python
+
+
+def check_environment(python, environment):
+    """Check installed packages, including transitive requirements."""
+    script = Path(__file__).with_name("check_dependencies.py")
+    subprocess.run([str(python), "-I", str(script)], check=True, env=environment)
+    subprocess.run(
+        ["uv", "pip", "check", "--python", str(python)], check=True, env=environment
+    )
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("project", choices=["gmeterpy", "pygeoid"])
@@ -24,23 +47,20 @@ def main():
     environment["PYTHONNOUSERSITE"] = "1"
     with tempfile.TemporaryDirectory(prefix=f"{args.project}-installed-") as directory:
         work = Path(directory)
-        venv = work / "venv"
-        subprocess.run([sys.executable, "-m", "venv", str(venv)], check=True)
-        python = venv / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
-        subprocess.run(
-            [
-                "uv",
-                "pip",
-                "install",
-                "--python",
-                str(python),
-                "--upgrade",
-                str(artifacts[0]),
-                "pytest",
-            ],
-            check=True,
-            env=environment,
-        )
+        artifact = str(artifacts[0])
+        if args.project == "gmeterpy":
+            # Resolve each extra independently so its constraints cannot
+            # hide a dependency introduced by another installation.
+            for name in ("base", "docs", "dev"):
+                requirement = artifact if name == "base" else f"{artifact}[{name}]"
+                check_environment(
+                    install(work / name, environment, requirement), environment
+                )
+            python = install(work / "venv", environment, f"{artifact}[test]")
+            check_environment(python, environment)
+        else:
+            python = install(work / "venv", environment, artifact, "pytest")
+
         shutil.copytree(
             repository / "tests",
             work / "tests",

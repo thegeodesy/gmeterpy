@@ -9,6 +9,7 @@ import zipfile
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from check_dependencies import check_dependencies
 from validate_release import validate
 
 
@@ -18,22 +19,57 @@ class ReleaseValidationTests(unittest.TestCase):
         self.addCleanup(self.temp.cleanup)
         self.directory = Path(self.temp.name)
 
-    def distributions(self, wheel="1.2.3", sdist=None, project="example"):
+    def distributions(
+        self,
+        wheel="1.2.3",
+        sdist=None,
+        project="example",
+        wheel_requires=(),
+        sdist_requires=(),
+    ):
         if sdist is None:
             sdist = wheel
 
-        def metadata(version):
+        def metadata(version, requirements):
             return (
-                f"Metadata-Version: 2.4\nName: {project}\nVersion: {version}\n".encode()
-            )
+                f"Metadata-Version: 2.4\nName: {project}\nVersion: {version}\n"
+                + "".join(f"Requires-Dist: {r}\n" for r in requirements)
+            ).encode()
 
         with zipfile.ZipFile(self.directory / "example.whl", "w") as archive:
-            archive.writestr("example.dist-info/METADATA", metadata(wheel))
+            archive.writestr(
+                "example.dist-info/METADATA", metadata(wheel, wheel_requires)
+            )
         with tarfile.open(self.directory / "example.tar.gz", "w:gz") as archive:
-            data = metadata(sdist)
+            data = metadata(sdist, sdist_requires)
             info = tarfile.TarInfo("example/PKG-INFO")
             info.size = len(data)
             archive.addfile(info, io.BytesIO(data))
+
+    def test_installed_dependencies(self):
+        names = ["gmeterpy", "thegeodesy", "astropy-iers-data"]
+        check_dependencies(names)
+        for transitive in ("Astropy", "PySHTOOLS"):
+            with self.subTest(package=transitive):
+                with self.assertRaisesRegex(ValueError, transitive.lower()):
+                    check_dependencies([*names, transitive])
+
+    def test_gravity_dependencies_include_data_files(self):
+        data = "astropy-iers-data"
+        self.distributions(
+            project="gMeterPy", wheel_requires=(data,), sdist_requires=(data,)
+        )
+        self.assertEqual(validate("gmeterpy", self.directory), "1.2.3")
+
+    def test_gravity_dependencies_in_either_distribution(self):
+        for requirements in (
+            {"wheel_requires": ("Astropy>=6",)},
+            {"sdist_requires": ('pyshtools; extra == "dev"',)},
+        ):
+            with self.subTest(requirements=requirements):
+                self.distributions(project="gMeterPy", **requirements)
+                with self.assertRaisesRegex(ValueError, "dependencies"):
+                    validate("gmeterpy", self.directory)
 
     def test_matching_release(self):
         self.distributions()

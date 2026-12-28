@@ -24,4 +24,5 @@ jobs:
           python-version: "3.14"
           activate-environment: true
       - run: uv pip install --only-binary pygtide -e ".[test]"
+      - run: python .github/scripts/check_dependencies.py
       - run: python -m pytest -o addopts= tests/models --doctest-modules src/gmeterpy/models
