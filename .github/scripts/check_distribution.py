@@ -114,6 +114,19 @@ def main():
             check=True,
         )
         if args.project == "gmeterpy":
+            # Run a real installed entry point from outside the source tree.
+            subprocess.run(
+                [str(python.parent / "vgfit"), "-i", str(survey), "-n", "Sochi"],
+                cwd=work,
+                env={**environment, "MPLBACKEND": "Agg"},
+                check=True,
+            )
+            report = (work / "vg_Sochi_fit_all.txt").read_text()
+            # Frozen prediction rounded to the precision printed by vgfit.
+            if "0.000 --> 0.700 m, -240.6 +/- 2.2 uGal" not in " ".join(report.split()):
+                raise ValueError("Unexpected Sochi gravity transfer")
+            if not (work / "Sochi_all.png").read_bytes().startswith(b"\x89PNG"):
+                raise ValueError("Missing Sochi profile plot")
             for command in [
                 "gabl",
                 "gmeterpy-data",
