@@ -42,6 +42,11 @@ def test_gabl_lineage_and_signed_terms(repeated_campaign, survey_mark, tmp_path)
         path = tmp_path / key
         save_record(path, data)
         saved = load_record(path, sources=sources)
+        assert saved["observable"] == "gravity-magnitude"
+        assert saved["direction"] == "downward"
+        assert saved["centrifugal"] == "included"
+        assert saved["correction_sign"] == "additive"
+        assert saved["correction_basis"] == visit.correction_basis
         values.append(saved["observations"].values[0])
         e = saved["evidence"][key]
         assert e["revisions"][-1] == visit.reference
@@ -80,6 +85,8 @@ def test_directed_and_weighted_rows(survey_mark, tmp_path):
     save_record(tmp_path / "summary", record)
     saved = load_record(tmp_path / "summary")
 
+    assert saved["observable"] == "gravity-magnitude"
+    assert saved["correction_basis"] == "static"
     assert saved["observations"].ids == ("ab", "bc", "mean")
     assert saved["parents"].ids == tuple("CAB")
     assert saved["rows"]["ab"]["samples"] == ("A", "B")

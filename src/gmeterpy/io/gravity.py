@@ -61,7 +61,10 @@ def _mark_records(marks):
 def _record(tide, basis, samples, rows, values, parents, evidence, reduction, marks):
     return dict(
         schema="gravity-observations/1",
+        observable="gravity-magnitude",
         direction="downward",
+        centrifugal="included",
+        correction_sign="additive",
         tide_system=tide_system(tide),
         correction_basis=_label(basis, "correction basis"),
         samples=samples,
@@ -188,7 +191,9 @@ def occupation_record(
     ----------
     visits : mapping of str to AbsoluteOccupation
         Independent acquisitions keyed by unique visit ID in input order.
-        Use a single tide system and correction basis across physical sites.
+        Supply gravity magnitudes including centrifugal acceleration,
+        with a single tide system and correction basis across physical
+        sites. The exporter cannot check the upstream physical reduction.
     marks : mapping of str to SurveyMark
         Dated mark for each visit ID. Heights follow the ellipsoid normal.
     differences : mapping of str to pair of str, optional
@@ -206,7 +211,12 @@ def occupation_record(
     -------
     dict
         A gravity-observations/1 mapping for `thegeodesy.data.records.save_record`.
-        The ``observations`` vector gives downward gravity in µGal. Each row
+        The ``observable`` at each sample is gravity magnitude in µGal,
+        positive down along the local plumb line, including centrifugal
+        acceleration. This differs from the inward radial component.
+        The visit's ``correction_basis`` identifies the physical corrections
+        already included. The ``correction_sign`` is additive, so a recorded
+        change of +1 µGal increases a drop result by 1 µGal. Each row
         retains the ordered samples and signed weights for applying the same
         operation to a field. Parent visits retain shared uncertainty. GABL
         drop changes are additive in µGal. A missing drop table means the
@@ -375,14 +385,23 @@ def network_record(fit, marks, differences, *, epoch, correction_basis, referenc
         Gravity at each mark is assumed constant for the campaign. A single
         solution must cover the reporting epoch and all readings at a mark.
     correction_basis, reference : str
-        Physical corrections already included and survey report identifier.
+        Identifier of the physical corrections already included in the
+        readings and identifier of the survey report, respectively. Supply
+        one common basis for all traverses. The adjusted differences
+        must refer to gravity including centrifugal acceleration. The
+        exporter cannot verify upstream corrections or apply them.
 
     Returns
     -------
     dict
         Portable gravity-observations/1 mapping for
         `thegeodesy.data.records.save_record`. Results in µGal retain
-        fitted covariance. Reduction coefficients multiply the accepted
+        fitted covariance. Each output is end minus start applied to
+        gravity magnitudes at the reporting sites. At each site the
+        direction is positive down along the local plumb line and the
+        centrifugal acceleration is included. The ``correction_sign`` is
+        additive for the changes to each parent indication.
+        Reduction coefficients multiply the accepted
         parent indications in order, conditional on the fitted weights.
         Subtract the fixed numerical offsets in ``centres_ugal`` first.
         Parameters are in µGal with drift expressed as a one-hour increment.

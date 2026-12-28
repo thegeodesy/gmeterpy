@@ -44,6 +44,11 @@ def test_adjusted_pairs_and_provenance(prepared, survey_mark, tmp_path):
     save_record(tmp_path / "ties", data)
     saved = load_record(tmp_path / "ties")
 
+    assert saved["observable"] == "gravity-magnitude"
+    assert saved["direction"] == "downward"
+    assert saved["centrifugal"] == "included"
+    assert saved["correction_basis"] == "static"
+    assert saved["correction_sign"] == "additive"
     assert saved["tide_system"] == "zero-tide"
     assert saved["observations"].ids == ("CB", "AB")
     assert saved["rows"]["CB"]["samples"] == ("C", "B")
