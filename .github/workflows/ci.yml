@@ -41,10 +41,21 @@ jobs:
         with:
           name: coverage-3.15
       - name: Upload coverage to Codecov
-        uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
+        uses: codecov/codecov-action@84b928902c8a96b3233d9019a0c1384c2a593d32 # v7.2.0
         with:
           files: coverage.xml
           disable_search: true
           fail_ci_if_error: true
           # Fork and Dependabot PRs do not receive write permissions.
           use_oidc: ${{ github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && github.actor != 'dependabot[bot]') }}
+
+  passed:
+    name: CI passed
+    if: always()
+    needs: [checks, tide-wheels]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Require all checks to succeed
+        run: |
+          test "${{ needs.checks.result }}" = success
+          test "${{ needs.tide-wheels.result }}" = success

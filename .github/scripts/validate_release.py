@@ -44,7 +44,7 @@ def validate(project: str, directory: Path, tag: str = "") -> str:
                 Requirement(text).name for text in metadata.get_all("Requires-Dist", [])
             )
         version = Version(metadata["Version"])
-        if str(version) in {"0.0.0", "0+unknown"}:
+        if str(version) in {"0.0.0", "0.0.0.dev0", "0+unknown"}:
             raise ValueError("Fallback versions cannot be distributed")
         versions.append(version)
     if versions[0] != versions[1]:

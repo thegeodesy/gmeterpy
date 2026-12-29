@@ -95,9 +95,11 @@ class ReleaseValidationTests(unittest.TestCase):
             validate("example", self.directory)
 
     def test_fallback_version(self):
-        self.distributions("0.0.0")
-        with self.assertRaisesRegex(ValueError, "Fallback"):
-            validate("example", self.directory)
+        for version in ("0.0.0", "0.0.0.dev0", "0+unknown"):
+            with self.subTest(version=version):
+                self.distributions(version)
+                with self.assertRaisesRegex(ValueError, "Fallback"):
+                    validate("example", self.directory)
 
     def test_development_tag(self):
         self.distributions("1.3.0.dev1")
