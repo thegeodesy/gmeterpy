@@ -32,6 +32,7 @@ check: lint test
 
 docs:
 	$(BIN)/python -m sphinx -W --keep-going -b html docs docs/_build/html
+	$(BIN)/python -m sphinx -W --keep-going -b doctest docs docs/_build/doctest
 	$(BIN)/python -m pytest -q -o addopts= --doctest-modules src/gmeterpy
 
 build:
