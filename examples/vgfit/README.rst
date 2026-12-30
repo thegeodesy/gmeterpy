@@ -80,13 +80,26 @@ freedom. The reported standard uncertainties are conditional on this model.
        # These two surveys close to floating-point roundoff in µGal.
        assert graph.closure_ugal.dropna().abs().le(1e-10).all()
        review = review_vertical_survey(
-           rows[graph.tree_edge], station=station, height_datum=datum,
+           rows, station=station, height_datum=datum,
            transfers=[(0.80, 1.20)], compare=True,
        )
        print(review.transfers, review.omissions, review.comparison)
 
-Use this selection only for consistent differences derived from common
+Use this level model only for consistent differences derived from common
 levels. For independently measured ties retain all rows and supply their
-covariance in µGal² to ``fit_vertical_survey``. The model comparison scores
-each retained tie once after withholding its entire set. Its RMS depends
-on the selected contrasts. An unsuccessful refit leaves the score undefined.
+covariance in µGal² to ``fit_vertical_survey``. The review predicts all original
+ties after withholding each set. For derived differences, the comparison
+uses the floating offsets of equation (3-2). Within each connected group
+of n levels, subtract the mean prediction error and sum the squared
+centred errors. Divide the pooled sum by the total number of independent
+contrasts (n − 1 per group) and take the square root. This validation
+score is a diagnostic defined here. It is unchanged by choosing another
+spanning tree. For Aboa the linear and quadratic scores are 4.688860
+and 2.784356 µGal respectively.
+
+The in-range score repeats the calculation using only levels covered by
+each refit, estimating the offset again. In Sochi two held-out ties
+require extrapolation, but their two upper levels still supply one
+in-range contrast. For supplied tie covariance, the score is the ordinary
+RMS of the individual tie errors. Neither score uses uncertainty weights
+after fitting. An unsuccessful refit leaves both scores undefined.

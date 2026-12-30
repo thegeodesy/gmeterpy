@@ -12,7 +12,6 @@ import pandas as pd
 from gmeterpy.analysis import (
     fit_floating_gravity,
     review_vertical_survey,
-    vertical_closures,
 )
 from gmeterpy.io import read_vertical_ties
 from gmeterpy.models.vgrad import (
@@ -121,22 +120,8 @@ def _review(args):
         gravity_unit=args.gravity_unit or "uGal",
     )
     station = args.name or (rows.station.iloc[0] if "station" in rows else path.stem)
-    if "station" in rows and not rows.station.eq(station).all():
-        raise ValueError("Check station on every source row")
-    graph = vertical_closures(rows)
-    # Only roundoff in sums of the same level differences is admissible.
-    tolerance = (
-        32
-        * np.finfo(float).eps
-        * rows.delta_g.abs().groupby(rows.runn).transform("sum")
-    )
-    bad = graph.closure_ugal.abs() > tolerance
-    if bad.any():
-        raise ValueError(
-            f"Nonclosing derived ties {rows.index[bad].tolist()}. For independent ties use fit_vertical_survey with tie_covariance"
-        )
     review = review_vertical_survey(
-        rows[graph.tree_edge],
+        rows,
         station=station,
         height_datum=args.datum or "mark",
         degree=args.degree,
@@ -146,11 +131,11 @@ def _review(args):
         omissions=args.loso or args.interval is not None,
         allow_extrapolation=args.allow_extrapolation,
     )
+    graph = review.graph
     report = review.report()
     report.update(
         input=path.name,
         sha256=hashlib.sha256(payload).hexdigest(),
-        weighting="equal level variance",
         **rows.attrs,
         graph=json.loads(
             rows.join(graph)

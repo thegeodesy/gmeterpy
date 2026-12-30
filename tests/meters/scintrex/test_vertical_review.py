@@ -184,6 +184,7 @@ def test_directed_cli(tmp_path, monkeypatch, capsys):
     assert "Residuals" in capsys.readouterr().out
     report = json.loads((tmp_path / "makinen2010_table1_vgg_fit.json").read_text())
     assert len(report["graph"]) == 9 and len(report["ties"]) == 7
+    assert len(report["held_out"]) == len(report["observations"]) == 9
     assert len(report["omissions"]) == 10
     assert report["transfers"][0]["change_ugal"] == pytest.approx(-163.053050, abs=5e-7)
     with pytest.raises(SystemExit):
@@ -224,4 +225,91 @@ def test_nonclosing_independent_ties(tmp_path, monkeypatch, capsys):
     assert fit.dof == 1
     np.testing.assert_allclose(
         fit.table.residual_ugal, [1 / 3, 1 / 3, -1 / 3], rtol=0, atol=1e-10
+    )
+
+
+def test_aboa_comparison_preserves_all_ties_and_invariant_scores():
+    from gmeterpy.analysis import review_vertical_survey
+
+    rows = read_vertical_ties(EXAMPLES / "makinen2010_table1.csv")
+    reverse = rows.assign(
+        level_1=rows.level_2, level_2=rows.level_1, delta_g=-rows.delta_g
+    )
+    for ties in (
+        rows,
+        rows.iloc[::-1],
+        reverse.sample(frac=1, random_state=42),
+        rows.drop(index=[5, 8]),
+    ):
+        review = review_vertical_survey(
+            ties, station="Aboa", height_datum="marker", compare=True
+        )
+        assert review.predictions.index.equals(ties.index)
+        assert review.comparison.contrasts.tolist() == [7, 7]
+        assert review.comparison.predicted.tolist() == [len(ties)] * 2
+        assert review.comparison.extrapolated.tolist() == [0, 0]
+        # Reference rounded to six decimals in µGal.
+        np.testing.assert_allclose(
+            review.comparison.rms_ugal, [4.688860, 2.784356], atol=5e-7, rtol=0
+        )
+        # For three levels the centred sum of squares equals the sum of
+        # squared pairwise differences divided by three, regardless of origin.
+        if len(ties) == 9:
+            errors = review.predictions.error_ugal.sort_index().to_numpy()
+            expected = np.sqrt(
+                (sum(errors[:3] ** 2) / 2 + sum(errors[3:] ** 2) / 3) / 7
+            )
+            assert review.comparison.rms_ugal.iloc[1] == pytest.approx(
+                expected, abs=1e-10, rel=0
+            )
+
+
+def test_composite_observation_ids_and_partial_coverage():
+    import json
+
+    import pandas as pd
+
+    from gmeterpy.analysis import review_vertical_survey
+
+    rows = read_vertical_ties(EXAMPLES / "sochi.csv")
+    rows.index = pd.MultiIndex.from_arrays(
+        [rows.runn, rows.index], names=["runn", "record"]
+    )
+    rows["observation_id"] = "legacy"
+    review = review_vertical_survey(
+        rows, station="Sochi", height_datum="mark", compare=True
+    )
+    report = json.loads(json.dumps(review.report(), allow_nan=False))
+    assert report["ties"][0]["observation_id"] == ["1", 1]
+    assert report["ties"][0]["source_observation_id"] == "legacy"
+    assert report["held_out"][0]["observation_id"] == ["1", 1]
+    assert review.comparison.extrapolated.tolist() == [2, 2]
+    # Run 1 loses the lowest level. Its two other levels still give a contrast.
+    assert review.comparison.in_range_contrasts.tolist() == [8, 8]
+    assert review.comparison.in_range_rms_ugal.iloc[1] == pytest.approx(
+        1.496823, abs=5e-7, rel=0
+    )
+
+
+def test_independent_tie_score_and_permuted_covariance():
+    import pandas as pd
+
+    from gmeterpy.analysis import review_vertical_survey
+
+    rows = read_vertical_ties(EXAMPLES / "makinen2010_table1.csv")
+    rows.loc[6, "delta_g"] += 1
+    covariance = pd.DataFrame(np.eye(9) + 0.1, index=rows.index, columns=rows.index)
+    options = dict(station="Aboa", height_datum="marker", compare=True)
+    with pytest.raises(ValueError, match="Nonclosing"):
+        review_vertical_survey(rows, **options)
+    base = review_vertical_survey(rows, tie_covariance=covariance, **options)
+    changed = review_vertical_survey(
+        rows.iloc[::-1], tie_covariance=covariance.iloc[::-1, ::-1], **options
+    )
+    assert base.comparison.contrasts.tolist() == [9, 9]
+    np.testing.assert_allclose(
+        base.comparison.rms_ugal, changed.comparison.rms_ugal, atol=1e-10, rtol=0
+    )
+    assert base.comparison.rms_ugal.iloc[1] == pytest.approx(
+        np.sqrt(np.mean(base.predictions.error_ugal**2))
     )

@@ -129,7 +129,9 @@ class VerticalSurveyFit:
             Number of ties, RMS and largest absolute residual in µGal.
             These descriptive statistics give each retained tie equal weight.
         """
-        return self._table.groupby("runn", sort=False).residual_ugal.agg(
+        return self._table.groupby(
+            self._table.runn, sort=False, observed=True
+        ).residual_ugal.agg(
             count="size",
             rms_ugal=lambda r: np.sqrt(np.mean(r**2)),
             max_abs_ugal=lambda r: r.abs().max(),
@@ -500,12 +502,18 @@ def vertical_closures(ties):
     ValueError
         For missing IDs, nonfinite values or coincident endpoints.
     """
+    return _vertical_graph(ties)[0]
+
+
+def _vertical_graph(ties):
+    """Recover relative levels and a spanning forest, one zero per component."""
+    levels = {}
     if not ties.index.is_unique or ties.runn.isna().any() or ties.empty:
         raise ValueError("Check run and tie IDs")
     result = pd.DataFrame(index=ties.index)
     result["closure_ugal"] = np.nan
     result["components"] = 0
-    for _, group in ties.groupby("runn", sort=False):
+    for run, group in ties.groupby(ties.runn, sort=False, observed=True):
         # Each component has its own arbitrary zero until an edge joins it.
         components = {}
         potentials = {}
@@ -528,8 +536,13 @@ def vertical_closures(ties):
                 potentials[h] += shift
                 components[h] = left
             left.update(right)
-        result.loc[group.index, "components"] = len(
-            {id(c) for c in components.values()}
-        )
+        blocks = {id(c): c for c in components.values()}
+        levels[run] = []
+        for block in blocks.values():
+            heights = sorted(block)
+            levels[run].append(
+                (np.array(heights) / 1000, np.array([potentials[h] for h in heights]))
+            )
+        result.loc[group.index, "components"] = len(blocks)
     result["tree_edge"] = result.closure_ugal.isna()
-    return result
+    return result, levels

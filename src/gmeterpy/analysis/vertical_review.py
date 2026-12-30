@@ -7,7 +7,7 @@ import numpy as np
 import pandas as pd
 from thegeodesy import analysis, u
 
-from .vertical import VerticalSurveyFit, fit_vertical_survey
+from .vertical import VerticalSurveyFit, _vertical_graph, fit_vertical_survey
 
 
 @dataclass(frozen=True)
@@ -26,6 +26,9 @@ class VerticalReview:
     omissions: pd.DataFrame
     predictions: pd.DataFrame
     comparison: pd.DataFrame
+    observations: pd.DataFrame
+    graph: pd.DataFrame
+    weighting: str
 
     def report(self):
         """Collect fit results and review tables for JSON serialisation.
@@ -46,7 +49,16 @@ class VerticalReview:
         fit = self.fit
 
         def keyed(table):
-            return records(table.rename_axis("observation_id").reset_index())
+            # Store the index separately when an input field already uses this name.
+            result = records(table)
+            for row, key in zip(result, table.index.tolist(), strict=True):
+                if "observation_id" in row:
+                    name = "source_observation_id"
+                    while name in row:
+                        name = "source_" + name
+                    row[name] = row.pop("observation_id")
+                row["observation_id"] = key
+            return result
 
         return dict(
             station=fit.profile.station,
@@ -62,6 +74,9 @@ class VerticalReview:
             if fit.level_std is None
             else float(fit.level_std.magnitude),
             estimator="Huber" if fit.huber is not None else "least squares",
+            weighting=self.weighting,
+            score="tie RMS" if self.graph.empty else "centred level RMS per contrast",
+            observations=keyed(self.observations),
             ties=keyed(fit.diagnostics),
             sets=records(fit.set_diagnostics.reset_index()),
             transfers=records(self.transfers),
@@ -131,6 +146,26 @@ class VerticalReview:
         return fig
 
 
+@dataclass
+class _Score:
+    """Pool errors after eliminating one arbitrary zero per floating block."""
+
+    count: int = 0
+    squares: float = 0.0
+
+    def add(self, errors, *, centre=False):
+        if len(errors) <= int(centre):
+            return
+        if centre:
+            errors = errors - errors.mean()
+        self.count += len(errors) - int(centre)
+        self.squares += float(errors @ errors)
+
+    @property
+    def rms(self):
+        return np.sqrt(self.squares / self.count) if self.count else None
+
+
 def _subset(rows, options):
     options = options.copy()
     if (cov := options.get("tie_covariance")) is not None:
@@ -195,7 +230,9 @@ def review_vertical_survey(
     Parameters
     ----------
     ties : pandas.DataFrame
-        Directed differences as for fit_vertical_survey.
+        Directed differences as for fit_vertical_survey. Consistent
+        cycles of derived differences are reduced to a forest for fitting.
+        Supply tie_covariance for independently observed differences.
     station, height_datum : str
         Physical point and common height origin.
     degree : {1, 2}, optional
@@ -206,8 +243,12 @@ def review_vertical_survey(
         Increasing limits in metres for the maximum absolute change
         over all transfers. Defaults to full survey coverage.
     compare : bool, optional
-        Compare both degrees using pooled held-out tie RMS. Each tie
-        counts once. Incomplete comparisons receive no score.
+        Compare both degrees by holding out entire runs. For derived
+        differences, centre level errors within each connected component
+        and divide their pooled sum of squares by the number of independent
+        contrasts before taking the square root. For supplied tie covariance,
+        score observed differences directly. Scores are unweighted in µGal.
+        Failed refits invalidate both scores.
     omissions : bool, optional
         Refit after removing each set (default True). Comparison
         requires these refits even if the tables are suppressed.
@@ -240,6 +281,32 @@ def review_vertical_survey(
     -301
     """
     options.update(station=station, height_datum=height_datum)
+    original = ties.copy()
+    if "station" in original and (
+        original.station.isna().any() or not original.station.eq(station).all()
+    ):
+        raise ValueError("Check station on every source row")
+    if options.get("tie_covariance") is None:
+        graph, levels = _vertical_graph(ties)
+        tolerance = (
+            32
+            * np.finfo(float).eps
+            * ties.delta_g.abs().groupby(ties.runn).transform("sum")
+        )
+        bad = graph.closure_ugal.abs() > tolerance
+        if bad.any():
+            raise ValueError(
+                f"Nonclosing derived ties {ties.index[bad].tolist()}. For independent ties supply tie_covariance"
+            )
+        ties = ties[graph.tree_edge]
+        weighting = (
+            "equal level variance"
+            if options.get("level_covariance") is None
+            else "level covariance"
+        )
+    else:
+        graph, levels = pd.DataFrame(), None
+        weighting = "tie covariance"
     fit = fit_vertical_survey(ties, degree=degree, **options)
     low, high = fit.profile.height_range if interval is None else map(float, interval)
     pairs = [(float(a), float(b)) for a, b in transfers]
@@ -253,10 +320,12 @@ def review_vertical_survey(
     full = [_transfer(fit, *pair) for pair in pairs]
     checks, held, scores = [], [], []
     for order in [1, 2] if compare else [degree] if omissions else []:
-        errors = []
+        total = _Score()
+        inside = _Score()
+        predicted = extrapolated = 0
         failures = []
-        for run, group in ties.groupby("runn", sort=False):
-            kept = ties.drop(index=group.index)
+        for run, group in original.groupby(original.runn, sort=False, observed=True):
+            kept = ties[~ties.index.isin(group.index)]
             record = dict(runn=run, error=None)
             try:
                 refit = fit_vertical_survey(
@@ -279,7 +348,19 @@ def review_vertical_survey(
             )
             prediction = refit.profile.difference(a, b)
             residual = group.delta_g.to_numpy(float) - prediction
-            errors.extend(residual)
+            covered = (np.minimum(a, b) >= left) & (np.maximum(a, b) <= right)
+            predicted += len(group)
+            extrapolated += int((~covered).sum())
+            if levels is None:
+                total.add(residual)
+                inside.add(residual[covered])
+            else:
+                for heights, gravity in levels[run]:
+                    error = gravity - refit.profile.difference(heights[0], heights)
+                    total.add(error, centre=True)
+                    inside.add(
+                        error[(heights >= left) & (heights <= right)], centre=True
+                    )
             if order != degree or not omissions:
                 continue
             for key, value, error, x, y in zip(
@@ -324,18 +405,29 @@ def review_vertical_survey(
             scores.append(
                 dict(
                     degree=order,
-                    predicted=len(errors),
+                    predicted=predicted,
+                    extrapolated=extrapolated,
+                    contrasts=total.count,
+                    in_range_contrasts=inside.count,
+                    in_range_rms_ugal=None if failures else inside.rms,
                     failures=failures,
-                    rms_ugal=None if failures else np.sqrt(np.mean(np.square(errors))),
+                    rms_ugal=None if failures else total.rms,
                 )
             )
     predictions = pd.DataFrame(held)
     if held:
         predictions = (
             predictions.set_index("id")
-            .reindex(ties.index)
+            .reindex(original.index)
             .dropna(subset=["prediction_ugal"])
         )
     return VerticalReview(
-        fit, pd.DataFrame(full), pd.DataFrame(checks), predictions, pd.DataFrame(scores)
+        fit,
+        pd.DataFrame(full),
+        pd.DataFrame(checks),
+        predictions,
+        pd.DataFrame(scores),
+        original,
+        graph,
+        weighting,
     )
