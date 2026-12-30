@@ -69,3 +69,51 @@ def test_profile_review(degree):
         rtol=0,
     )
     assert np.isfinite(d.standardised).all()
+
+
+def test_transfer_shifts_and_failed_refits():
+    from gmeterpy.analysis import review_vertical_survey
+
+    ties = read_vertical_ties(
+        StringIO(
+            "runn,level_1,level_2,delta_g\nA,0,500,-150\nB,0,500,-160\nA,0,1000,-300\nB,0,1000,-320"
+        )
+    )
+    options = dict(station="A", height_datum="mark", degree=1)
+    with pytest.raises(ValueError, match="range"):
+        review_vertical_survey(ties, transfers=[(0.5, 1.5)], **options)
+    review = review_vertical_survey(
+        ties,
+        transfers=[(0.5, 1), (0.5, 1.5)],
+        compare=True,
+        allow_extrapolation=True,
+        **options,
+    )
+    np.testing.assert_allclose(
+        review.omissions.shift_ugal, [-5, -10, 5, 10], rtol=0, atol=1e-10
+    )
+    np.testing.assert_allclose(
+        review.predictions.error_ugal, [10, -10, 20, -20], rtol=0, atol=1e-10
+    )
+    assert review.comparison.predicted.tolist() == [4, 0]
+    assert review.comparison.failures.iloc[1]
+    failed = review_vertical_survey(ties.iloc[:2], **options)
+    assert failed.omissions.error.notna().all()
+
+
+def test_correlated_refit_and_interior_peak():
+    import pandas as pd
+
+    from gmeterpy.analysis import review_vertical_survey
+    from gmeterpy.analysis.vertical_review import _peak
+
+    assert _peak([-2, 1], 0, 2) == 1
+    rows = read_vertical_ties(EXAMPLES / "sochi.csv")
+    cov = pd.DataFrame(np.eye(9) + 0.2, index=rows.index, columns=rows.index)
+    options = dict(station="Sochi", height_datum="mark")
+    review = review_vertical_survey(rows, tie_covariance=cov.iloc[::-1], **options)
+    kept = rows.iloc[2:]
+    check = fit_vertical_survey(kept, tie_covariance=cov.iloc[2:, 2:], **options)
+    assert review.omissions.iloc[0].a1_std_ugal == pytest.approx(
+        check.amplitudes.uncertainty.std.magnitude[0]
+    )

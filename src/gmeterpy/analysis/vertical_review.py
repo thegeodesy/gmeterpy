@@ -1,0 +1,238 @@
+"""Review the effect of omitting complete measurement sets."""
+
+from collections.abc import Mapping
+from dataclasses import dataclass, replace
+
+import numpy as np
+import pandas as pd
+from thegeodesy import analysis, u
+
+from .vertical import VerticalSurveyFit, fit_vertical_survey
+
+
+@dataclass(frozen=True)
+class VerticalReview:
+    """Full fit and advisory comparisons in input set order.
+
+    All tables use metres and µGal. Amplitudes multiply powers of h / 1 m.
+    Shifts are refit minus full, prediction errors are observed minus
+    predicted. Each refit estimates its own scatter for equal weights.
+    A reported standard uncertainty belongs to a prediction, never to
+    the shift between dependent fits. Failed omissions carry an error.
+    """
+
+    fit: VerticalSurveyFit
+    transfers: pd.DataFrame
+    omissions: pd.DataFrame
+    predictions: pd.DataFrame
+    comparison: pd.DataFrame
+
+
+def _subset(rows, options):
+    options = options.copy()
+    if (cov := options.get("tie_covariance")) is not None:
+        options["tie_covariance"] = cov.reindex(index=rows.index, columns=rows.index)
+    if (cov := options.get("level_covariance")) is not None:
+        keep = set(rows.runn)
+        keys = [k for k in cov.index if k[0] in keep]
+        options["level_covariance"] = cov.reindex(index=keys, columns=keys)
+    if (huber := options.get("huber")) is not None:
+        if isinstance(huber.groups, Mapping):
+            huber = replace(huber, groups={k: huber.groups[k] for k in rows.index})
+        if isinstance(huber.cutoff, Mapping):
+            if not isinstance(huber.groups, Mapping):
+                raise ValueError(
+                    "Use explicit group IDs for per-group cutoffs in refits"
+                )
+            huber = replace(
+                huber, cutoff={k: huber.cutoff[k] for k in huber.groups.values()}
+            )
+        options["huber"] = huber
+    return options
+
+
+def _peak(delta, low, high):
+    # All extrema of the difference polynomial occur at endpoints or its vertex.
+    heights = [low, high]
+    if len(delta) == 2 and delta[1]:
+        vertex = -delta[0] / (2 * delta[1])
+        if low < vertex < high:
+            heights.append(vertex)
+    values = np.polynomial.polynomial.polyval(heights, [0, *delta])
+    return np.ptp(values)
+
+
+def _transfer(fit, a, b):
+    low, high = fit.profile.height_range
+    change = fit.difference(a * u.m, b * u.m, allow_extrapolation=True)
+    return dict(
+        source_m=a,
+        target_m=b,
+        change_ugal=change.nominal.magnitude,
+        std_ugal=change.uncertainty.std.magnitude,
+        extrapolated=bool(min(a, b) < low or max(a, b) > high),
+    )
+
+
+def review_vertical_survey(
+    ties,
+    *,
+    station,
+    height_datum,
+    degree=2,
+    transfers=(),
+    interval=None,
+    compare=False,
+    omissions=True,
+    allow_extrapolation=False,
+    **options,
+):
+    """Assess sensitivity to omitting each complete measurement set.
+
+    Parameters
+    ----------
+    ties : pandas.DataFrame
+        Directed differences as for fit_vertical_survey.
+    station, height_datum : str
+        Physical point and common height origin.
+    degree : {1, 2}, optional
+        Degree of the reported profile, default 2.
+    transfers : iterable of pairs of float, optional
+        Source and target heights in metres, positive upwards.
+    interval : pair of float, optional
+        Increasing limits in metres for the maximum absolute change
+        over all transfers. Defaults to full survey coverage.
+    compare : bool, optional
+        Compare both degrees using pooled held-out tie RMS. Each tie
+        counts once. Incomplete comparisons receive no score.
+    omissions : bool, optional
+        Refit after removing each set (default True). Comparison
+        requires these refits even if the tables are suppressed.
+    allow_extrapolation : bool, optional
+        Permit requests beyond full survey coverage. Refits always
+        flag reduced coverage, including for held-out predictions.
+    **options
+        Covariance and Huber options of fit_vertical_survey. Use explicit
+        group IDs when supplying group-specific cutoffs.
+
+    Returns
+    -------
+    VerticalReview
+        Predictions, shifts and failures. No observations are rejected.
+        Scores describe this survey and can reflect shared errors across sets.
+
+    Raises
+    ------
+    ValueError
+        For invalid full fits, transfers or intervals.
+
+    Examples
+    --------
+    >>> import pandas as pd
+    >>> rows = pd.DataFrame(dict(runn=[1, 2], level_1=[0, 0],
+    ...                          level_2=[1000, 1000], delta_g=[-300, -302]))
+    >>> review = review_vertical_survey(rows, station="A", height_datum="mark",
+    ...                                 degree=1, transfers=[(0, 1)])
+    >>> round(float(review.transfers.change_ugal.iloc[0]))
+    -301
+    """
+    options.update(station=station, height_datum=height_datum)
+    fit = fit_vertical_survey(ties, degree=degree, **options)
+    low, high = fit.profile.height_range if interval is None else map(float, interval)
+    pairs = [(float(a), float(b)) for a, b in transfers]
+    if not low < high or not np.isfinite([(low, high), *pairs]).all():
+        raise ValueError("Expected finite transfers and increasing interval")
+    lo, hi = fit.profile.height_range
+    if not allow_extrapolation and any(
+        min(a, b) < lo or max(a, b) > hi for a, b in [(low, high), *pairs]
+    ):
+        raise ValueError("Outside measured height range")
+    full = [_transfer(fit, *pair) for pair in pairs]
+    checks, held, scores = [], [], []
+    for order in [1, 2] if compare else [degree] if omissions else []:
+        errors = []
+        failures = []
+        for run, group in ties.groupby("runn", sort=False):
+            kept = ties.drop(index=group.index)
+            record = dict(runn=run, error=None)
+            try:
+                refit = fit_vertical_survey(
+                    kept, degree=order, **_subset(kept, options)
+                )
+            except (
+                ValueError,
+                np.linalg.LinAlgError,
+                analysis.ConvergenceError,
+            ) as exc:
+                failures.append(f"{run}: {exc}")
+                if order == degree and omissions:
+                    checks.append(dict(record, error=str(exc)))
+                continue
+
+            left, right = refit.profile.height_range
+            a, b = (
+                group.level_1.to_numpy(float) / 1000,
+                group.level_2.to_numpy(float) / 1000,
+            )
+            prediction = refit.profile.difference(a, b)
+            residual = group.delta_g.to_numpy(float) - prediction
+            errors.extend(residual)
+            if order != degree or not omissions:
+                continue
+            for key, value, error, x, y in zip(
+                group.index, prediction, residual, a, b, strict=True
+            ):
+                held.append(
+                    dict(
+                        id=key,
+                        runn=run,
+                        prediction_ugal=value,
+                        error_ugal=error,
+                        extrapolated=bool(min(x, y) < left or max(x, y) > right),
+                    )
+                )
+            delta = (
+                refit.amplitudes.nominal.magnitude - fit.amplitudes.nominal.magnitude
+            )
+            record.update(
+                dof=refit.dof,
+                interval_low_m=low,
+                interval_high_m=high,
+                peak_shift_ugal=_peak(delta, low, high),
+                interval_extrapolated=bool(low < left or high > right),
+            )
+            for i, (shift, std) in enumerate(
+                zip(delta, refit.amplitudes.uncertainty.std.magnitude, strict=True), 1
+            ):
+                record[f"a{i}_shift_ugal"] = shift
+                record[f"a{i}_std_ugal"] = std
+            if not pairs:
+                checks.append(record)
+            for pair, base in zip(pairs, full, strict=True):
+                change = _transfer(refit, *pair)
+                checks.append(
+                    dict(
+                        record,
+                        **change,
+                        shift_ugal=change["change_ugal"] - base["change_ugal"],
+                    )
+                )
+        if compare:
+            scores.append(
+                dict(
+                    degree=order,
+                    predicted=len(errors),
+                    failures=failures,
+                    rms_ugal=None if failures else np.sqrt(np.mean(np.square(errors))),
+                )
+            )
+    predictions = pd.DataFrame(held)
+    if held:
+        predictions = (
+            predictions.set_index("id")
+            .reindex(ties.index)
+            .dropna(subset=["prediction_ugal"])
+        )
+    return VerticalReview(
+        fit, pd.DataFrame(full), pd.DataFrame(checks), predictions, pd.DataFrame(scores)
+    )
