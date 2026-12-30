@@ -350,7 +350,8 @@ Call ``fit.plot_processing(original)`` on the result of
 readings and retained intervals. Save the returned figure with
 ``figure.savefig("loop.png")``. For vertical ties,
 ``fit_floating_gravity(rows).plot("Sochi")`` returns the axes of the
-profile used by ``vgfit``. Both methods leave the input tables unchanged.
+profile used by the historical ``vgfit -i FILE`` command. Both
+methods leave the input tables unchanged.
 
 Import ``GravityValues`` and ``Ties`` from ``gmeterpy.survey`` for station
 gravity tables and reduced differences. Use ``gmeterpy.analysis.tie_closures``

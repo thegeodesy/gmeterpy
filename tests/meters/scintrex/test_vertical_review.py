@@ -145,3 +145,83 @@ def test_report_and_figure():
     plt.close(figure)
     with pytest.raises(ValueError, match="Unknown"):
         review.plot(highlight="missing")
+
+
+def test_directed_cli(tmp_path, monkeypatch, capsys):
+    import json
+    import sys
+
+    from gmeterpy.cli.vgfit import main
+
+    path = EXAMPLES / "makinen2010_table1.csv"
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "vgfit",
+            str(path),
+            "-n",
+            "Aboa",
+            "--datum",
+            "marker",
+            "--transfer",
+            ".8",
+            "1.2",
+            "--transfer",
+            ".3",
+            ".8",
+            "--loso",
+            "--compare",
+            "--json",
+            "--highlight",
+            "2004/4",
+            "--residuals",
+            "-o",
+            str(tmp_path),
+        ],
+    )
+    main()
+    assert "Residuals" in capsys.readouterr().out
+    report = json.loads((tmp_path / "makinen2010_table1_vgg_fit.json").read_text())
+    assert len(report["graph"]) == 9 and len(report["ties"]) == 7
+    assert len(report["omissions"]) == 10
+    assert report["transfers"][0]["change_ugal"] == pytest.approx(-163.053050, abs=5e-7)
+    with pytest.raises(SystemExit):
+        main()
+    assert "Output exists" in capsys.readouterr().err
+
+
+def test_ambiguous_csv():
+    with pytest.raises(ValueError, match="headers"):
+        read_vertical_ties(StringIO("runn,level_1,level_2,delta_g,delta_g\n1,0,1,2,3"))
+    with pytest.raises(ValueError, match="Duplicate"):
+        read_vertical_ties(
+            StringIO("tie_id,runn,level_1,level_2,delta_g\na,1,0,1,2\na,1,1,2,3")
+        )
+
+
+def test_nonclosing_independent_ties(tmp_path, monkeypatch, capsys):
+    import sys
+
+    import pandas as pd
+
+    from gmeterpy.cli.vgfit import main
+
+    path = tmp_path / "independent.csv"
+    path.write_text(
+        "runn,level_1,level_2,delta_g\n1,0,500,-150\n1,500,1000,-150\n1,0,1000,-301\n"
+    )
+    monkeypatch.setattr(sys, "argv", ["vgfit", str(path)])
+    with pytest.raises(SystemExit):
+        main()
+    assert "Nonclosing" in capsys.readouterr().err
+
+    rows = read_vertical_ties(path)
+    covariance = pd.DataFrame(np.eye(3), index=rows.index, columns=rows.index)
+    fit = fit_vertical_survey(
+        rows, station="A", height_datum="mark", tie_covariance=covariance
+    )
+    assert fit.dof == 1
+    np.testing.assert_allclose(
+        fit.table.residual_ugal, [1 / 3, 1 / 3, -1 / 3], rtol=0, atol=1e-10
+    )

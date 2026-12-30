@@ -171,8 +171,8 @@ def _transfer(fit, a, b):
     return dict(
         source_m=a,
         target_m=b,
-        change_ugal=change.nominal.magnitude,
-        std_ugal=change.uncertainty.std.magnitude,
+        change_ugal=float(change.nominal.magnitude),
+        std_ugal=float(change.uncertainty.std.magnitude),
         extrapolated=bool(min(a, b) < low or max(a, b) > high),
     )
 

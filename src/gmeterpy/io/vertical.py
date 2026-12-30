@@ -40,19 +40,26 @@ def read_vertical_ties(path, *, columns=None, height_unit=None, gravity_unit="uG
     >>> rows.runn.iloc[0]
     '01'
     """
-    raw = pd.read_csv(path, dtype=str, keep_default_na=False)
+    # Read the header as data so duplicate column names cannot be silently renamed.
+    data = pd.read_csv(path, header=None, dtype=str, keep_default_na=False)
+    raw = data.iloc[1:].copy()
+    raw.columns = data.iloc[0].str.strip()
+    if not raw.columns.is_unique or "" in raw.columns:
+        raise ValueError("Expected distinct nonempty survey headers")
     aboa = {
         "runn": "set_id",
         "level_1": "lower_height_m",
         "level_2": "upper_height_m",
         "delta_g": "gravity_difference_ugal",
     }
-    if columns is None and set(aboa.values()) <= set(raw):
-        columns = aboa
+    mapping = {key: key for key in aboa}
+    if set(aboa.values()) <= set(raw):
+        mapping.update(aboa)
         if height_unit is None:
             height_unit = "m"
-    mapping = {key: key for key in aboa}
     mapping.update(columns or {})
+    if set(mapping) - {*aboa, "campaign_id", "station", "tie_id"}:
+        raise ValueError("Unknown vertical survey field")
     if (
         raw.empty
         or not set(mapping.values()) <= set(raw)
@@ -86,4 +93,7 @@ def read_vertical_ties(path, *, columns=None, height_unit=None, gravity_unit="uG
     rows.index = pd.Index(rows.get("tie_id", rows.source_record), name="observation")
     if not rows.index.is_unique:
         raise ValueError("Duplicate tie ID")
+    rows.attrs.update(
+        columns=mapping, height_unit=height_unit or "mm", gravity_unit=gravity_unit
+    )
     return rows
