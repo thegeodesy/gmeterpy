@@ -130,13 +130,31 @@ def main():
     parser.add_argument(
         "--highlight", help="Set or campaign/set to highlight in both panels"
     )
-    parser.add_argument("--json", action="store_true", help="Also write a JSON report")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--json", action="store_true", help="Also write a JSON report")
+    mode.add_argument(
+        "-s",
+        "--summary-only",
+        action="store_true",
+        help="Print a concise fit summary without files",
+    )
+    mode.add_argument(
+        "--json-stdout",
+        action="store_true",
+        help="Print one JSON object without files (also with --check)",
+    )
     parser.add_argument(
         "-o", "--output", type=Path, help="Output directory for directed adjustment"
     )
     args = parser.parse_args()
     if (args.input is None) == (args.survey is None):
         parser.error("Supply one positional CSV or -i FILE")
+    if (args.summary_only or args.json_stdout) and (args.output or args.highlight):
+        parser.error(
+            "Terminal-only output cannot be combined with --output or --highlight"
+        )
+    if args.summary_only and (args.check or args.residuals or args.loso):
+        parser.error("Use --json-stdout for validation, residuals or omission tables")
     try:
         if args.input and not any(
             v for k, v in vars(args).items() if k not in {"input", "degree", "name"}
@@ -158,7 +176,7 @@ def main():
             )
         else:
             _review(args)
-    except (ValueError, OSError, KeyError, np.linalg.LinAlgError) as exc:
+    except (ValueError, OSError, KeyError, OverflowError, np.linalg.LinAlgError) as exc:
         parser.error(str(exc))
 
 
@@ -217,7 +235,7 @@ def _exclude(rows, weights, labels, reason):
     return retained, subset, excluded
 
 
-def _review(args):
+def _read_survey(args):
     path = args.survey or args.input
     if path == Path("-"):
         payload = sys.stdin.buffer.read()
@@ -248,11 +266,7 @@ def _review(args):
         columns=mapping or None,
         height_unit=args.height_unit,
         gravity_unit=args.gravity_unit or "uGal",
-        delimiter="\t"
-        if args.delimiter == "tab"
-        else args.delimiter
-        if args.delimiter is not None
-        else ",",
+        delimiter={None: ",", "tab": "\t"}.get(args.delimiter, args.delimiter),
         decimal=args.decimal or ".",
         encoding=args.encoding or "utf-8",
         comment=args.comment,
@@ -273,6 +287,18 @@ def _review(args):
             kind=kind, file=filename.name, sha256=hashlib.sha256(raw).hexdigest()
         )
     rows, weights, exclusions = _exclude(rows, weights, args.exclude, args.reason)
+    metadata = dict(
+        input=path.name,
+        sha256=hashlib.sha256(payload).hexdigest(),
+        exclusions=exclusions,
+        covariance_input=provenance,
+        **rows.attrs,
+    )
+    return path, station, rows, weights, metadata
+
+
+def _review(args):
+    path, station, rows, weights, metadata = _read_survey(args)
     if args.check:
         if any(
             (
@@ -300,11 +326,10 @@ def _review(args):
             degree=args.degree,
             **weights,
         )
-        result.update(
-            exclusions=exclusions,
-            sha256=hashlib.sha256(payload).hexdigest(),
-            covariance_input=provenance,
-        )
+        result.update(metadata, valid=True)
+        if args.json_stdout:
+            print(json.dumps(result, allow_nan=False))
+            return
         print("Valid survey (no fit)")
         for key, value in result.items():
             print(key, value)
@@ -328,11 +353,7 @@ def _review(args):
         destination=args.destination,
     )
     report.update(
-        input=path.name,
-        exclusions=exclusions,
-        covariance_input=provenance,
-        sha256=hashlib.sha256(payload).hexdigest(),
-        **rows.attrs,
+        **metadata,
         graph=[]
         if graph.empty
         else json.loads(
@@ -341,6 +362,15 @@ def _review(args):
             .to_json(orient="records", double_precision=15)
         ),
     )
+    if args.json_stdout:
+        print(json.dumps(report, allow_nan=False))
+        return
+    if args.summary_only:
+        print(_summary(report))
+        return
+
+    exclusions = metadata["exclusions"]
+    provenance = metadata["covariance_input"]
     lines = [
         f"{station} | {report['height_datum']} | degree {args.degree} | {report['dof']} residual degrees of freedom",
         f"{path.name} SHA256 {report['sha256']}",
@@ -411,6 +441,46 @@ def _review(args):
 
         plt.close(figure)
     print(text, end="")
+
+
+def _summary(report):
+    """Show fit, requested predictions and caveats without diagnostic tables."""
+    interval = report["interval"]
+    maximum = interval["maximum_transfer"]
+    lines = [
+        f"{report['station']} | {report['height_datum']} | degree {report['degree']} | {report['dof']} residual degrees of freedom",
+        f"Directed differences | {report['estimator']} | {report['weighting']}",
+        f"{len(report['ties'])} fitted ties in {len(report['sets'])} sets",
+        f"Amplitudes (µGal) {report['amplitudes_ugal']}",
+    ]
+    if report["exclusions"]:
+        lines.append(
+            "Excluded sets "
+            + json.dumps([item["set_id"] for item in report["exclusions"]])
+        )
+    if (
+        report["gradients"]
+        or report["mean_gradients"]
+        or "fixed_destination" in interval
+    ):
+        lines.extend(_interval_lines(report))
+    else:
+        flag = " (extrapolated)" if interval["extrapolated"] else ""
+        lines.append(
+            f"Maximum transfer standard uncertainty {maximum['std_ugal']:.6f} µGal over {interval['lower_m']:g} to {interval['upper_m']:g} m{flag}"
+        )
+    for row in report["transfers"]:
+        flag = " (extrapolated)" if row["extrapolated"] else ""
+        lines.append(
+            f"{row['source_m']:g} to {row['target_m']:g} m {row['change_ugal']:.6f} +/- {row['std_ugal']:.6f} µGal{flag}"
+        )
+    for row in report["comparison"]:
+        score = row["rms_ugal"]
+        value = "unavailable" if score is None else f"{score:.6f} µGal"
+        lines.append(
+            f"Degree {row['degree']} {report['score']} {value} ({row['extrapolated']} extrapolated, {len(row['failures'])} failed refits)"
+        )
+    return "\n".join(lines)
 
 
 def _interval_lines(report):

@@ -263,3 +263,76 @@ def test_tab_and_bom(tmp_path, monkeypatch, capsys):
             "no-such-encoding",
         )
     assert "Unknown CSV encoding" in capsys.readouterr().err
+
+
+def test_stdout_modes(tmp_path, monkeypatch, capsys):
+    import json
+
+    monkeypatch.chdir(tmp_path)
+    run(monkeypatch, SOCHI, "--json-stdout", "--check", "-x", "1")
+    check = json.loads(capsys.readouterr().out)
+    assert check["records"] == 7 and check["exclusions"][0]["observation_ids"] == [1, 2]
+    run(
+        monkeypatch,
+        "-i",
+        SOCHI,
+        "--json-stdout",
+        "--transfer",
+        0.8,
+        1.2,
+        "--compare",
+        "--loso",
+    )
+    report = json.loads(capsys.readouterr().out)
+    assert report["transfers"][0]["change_ugal"] == pytest.approx(
+        -131.611768, abs=5e-7, rel=0
+    )
+    assert len(report["omissions"]) == 8
+    run(
+        monkeypatch,
+        SOCHI,
+        "-s",
+        "--transfer",
+        0.8,
+        1.3,
+        "--allow-extrapolation",
+        "--compare",
+    )
+    summary = capsys.readouterr().out
+    assert "9 fitted ties in 8 sets" in summary and "2 extrapolated" in summary
+    assert "-163.952280" in summary and "(extrapolated)" in summary
+    assert not list(tmp_path.iterdir())
+
+
+@pytest.mark.parametrize(
+    "args",
+    [
+        ["--json-stdout", "--json"],
+        ["-s", "--loso"],
+        ["--json-stdout", "-o", "out"],
+        ["--json-stdout", "--highlight", "1"],
+    ],
+)
+def test_output_conflicts(monkeypatch, args):
+    with pytest.raises(SystemExit):
+        run(monkeypatch, SOCHI, *args)
+
+
+def test_json_pipe():
+    import json
+    import subprocess
+
+    result = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            "from gmeterpy.cli.vgfit import main; main()",
+            "-",
+            "--json-stdout",
+            "--check",
+        ],
+        input=SOCHI.read_bytes(),
+        capture_output=True,
+        check=True,
+    )
+    assert json.loads(result.stdout)["records"] == 9
