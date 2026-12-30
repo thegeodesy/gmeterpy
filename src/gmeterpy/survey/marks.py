@@ -1,7 +1,7 @@
 """Tie survey labels and local levels to supplied dated mark solutions."""
 
 from collections.abc import Mapping
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, field
 
 from thegeodesy import u
 from thegeodesy.geometry import LocalFrame, Site
@@ -190,17 +190,7 @@ class SurveyMark:
                 t.to_tie(s.at(t.epoch)) if isinstance(t, LocalOffset) else t
                 for s, t in zip(self.history.segments, ties, strict=True)
             )
-            segments = []
-            for segment, tie in zip(self.history.segments, ties, strict=True):
-                # Validate the actual measurement epoch. Keep the original
-                # coordinate epoch so the shared velocity acts only once.
-                target = tie.apply(segment.at(tie.epoch))
-                origin = segment.site.position
-                position = replace(origin, xyz=origin.xyz + tie.delta)
-                segments.append(
-                    replace(segment, site=replace(target, position=position))
-                )
-            solution = StationHistory(segments)
+            solution = self.history.apply_ties(ties, common_motion=True)
         object.__setattr__(self, "ties", ties)
         object.__setattr__(self, "solution", solution)
 
