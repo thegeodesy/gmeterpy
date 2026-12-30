@@ -587,3 +587,46 @@ def test_huber_height_entirely_from_shared_sources(
             heights=levels | {"high": high + Quantity(0 * u.mm)},
             huber=Huber(shared=sources),
         )
+
+
+def test_vertical_review_matches_joint_profile(prepared, visit, tie, model):
+    import pandas as pd
+
+    from gmeterpy.analysis import review_vertical_survey
+
+    # The absolute observation fixes only the datum. Two noisy, independent
+    # differences over the same metre constrain the common slope.
+    design = model.bind([prepared("ABA", [0, 19, 4])], epoch="day")
+    second = replace(tie, id="repeat", gravity=Quantity(-305 * u.uGal, uncertainty=2))
+    rows = pd.DataFrame(
+        dict(
+            runn=[1, 2], level_1=[200, 200], level_2=[1200, 1200], delta_g=[-300, -305]
+        )
+    )
+    standalone = review_vertical_survey(
+        rows,
+        station="A",
+        height_datum="mark",
+        degree=1,
+        tie_covariance=pd.DataFrame(np.diag([1.0, 4.0])),
+    )
+    joint = fit_joint_gravity(design, [visit], [tie, second], heights=LEVELS)
+    slope = joint.parameter("profile", ("A", 1))
+    gradient = standalone.fit.gradient(0.7 * u.m)
+
+    # Same weighted mean, variance and signed residuals up to solver roundoff.
+    assert_allclose(
+        slope.nominal.magnitude, gradient.nominal.magnitude, atol=1e-9, rtol=0
+    )
+    assert_allclose(
+        slope.uncertainty.std.magnitude,
+        gradient.uncertainty.std.magnitude,
+        atol=1e-9,
+        rtol=0,
+    )
+    assert_allclose(
+        joint.residuals.nominal.magnitude[-2:],
+        standalone.fit.table.residual_ugal,
+        atol=1e-9,
+        rtol=0,
+    )

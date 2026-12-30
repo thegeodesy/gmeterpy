@@ -240,3 +240,54 @@ def test_opposite_ties_and_shared_height_origin():
     assert (up + down).uncertainty.std.magnitude == 0
     independent = Quantity(750 * u.mm, name="height origin")
     assert result.difference(lower, independent).uncertainty.missing
+
+
+def test_aboa_centred_levels():
+    # Mäkinen (2010), Table 1. Eliminate each offset by centring within sets.
+    blocks = []
+    for heights, gravity in [
+        ([0.047, 0.982], [0, -398]),
+        ([0.047, 0.982], [0, -396.4]),
+        ([0.047, 0.982], [0, -402.1]),
+        ([0.049, 0.788, 1.311], [0, -312.9, -527]),
+        ([0.049, 0.788, 1.311], [0, -311.5, -524]),
+    ]:
+        block = np.column_stack([heights, np.square(heights), gravity])
+        blocks.append(block - block.mean(axis=0))
+    x, y = np.vstack(blocks)[:, :2], np.vstack(blocks)[:, 2]
+    beta = np.linalg.lstsq(x, y, rcond=None)[0]
+    covariance = np.linalg.inv(x.T @ x) * np.sum((y - x @ beta) ** 2) / 5
+
+    raw = pd.read_csv(
+        Path(__file__).parents[3] / "examples/vgfit/makinen2010_table1.csv"
+    )
+    rows = pd.DataFrame(
+        dict(
+            runn=raw.set_id,
+            level_1=1000 * raw.lower_height_m,
+            level_2=1000 * raw.upper_height_m,
+            delta_g=raw.gravity_difference_ugal,
+        )
+    ).drop(index=[5, 8])
+    for direction in (1, -1):
+        result = fit_vertical_survey(rows, station="Aboa", height_datum="marker")
+        assert result.dof == 5
+        # Dense solver roundoff in µGal and µGal² for the same seven contrasts.
+        assert_allclose(result.amplitudes.nominal.magnitude, beta, rtol=0, atol=1e-9)
+        assert_allclose(
+            result.amplitudes.covariance(result.amplitudes).magnitude,
+            covariance,
+            rtol=0,
+            atol=1e-9,
+        )
+        change = result.difference(0.05 * u.m, 1.2 * u.m)
+        assert_allclose(
+            change.nominal.magnitude, [1.15, 1.4375] @ beta, rtol=0, atol=1e-9
+        )
+        if direction == 1:
+            residuals = result.table.residual_ugal
+            rows = rows.assign(
+                level_1=rows.level_2, level_2=rows.level_1, delta_g=-rows.delta_g
+            )
+        else:
+            assert_allclose(result.table.residual_ugal, -residuals, rtol=0, atol=1e-9)

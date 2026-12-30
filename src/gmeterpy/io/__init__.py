@@ -12,6 +12,7 @@ _EXPORTS = {
     "read_blq": "blq",
     "read_prolet": "prolet",
     "read_tsf": "tsoft",
+    "read_vertical_ties": "vertical",
     "replay_marks": "gravity",
     "resources": "resources",
     "write_blq": "blq",

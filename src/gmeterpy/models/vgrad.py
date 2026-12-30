@@ -74,6 +74,38 @@ class VerticalGravityProfile:
                 raise ValueError("Expected an increasing finite height range in metres")
             object.__setattr__(self, "height_range", (low, high))
 
+    def curvature(self, height):
+        """Evaluate the nominal curvature of downward gravity.
+
+        Parameters
+        ----------
+        height : float or array_like
+            Upward height in metres relative to the profile datum.
+
+        Returns
+        -------
+        float or numpy.ndarray
+            Derivative of order 2 in µGal/m², with the input shape.
+            As with difference, coverage is unchecked.
+        """
+        return np.polynomial.Polynomial(self.coefficients).deriv(2)(height)
+
+    def gradient(self, height):
+        """Evaluate the nominal gradient of downward gravity.
+
+        Parameters
+        ----------
+        height : float or array_like
+            Upward height in metres relative to the profile datum.
+
+        Returns
+        -------
+        float or numpy.ndarray
+            Derivative of order 1 in µGal/m, with the input shape.
+            As with difference, coverage is unchecked.
+        """
+        return np.polynomial.Polynomial(self.coefficients).deriv(1)(height)
+
     def difference(self, source, target):
         """Return the signed gravity change between two levels.
 
