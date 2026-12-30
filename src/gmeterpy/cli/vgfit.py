@@ -15,7 +15,7 @@ from gmeterpy.analysis import (
     review_vertical_survey,
     validate_vertical_survey,
 )
-from gmeterpy.io import read_vertical_ties
+from gmeterpy.io import read_vertical_covariance, read_vertical_ties
 from gmeterpy.models.vgrad import (
     polynomial_vgg_correction,
     polynomial_vgg_correction_uncertainty,
@@ -49,6 +49,19 @@ def main():
         action="append",
         metavar="FIELD=HEADER",
         help="Map runn, level_1, level_2, delta_g, campaign_id, station or tie_id",
+    )
+    weighting = parser.add_mutually_exclusive_group()
+    weighting.add_argument(
+        "--level-covariance",
+        type=Path,
+        metavar="JSON",
+        help="Shared levels, keys [run, height_mm] and covariance_ugal2",
+    )
+    weighting.add_argument(
+        "--tie-covariance",
+        type=Path,
+        metavar="JSON",
+        help="Measured differences, keys in tie ID order and covariance_ugal2",
     )
     parser.add_argument("--height-unit", choices=["mm", "cm", "m"])
     parser.add_argument("--gravity-unit", choices=["uGal", "mGal"])
@@ -164,6 +177,18 @@ def _review(args):
         gravity_unit=args.gravity_unit or "uGal",
     )
     station = args.name or (rows.station.iloc[0] if "station" in rows else path.stem)
+    weights = {}
+    provenance = {}
+    if args.level_covariance or args.tie_covariance:
+        kind = "level" if args.level_covariance else "tie"
+        filename = args.level_covariance or args.tie_covariance
+        raw = filename.read_bytes()
+        weights[kind + "_covariance"] = read_vertical_covariance(
+            BytesIO(raw), kind=kind
+        )
+        provenance = dict(
+            kind=kind, file=filename.name, sha256=hashlib.sha256(raw).hexdigest()
+        )
     if args.check:
         if any(
             (
@@ -185,7 +210,11 @@ def _review(args):
                 "--check cannot be combined with fit or file output options"
             )
         result = validate_vertical_survey(
-            rows, station=station, height_datum=args.datum or "mark", degree=args.degree
+            rows,
+            station=station,
+            height_datum=args.datum or "mark",
+            degree=args.degree,
+            **weights,
         )
         print("Valid survey (no fit)")
         for key, value in result.items():
@@ -201,6 +230,7 @@ def _review(args):
         compare=args.compare,
         omissions=args.loso or args.interval is not None,
         allow_extrapolation=args.allow_extrapolation,
+        **weights,
     )
     graph = review.graph
     report = review.report(
@@ -210,9 +240,12 @@ def _review(args):
     )
     report.update(
         input=path.name,
+        covariance_input=provenance,
         sha256=hashlib.sha256(payload).hexdigest(),
         **rows.attrs,
-        graph=json.loads(
+        graph=[]
+        if graph.empty
+        else json.loads(
             rows.join(graph)
             .reset_index()
             .to_json(orient="records", double_precision=15)
@@ -224,15 +257,21 @@ def _review(args):
         f"Directed differences | {report['estimator']} | {report['weighting']}",
         "Amplitudes (µGal) in ascending powers of h / 1 m",
         str(report["amplitudes_ugal"]),
-        f"Level scatter (µGal) {report['level_std_ugal']}",
+        f"Covariance {provenance['file']} SHA256 {provenance['sha256']}"
+        if weights
+        else f"Level scatter (µGal) {report['level_std_ugal']}",
         f"Measured heights (m) {report['height_range_m']}",
-        f"Redundant derived ties {rows.index[~graph.tree_edge].tolist()}",
+        f"Redundant derived ties {rows.index[~graph.tree_edge].tolist()}"
+        if not graph.empty
+        else "All measured ties retained",
     ]
     lines.extend(_interval_lines(report))
-    if graph.components.max() > 1:
+    if not graph.empty and graph.components.max() > 1:
         lines.append("Disconnected levels within sets. See component counts below.")
     tables = {
-        "Sets": review.fit.set_diagnostics.join(
+        "Sets": review.fit.set_diagnostics
+        if graph.empty
+        else review.fit.set_diagnostics.join(
             graph.components.groupby(rows.runn).first()
         ),
         "Transfers": review.transfers,

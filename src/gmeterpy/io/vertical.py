@@ -97,3 +97,103 @@ def read_vertical_ties(path, *, columns=None, height_unit=None, gravity_unit="uG
         columns=mapping, height_unit=height_unit or "mm", gravity_unit=gravity_unit
     )
     return rows
+
+
+def read_vertical_covariance(path, *, kind):
+    """Read a labelled covariance matrix for a vertical survey.
+
+    Parameters
+    ----------
+    path : path-like or file-like
+        UTF-8 JSON with keys and covariance_ugal2. Keys specify both
+        matrix axes in order. Values are covariances in µGal² regardless
+        of the survey CSV units. Standard errors are never inferred.
+    kind : {'level', 'tie'}
+        For levels, each key is [run, height_mm] or
+        [[campaign, run], height_mm] with string identifiers and numeric
+        upward heights in millimetres. For ties use string tie IDs or
+        one-based integer record numbers when no IDs were supplied.
+
+    Returns
+    -------
+    pandas.DataFrame
+        Symmetric covariance in µGal² with unique, matching axes.
+        Survey validation checks correspondence with the observations.
+
+    Raises
+    ------
+    ValueError
+        For invalid labels, shape, nonfinite entries, asymmetry or
+        negative eigenvalues beyond numerical roundoff.
+
+    Examples
+    --------
+    >>> from io import StringIO
+    >>> data = StringIO('{"keys":["A","B"],"covariance_ugal2":[[4,1],[1,2]]}')
+    >>> float(read_vertical_covariance(data, kind="tie").at["A","B"])
+    1.0
+    """
+    import json
+    from pathlib import Path
+
+    if kind not in ("level", "tie"):
+        raise ValueError("Expected level or tie covariance")
+    raw = path.read() if hasattr(path, "read") else Path(path).read_bytes()
+    data = json.loads(raw)
+    if not isinstance(data, dict) or set(data) != {"keys", "covariance_ugal2"}:
+        raise ValueError("Supply keys and covariance_ugal2")
+    keys = data["keys"]
+    if not isinstance(keys, list) or not keys:
+        raise ValueError("Supply a nonempty list of covariance keys")
+
+    def identifier(value):
+        return isinstance(value, str) and bool(value.strip())
+
+    def number(value):
+        return type(value) in (int, float)
+
+    labels = []
+    for key in keys:
+        if kind == "tie":
+            if not (identifier(key) or (type(key) is int and key > 0)):
+                raise ValueError("Expected tie ID or positive record number")
+            labels.append(key)
+        else:
+            if (
+                not isinstance(key, list)
+                or len(key) != 2
+                or not number(key[1])
+                or not np.isfinite(float(key[1]))
+            ):
+                raise ValueError("Expected [run, height_mm] level key")
+            run, height = key
+            if isinstance(run, list) and len(run) == 2 and all(map(identifier, run)):
+                run = tuple(run)
+            elif not identifier(run):
+                raise ValueError("Expected run or [campaign, run]")
+            labels.append((run, float(height)))
+    if len(set(labels)) != len(labels):
+        raise ValueError("Duplicate covariance key")
+    values = data["covariance_ugal2"]
+    n = len(keys)
+    if (
+        not isinstance(values, list)
+        or len(values) != n
+        or any(
+            not isinstance(row, list) or len(row) != n or not all(map(number, row))
+            for row in values
+        )
+    ):
+        raise ValueError("Expected a square numeric covariance matching the keys")
+    matrix = np.asarray(values, dtype=float)
+    if not np.isfinite(matrix).all() or not np.array_equal(matrix, matrix.T):
+        raise ValueError("Expected a finite symmetric covariance")
+    # Backward error for a dense symmetric eigensolve scales with n and norm.
+    eigenvalues = np.linalg.eigvalsh(matrix)
+    if (
+        np.any(matrix.diagonal() < 0)
+        or eigenvalues[0] < -n * np.finfo(float).eps * abs(eigenvalues).max()
+    ):
+        raise ValueError("Expected positive semidefinite covariance")
+    index = pd.Index(labels, tupleize_cols=False)
+    return pd.DataFrame(matrix, index=index, columns=index)
