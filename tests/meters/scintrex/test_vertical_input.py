@@ -199,3 +199,67 @@ def test_exclusion_requires_complete_covariance(tmp_path, monkeypatch, capsys):
     with pytest.raises(SystemExit):
         run(monkeypatch, SOCHI, "--check", "-x", "1", "--tie-covariance", path)
     assert "complete input" in capsys.readouterr().err
+
+
+def test_field_csv(monkeypatch, capsys, tmp_path):
+    from gmeterpy.io import read_vertical_ties
+
+    path = tmp_path / "survey.csv"
+    path.write_bytes(
+        (
+            '  # header "note\nstation;runn;level_1;level_2;delta_g;meter\n'
+            'ЖД;01;0;0,5;-150,2;"CG-5 #0443; A"\n'
+            '# comment\nЖД;02;0;1;-300,1;"first\n# second"\n'
+        ).encode("cp1251")
+    )
+    rows = read_vertical_ties(
+        path,
+        encoding="cp1251",
+        delimiter=";",
+        decimal=",",
+        comment="#",
+        height_unit="m",
+    )
+    assert rows.level_2.tolist() == [500, 1000]
+    assert rows.raw_delta_g.tolist() == ["-150,2", "-300,1"]
+    assert rows.raw_meter.tolist() == ["CG-5 #0443; A", "first\n# second"]
+    assert rows.runn.tolist() == ["01", "02"]
+    assert rows.source_record.tolist() == [1, 2]
+    run(
+        monkeypatch,
+        path,
+        "--check",
+        "-d",
+        1,
+        "--delimiter",
+        ";",
+        "--decimal",
+        ",",
+        "--encoding",
+        "cp1251",
+        "--comment",
+        "#",
+        "--height-unit",
+        "m",
+    )
+    assert "ЖД" in capsys.readouterr().out
+
+
+def test_tab_and_bom(tmp_path, monkeypatch, capsys):
+    path = tmp_path / "field.tsv"
+    path.write_bytes(
+        SOCHI.read_bytes().replace(b",", b"\t").decode().encode("utf-8-sig")
+    )
+    run(monkeypatch, path, "--check", "--delimiter", "tab")
+    assert "records 9" in capsys.readouterr().out
+    with pytest.raises(SystemExit):
+        run(
+            monkeypatch,
+            path,
+            "--check",
+            "--delimiter",
+            "tab",
+            "--encoding",
+            "no-such-encoding",
+        )
+    assert "Unknown CSV encoding" in capsys.readouterr().err

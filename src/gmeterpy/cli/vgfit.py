@@ -73,6 +73,14 @@ def main():
         metavar="JSON",
         help="Measured differences, keys in tie ID order and covariance_ugal2",
     )
+    parser.add_argument("--delimiter", help="Field separator (default comma), or tab")
+    parser.add_argument(
+        "--decimal", choices=[".", ","], help="Decimal mark for numeric fields"
+    )
+    parser.add_argument("--encoding", help="Survey encoding (default UTF-8)")
+    parser.add_argument(
+        "--comment", help="Skip whole lines beginning with this character"
+    )
     parser.add_argument("--height-unit", choices=["mm", "cm", "m"])
     parser.add_argument("--gravity-unit", choices=["uGal", "mGal"])
     parser.add_argument(
@@ -240,6 +248,14 @@ def _review(args):
         columns=mapping or None,
         height_unit=args.height_unit,
         gravity_unit=args.gravity_unit or "uGal",
+        delimiter="\t"
+        if args.delimiter == "tab"
+        else args.delimiter
+        if args.delimiter is not None
+        else ",",
+        decimal=args.decimal or ".",
+        encoding=args.encoding or "utf-8",
+        comment=args.comment,
     )
     station = args.name or (rows.station.iloc[0] if "station" in rows else path.stem)
     if "station" in rows and not rows.station.eq(station).all():

@@ -1,10 +1,62 @@
 """CSV input for vertical gravity differences."""
 
+import csv
+from itertools import chain
+from pathlib import Path
+
 import numpy as np
 import pandas as pd
 
 
-def read_vertical_ties(path, *, columns=None, height_unit=None, gravity_unit="uGal"):
+def _records(path, delimiter, encoding, comment):
+    """Skip only whole comment records, preserving quoted multiline fields."""
+    if (
+        len(delimiter) != 1
+        or delimiter in '"\r\n'
+        or (
+            comment is not None
+            and (len(comment) != 1 or comment in (delimiter, '"', "\n", "\r"))
+        )
+    ):
+        raise ValueError("Use distinct single characters for delimiter and comment")
+    payload = path.read() if hasattr(path, "read") else Path(path).read_bytes()
+    try:
+        text = payload.decode(encoding) if isinstance(payload, bytes) else payload
+    except LookupError as exc:
+        raise ValueError(f"Unknown CSV encoding {encoding}") from exc
+    lines = text.removeprefix("\ufeff").splitlines(keepends=True)
+    remaining = iter(enumerate(lines, 1))
+    header = None
+    records = []
+
+    try:
+        for number, line in remaining:
+            if not line.strip() or (comment and line.lstrip().startswith(comment)):
+                continue
+            source = chain([line], (value for _, value in remaining))
+            row = next(csv.reader(source, delimiter=delimiter, strict=True))
+            if header is None:
+                header = [field.strip() for field in row]
+            elif len(row) != len(header):
+                raise ValueError(f"Wrong number of fields at line {number}")
+            else:
+                records.append(row)
+    except csv.Error as exc:
+        raise ValueError(f"Invalid CSV near record {len(records) + 1}") from exc
+    return pd.DataFrame(records, columns=header)
+
+
+def read_vertical_ties(
+    path,
+    *,
+    columns=None,
+    height_unit=None,
+    gravity_unit="uGal",
+    delimiter=",",
+    decimal=".",
+    encoding="utf-8",
+    comment=None,
+):
     """Read directed differences without discarding redundant observations.
 
     Parameters
@@ -19,6 +71,16 @@ def read_vertical_ties(path, *, columns=None, height_unit=None, gravity_unit="uG
         Defaults to metres for Aboa headers and millimetres otherwise.
     gravity_unit : {'uGal', 'mGal'}, optional
         Unit of downward gravity at the second level minus the first.
+    delimiter : str, optional
+        One field separator, default comma. Quote fields containing it.
+    decimal : {'.', ','}, optional
+        Decimal mark for heights and differences only, default point.
+    encoding : str, optional
+        Encoding for binary input, default UTF-8. A leading BOM is removed.
+    comment : str, optional
+        Single character marking whole comment lines after leading spaces.
+        By default no comments are skipped. Data record numbers exclude
+        comments, the header and blank lines.
 
     Returns
     -------
@@ -40,10 +102,9 @@ def read_vertical_ties(path, *, columns=None, height_unit=None, gravity_unit="uG
     >>> rows.runn.iloc[0]
     '01'
     """
-    # Read the header as data so duplicate column names cannot be silently renamed.
-    data = pd.read_csv(path, header=None, dtype=str, keep_default_na=False)
-    raw = data.iloc[1:].copy()
-    raw.columns = data.iloc[0].str.strip()
+    if decimal not in (".", ","):
+        raise ValueError("Expected decimal point or comma")
+    raw = _records(path, delimiter, encoding, comment)
     if not raw.columns.is_unique or "" in raw.columns:
         raise ValueError("Expected distinct nonempty survey headers")
     aboa = {
@@ -87,14 +148,25 @@ def read_vertical_ties(path, *, columns=None, height_unit=None, gravity_unit="uG
         ("level_2", scale),
         ("delta_g", 1000 if gravity_unit == "mGal" else 1),
     ):
-        rows[key] = pd.to_numeric(rows[key]) * factor
+        values = rows[key]
+        if decimal == ",":
+            if values.str.contains(".", regex=False).any():
+                raise ValueError(f"Expected decimal comma in {key}")
+            values = values.str.replace(",", ".", regex=False)
+        rows[key] = pd.to_numeric(values).astype(float) * factor
         if not np.isfinite(rows[key]).all():
             raise ValueError(f"Expected finite {key}")
     rows.index = pd.Index(rows.get("tie_id", rows.source_record), name="observation")
     if not rows.index.is_unique:
         raise ValueError("Duplicate tie ID")
     rows.attrs.update(
-        columns=mapping, height_unit=height_unit or "mm", gravity_unit=gravity_unit
+        columns=mapping,
+        height_unit=height_unit or "mm",
+        gravity_unit=gravity_unit,
+        delimiter=delimiter,
+        decimal=decimal,
+        encoding=encoding,
+        comment=comment,
     )
     return rows
 
@@ -134,7 +206,6 @@ def read_vertical_covariance(path, *, kind):
     1.0
     """
     import json
-    from pathlib import Path
 
     if kind not in ("level", "tie"):
         raise ValueError("Expected level or tie covariance")
