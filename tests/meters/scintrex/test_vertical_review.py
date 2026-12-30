@@ -117,3 +117,31 @@ def test_correlated_refit_and_interior_peak():
     assert review.omissions.iloc[0].a1_std_ugal == pytest.approx(
         check.amplitudes.uncertainty.std.magnitude[0]
     )
+
+
+def test_report_and_figure():
+    import json
+
+    import matplotlib.pyplot as plt
+
+    from gmeterpy.analysis import review_vertical_survey
+
+    rows = read_vertical_ties(EXAMPLES / "makinen2010_table1.csv")
+    review = review_vertical_survey(
+        rows[vertical_closures(rows).tree_edge],
+        station="Aboa",
+        height_datum="marker",
+        compare=True,
+    )
+    report = json.loads(json.dumps(review.report(), allow_nan=False))
+    assert report["sets"][0]["runn"] == ["1994", "1"]
+    assert len(report["held_out"]) == 7
+    assert report["comparison"][1]["predicted"] == 7
+    assert report["ties"][0]["observation_id"] == 1
+    figure = review.plot(highlight=("1994", "1"))
+    figure.canvas.draw()
+    assert len(figure.axes) == 2
+    assert len(figure.axes[1].collections[0].get_offsets()) == 7
+    plt.close(figure)
+    with pytest.raises(ValueError, match="Unknown"):
+        review.plot(highlight="missing")

@@ -27,6 +27,109 @@ class VerticalReview:
     predictions: pd.DataFrame
     comparison: pd.DataFrame
 
+    def report(self):
+        """Collect fit results and review tables for JSON serialisation.
+
+        Returns
+        -------
+        dict
+            Nominal amplitudes in µGal for powers of h / 1 m starting
+            at one, their covariance in µGal² and labelled diagnostics.
+            Missing values are null. This summary cannot restore sources.
+        """
+        import json
+
+        def records(table):
+            # Preserve integer and tuple IDs and map missing fields to null.
+            return json.loads(table.to_json(orient="records", double_precision=15))
+
+        fit = self.fit
+
+        def keyed(table):
+            return records(table.rename_axis("observation_id").reset_index())
+
+        return dict(
+            station=fit.profile.station,
+            height_datum=fit.profile.height_datum,
+            height_range_m=list(fit.profile.height_range),
+            dof=int(fit.dof),
+            degree=int(fit.amplitudes.nominal.size),
+            amplitudes_ugal=fit.amplitudes.nominal.magnitude.tolist(),
+            covariance_ugal2=fit.amplitudes.covariance(
+                fit.amplitudes
+            ).magnitude.tolist(),
+            level_std_ugal=None
+            if fit.level_std is None
+            else float(fit.level_std.magnitude),
+            estimator="Huber" if fit.huber is not None else "least squares",
+            ties=keyed(fit.diagnostics),
+            sets=records(fit.set_diagnostics.reset_index()),
+            transfers=records(self.transfers),
+            omissions=records(self.omissions),
+            held_out=keyed(self.predictions),
+            comparison=records(self.comparison),
+        )
+
+    def plot(self, *, highlight=None):
+        """Plot the fitted change from the lowest level and tie residuals.
+
+        Parameters
+        ----------
+        highlight : optional
+            Run identifier as stored in the input, including the campaign
+            where present. Highlight its residuals in orange.
+
+        Returns
+        -------
+        matplotlib.figure.Figure
+            Profile with pointwise ±1 standard uncertainty at fixed
+            heights and observed minus fitted residuals in input order.
+            The caller controls display and saving.
+
+        Raises
+        ------
+        ValueError
+            If the requested set is absent.
+        """
+        import matplotlib.pyplot as plt
+
+        fit = self.fit
+        rows = fit.table
+        if highlight is not None and highlight not in set(rows.runn):
+            raise ValueError("Unknown measurement set")
+        low, high = fit.profile.height_range
+        h = np.linspace(low, high, 201)
+        design = np.vander(h, fit.amplitudes.nominal.size + 1, increasing=True)[:, 1:]
+        contrast = design - design[0]
+        covariance = fit.amplitudes.covariance(fit.amplitudes).magnitude
+        std = np.sqrt(np.maximum(0, np.sum((contrast @ covariance) * contrast, axis=1)))
+        y = fit.profile.difference(low, h)
+
+        fig, (profile, residual) = plt.subplots(
+            1, 2, figsize=(10, 4), layout="constrained"
+        )
+        fig.suptitle(fit.profile.station)
+        profile.plot(h, y, color="C0")
+        profile.fill_between(
+            h, y - std, y + std, alpha=0.25, label="±1 standard uncertainty"
+        )
+        profile.set(
+            xlabel=f"Height above {fit.profile.height_datum} (m)",
+            ylabel=f"Gravity change from {low:g} m (µGal)",
+        )
+        profile.legend()
+        residual.axhline(0, color="0.6", linewidth=0.8)
+        residual.scatter(
+            np.arange(len(rows)),
+            rows.residual_ugal,
+            c=["C1" if key == highlight else "C0" for key in rows.runn],
+        )
+        residual.set_xticks(
+            np.arange(len(rows)), list(map(str, rows.index)), rotation=60
+        )
+        residual.set(xlabel="Tie ID", ylabel="Observed minus fitted (µGal)")
+        return fig
+
 
 def _subset(rows, options):
     options = options.copy()
