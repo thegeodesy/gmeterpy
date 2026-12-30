@@ -98,3 +98,37 @@ def test_mean_and_range(quadratic):
         quadratic.mean_gradient(1 * u.m, 100 * u.cm)
     with pytest.raises(ValueError, match="range"):
         quadratic.mean_gradient(-1 * u.m, 1 * u.m)
+
+
+def test_secant_signed_uncertainty(quadratic, sochi_fit):
+    from thegeodesy.metrology import Quantity
+
+    from gmeterpy.models import VerticalGravityProfile
+
+    offset = Quantity(0.0 * u.mm, uncertainty=2)
+    departure, mid = quadratic.max_secant_departure(offset, offset + 1 * u.m)
+    assert_allclose(
+        [departure.nominal.m_as(u.uGal), departure.uncertainty.std.magnitude],
+        [-3, np.sqrt(0.5)],
+        rtol=0,
+        atol=1e-10,
+    )
+    assert mid.uncertainty.std.m_as(u.mm) == pytest.approx(2)
+    assert_allclose(
+        sochi_fit.profile.max_secant_departure(0.258, 1.293),
+        [-3.0124395466, 0.7755],
+        rtol=0,
+        atol=1e-10,
+    )
+    # For h³ on [0,1] the chord is h and the stationary point is 1/sqrt(3).
+    profile = VerticalGravityProfile(
+        (981000000, -300, 0, 1), station="A", height_datum="mark"
+    )
+    assert_allclose(
+        profile.max_secant_departure(0, 1),
+        [-2 / (3 * np.sqrt(3)), 1 / np.sqrt(3)],
+        rtol=0,
+        atol=1e-12,
+    )
+    with pytest.raises(ValueError, match="increasing"):
+        quadratic.max_secant_departure(1 * u.m, 0 * u.m)

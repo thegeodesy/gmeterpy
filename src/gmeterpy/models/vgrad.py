@@ -150,6 +150,47 @@ class VerticalGravityProfile:
         values = self.gradient(heights)
         return float(values.min()), float(values.max())
 
+    def max_secant_departure(self, lower, upper):
+        """Locate the largest absolute departure from the endpoint chord.
+
+        Parameters
+        ----------
+        lower, upper : float
+            Increasing heights in metres. Coverage is unchecked.
+
+        Returns
+        -------
+        departure, height : tuple of float
+            Signed profile minus chord in µGal and its height in metres.
+            A straight line returns zero at the midpoint.
+
+        Raises
+        ------
+        ValueError
+            For nonfinite or unordered limits.
+        """
+        if not np.isfinite([lower, upper]).all() or lower >= upper:
+            raise ValueError("Expected increasing finite heights")
+        midpoint = (lower + upper) / 2
+        if len(self.coefficients) <= 3:
+            return -float(self.curvature(midpoint)) * (upper - lower) ** 2 / 8, midpoint
+
+        # Constant and linear terms cancel identically in profile minus chord.
+        polynomial = np.polynomial.Polynomial((0.0, 0.0, *self.coefficients[2:]))
+        slope = (polynomial(upper) - polynomial(lower)) / (upper - lower)
+        roots = (polynomial.deriv() - slope).roots()
+        heights = [
+            midpoint,
+            *(r.real for r in roots if r.imag == 0 and lower < r.real < upper),
+        ]
+        departures = (
+            polynomial(heights)
+            - polynomial(lower)
+            - slope * (np.asarray(heights) - lower)
+        )
+        index = np.argmax(np.abs(departures))
+        return float(departures[index]), float(heights[index])
+
     def gradient(self, height):
         """Evaluate the nominal gradient of downward gravity.
 

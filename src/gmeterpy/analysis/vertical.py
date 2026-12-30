@@ -155,6 +155,40 @@ class VerticalSurveyFit:
         ]
         return tuple(sorted(values, key=lambda g: g.nominal.magnitude))
 
+    def max_secant_departure(
+        self, lower=None, upper=None, *, allow_extrapolation=False
+    ):
+        """Find the largest absolute departure from a constant mean gradient.
+
+        Parameters
+        ----------
+        lower, upper : pint.Quantity or thegeodesy.metrology.Quantity, optional
+            Increasing upward lengths. Defaults to the measured interval.
+        allow_extrapolation : bool, optional
+            Permit limits outside coverage, default False.
+
+        Returns
+        -------
+        departure, height : tuple of thegeodesy.metrology.Quantity
+            Signed profile minus chord in µGal and midpoint in metres.
+            Uncertainty applies to the signed departure. A linear profile
+            coincides with its chord throughout the interval.
+
+        Raises
+        ------
+        ValueError
+            For invalid, unordered or uncovered limits.
+
+        Notes
+        -----
+        For a quadratic with coefficient c, the departure at height h is
+        c (h - lower) (h - upper). Its magnitude peaks at the midpoint.
+        """
+        x, y = self._interval(lower, upper, allow_extrapolation)
+        span = y - x
+        departure = -self.curvature() * span * span / 8
+        return departure, (x + y) / 2
+
     def curvature(self):
         """Return the constant second derivative of the fitted profile.
 
