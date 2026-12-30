@@ -40,3 +40,32 @@ def test_aboa_graph():
     )
     assert fit.dof == 5
     assert fit.difference(0.1 * u.m, 1 * u.m).nominal.magnitude < 0
+
+
+@pytest.mark.parametrize("degree", [1, 2])
+def test_profile_review(degree):
+    rows = read_vertical_ties(EXAMPLES / "sochi.csv")
+    fit = fit_vertical_survey(rows, station="Sochi", height_datum="mark", degree=degree)
+    h = np.array([0.7, 1.1])
+    gradient = fit.gradient(70 * u.cm)
+    assert fit.profile.gradient(h)[0] == pytest.approx(gradient.nominal.magnitude)
+    np.testing.assert_allclose(
+        fit.profile.curvature(h), fit.curvature().nominal.magnitude
+    )
+    # The midpoint rule integrates a linear gradient exactly, including its errors.
+    delta = fit.difference(0.4 * u.m, 1 * u.m) - gradient * (0.6 * u.m)
+    assert abs(delta.nominal.magnitude) < 1e-10
+    assert delta.uncertainty.std.magnitude < 1e-10
+    with pytest.raises(ValueError, match="range"):
+        fit.gradient(2 * u.m)
+    assert fit.set_diagnostics["count"].tolist() == [2] + [1] * 7
+    d = fit.diagnostics
+    np.testing.assert_allclose(
+        d.prediction_ugal,
+        fit.profile.difference(
+            rows.level_1.to_numpy() / 1000, rows.level_2.to_numpy() / 1000
+        ),
+        atol=1e-10,
+        rtol=0,
+    )
+    assert np.isfinite(d.standardised).all()

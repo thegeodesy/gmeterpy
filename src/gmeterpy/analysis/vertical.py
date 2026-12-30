@@ -58,6 +58,83 @@ class VerticalSurveyFit:
     _table: pd.DataFrame = field(repr=False)
     huber: analysis.HuberAdjustment | None = field(default=None, repr=False)
 
+    def gradient(self, height, *, allow_extrapolation=False):
+        """Predict the local gradient with shared coefficient effects.
+
+        Parameters
+        ----------
+        height : pint.Quantity or thegeodesy.metrology.Quantity
+            Scalar upward length above the profile datum.
+        allow_extrapolation : bool, optional
+            Permit heights outside survey coverage, default False.
+
+        Returns
+        -------
+        thegeodesy.metrology.Quantity
+            First derivative in µGal/m with first-order uncertainty.
+
+        Raises
+        ------
+        ValueError
+            For invalid heights or extrapolation without permission.
+        """
+        h = _height(height)
+        if not isinstance(allow_extrapolation, bool):
+            raise ValueError("Expected a Boolean extrapolation choice")
+        lo, hi = self.profile.height_range
+        if not allow_extrapolation and not lo <= h.nominal.magnitude <= hi:
+            raise ValueError("Outside measured height range")
+        return self.amplitudes[0] / u.m + self.curvature() * h
+
+    def curvature(self):
+        """Return the constant second derivative of the fitted profile.
+
+        Returns
+        -------
+        thegeodesy.metrology.Quantity
+            Curvature in µGal/m² with fitted uncertainty. A linear fit
+            constrains the curvature to zero.
+        """
+        if self.amplitudes.nominal.size == 1:
+            return Quantity.exact(0.0 * u.uGal / u.m**2)
+        return 2 * self.amplitudes[1] / u.m**2
+
+    @property
+    def diagnostics(self):
+        """Directed observations with predictions and residual uncertainties.
+
+        Returns
+        -------
+        pandas.DataFrame
+            Rows in input order. Observed minus fitted residuals and their
+            standard uncertainties are in µGal. Standardised residuals
+            are dimensionless and undefined for zero uncertainty.
+        """
+        table = self.table
+        table["prediction_ugal"] = table.delta_g.astype(float) - table.residual_ugal
+        std = self.residuals.uncertainty.std.m_as(u.uGal)
+        table["residual_std_ugal"] = std
+        table["standardised"] = table.residual_ugal / table.residual_std_ugal.where(
+            std > 0
+        )
+        return table
+
+    @property
+    def set_diagnostics(self):
+        """Summarise observed minus fitted differences by measurement set.
+
+        Returns
+        -------
+        pandas.DataFrame
+            Number of ties, RMS and largest absolute residual in µGal.
+            These descriptive statistics give each retained tie equal weight.
+        """
+        return self._table.groupby("runn", sort=False).residual_ugal.agg(
+            count="size",
+            rms_ugal=lambda r: np.sqrt(np.mean(r**2)),
+            max_abs_ugal=lambda r: r.abs().max(),
+        )
+
     @property
     def table(self):
         """Original directed ties and residuals in µGal, keyed by source index."""
