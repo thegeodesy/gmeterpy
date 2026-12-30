@@ -13,8 +13,9 @@ import pandas as pd
 from gmeterpy.analysis import (
     fit_floating_gravity,
     review_vertical_survey,
+    validate_vertical_survey,
 )
-from gmeterpy.io import read_vertical_ties
+from gmeterpy.io import read_vertical_covariance, read_vertical_ties
 from gmeterpy.models.vgrad import (
     polynomial_vgg_correction,
     polynomial_vgg_correction_uncertainty,
@@ -37,12 +38,48 @@ def main():
     )
     parser.add_argument("-n", "--name", help="Station name")
     parser.add_argument("-d", "--degree", type=int, default=2)
+    parser.add_argument(
+        "--check",
+        action="store_true",
+        help="Validate survey geometry and weights without fitting or writing files",
+    )
     parser.add_argument("--datum", help="Common height origin (default mark)")
     parser.add_argument(
         "--column",
         action="append",
         metavar="FIELD=HEADER",
         help="Map runn, level_1, level_2, delta_g, campaign_id, station or tie_id",
+    )
+    parser.add_argument(
+        "-x",
+        "--exclude",
+        action="append",
+        metavar="SET",
+        help="Exclude one complete set or campaign/set (repeatable)",
+    )
+    parser.add_argument(
+        "--reason", help="Record a reason for the requested set exclusions"
+    )
+    weighting = parser.add_mutually_exclusive_group()
+    weighting.add_argument(
+        "--level-covariance",
+        type=Path,
+        metavar="JSON",
+        help="Shared levels, keys [run, height_mm] and covariance_ugal2",
+    )
+    weighting.add_argument(
+        "--tie-covariance",
+        type=Path,
+        metavar="JSON",
+        help="Measured differences, keys in tie ID order and covariance_ugal2",
+    )
+    parser.add_argument("--delimiter", help="Field separator (default comma), or tab")
+    parser.add_argument(
+        "--decimal", choices=[".", ","], help="Decimal mark for numeric fields"
+    )
+    parser.add_argument("--encoding", help="Survey encoding (default UTF-8)")
+    parser.add_argument(
+        "--comment", help="Skip whole lines beginning with this character"
     )
     parser.add_argument("--height-unit", choices=["mm", "cm", "m"])
     parser.add_argument("--gravity-unit", choices=["uGal", "mGal"])
@@ -93,13 +130,31 @@ def main():
     parser.add_argument(
         "--highlight", help="Set or campaign/set to highlight in both panels"
     )
-    parser.add_argument("--json", action="store_true", help="Also write a JSON report")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--json", action="store_true", help="Also write a JSON report")
+    mode.add_argument(
+        "-s",
+        "--summary-only",
+        action="store_true",
+        help="Print a concise fit summary without files",
+    )
+    mode.add_argument(
+        "--json-stdout",
+        action="store_true",
+        help="Print one JSON object without files (also with --check)",
+    )
     parser.add_argument(
         "-o", "--output", type=Path, help="Output directory for directed adjustment"
     )
     args = parser.parse_args()
     if (args.input is None) == (args.survey is None):
         parser.error("Supply one positional CSV or -i FILE")
+    if (args.summary_only or args.json_stdout) and (args.output or args.highlight):
+        parser.error(
+            "Terminal-only output cannot be combined with --output or --highlight"
+        )
+    if args.summary_only and (args.check or args.residuals or args.loso):
+        parser.error("Use --json-stdout for validation, residuals or omission tables")
     try:
         if args.input and not any(
             v for k, v in vars(args).items() if k not in {"input", "degree", "name"}
@@ -121,11 +176,66 @@ def main():
             )
         else:
             _review(args)
-    except (ValueError, OSError, KeyError, np.linalg.LinAlgError) as exc:
+    except (ValueError, OSError, KeyError, OverflowError, np.linalg.LinAlgError) as exc:
         parser.error(str(exc))
 
 
-def _review(args):
+def _set_key(rows, label):
+    matches = [
+        r
+        for r in rows.runn.unique()
+        if ("/".join(r) if isinstance(r, tuple) else r) == label
+    ]
+    if len(matches) != 1:
+        raise ValueError(f"Unknown or ambiguous measurement set {label!r}")
+    return matches[0]
+
+
+def _exclude(rows, weights, labels, reason):
+    """Check complete source axes before taking covariance submatrices."""
+    if not labels:
+        if reason is not None:
+            raise ValueError("--reason requires --exclude")
+        return rows, weights, []
+    if len(set(labels)) != len(labels) or (reason is not None and not reason.strip()):
+        raise ValueError("Expected distinct exclusions and a nonempty reason")
+    excluded = []
+    runs = []
+    for label in labels:
+        run = _set_key(rows, label)
+        runs.append(run)
+        group = rows[rows.runn.isin([run])]
+        excluded.append(
+            dict(
+                set_id=run,
+                reason=reason,
+                observation_ids=group.index.tolist(),
+                source_records=group.source_record.tolist(),
+            )
+        )
+    retained = rows[~rows.runn.isin(runs)]
+    if retained.empty:
+        raise ValueError("Cannot exclude all measurement sets")
+
+    subset = {}
+    for key, block in weights.items():
+        if key == "level_covariance":
+            expected = {
+                (r.runn, h) for r in rows.itertuples() for h in (r.level_1, r.level_2)
+            }
+            keys = [k for k in block.index if k[0] not in runs]
+        else:
+            expected = set(rows.index)
+            keys = retained.index
+        if expected != set(block.index):
+            raise ValueError(
+                "Covariance keys must cover the complete input before exclusions"
+            )
+        subset[key] = block.reindex(index=keys, columns=keys)
+    return retained, subset, excluded
+
+
+def _read_survey(args):
     path = args.survey or args.input
     if path == Path("-"):
         payload = sys.stdin.buffer.read()
@@ -156,8 +266,74 @@ def _review(args):
         columns=mapping or None,
         height_unit=args.height_unit,
         gravity_unit=args.gravity_unit or "uGal",
+        delimiter={None: ",", "tab": "\t"}.get(args.delimiter, args.delimiter),
+        decimal=args.decimal or ".",
+        encoding=args.encoding or "utf-8",
+        comment=args.comment,
     )
     station = args.name or (rows.station.iloc[0] if "station" in rows else path.stem)
+    if "station" in rows and not rows.station.eq(station).all():
+        raise ValueError("Check station on every source row")
+    weights = {}
+    provenance = {}
+    if args.level_covariance or args.tie_covariance:
+        kind = "level" if args.level_covariance else "tie"
+        filename = args.level_covariance or args.tie_covariance
+        raw = filename.read_bytes()
+        weights[kind + "_covariance"] = read_vertical_covariance(
+            BytesIO(raw), kind=kind
+        )
+        provenance = dict(
+            kind=kind, file=filename.name, sha256=hashlib.sha256(raw).hexdigest()
+        )
+    rows, weights, exclusions = _exclude(rows, weights, args.exclude, args.reason)
+    metadata = dict(
+        input=path.name,
+        sha256=hashlib.sha256(payload).hexdigest(),
+        exclusions=exclusions,
+        covariance_input=provenance,
+        **rows.attrs,
+    )
+    return path, station, rows, weights, metadata
+
+
+def _review(args):
+    path, station, rows, weights, metadata = _read_survey(args)
+    if args.check:
+        if any(
+            (
+                args.output,
+                args.json,
+                args.interval,
+                args.gradient,
+                args.mean_gradient,
+                args.transfer,
+                args.destination is not None,
+                args.residuals,
+                args.highlight,
+                args.compare,
+                args.loso,
+                args.allow_extrapolation,
+            )
+        ):
+            raise ValueError(
+                "--check cannot be combined with fit or file output options"
+            )
+        result = validate_vertical_survey(
+            rows,
+            station=station,
+            height_datum=args.datum or "mark",
+            degree=args.degree,
+            **weights,
+        )
+        result.update(metadata, valid=True)
+        if args.json_stdout:
+            print(json.dumps(result, allow_nan=False))
+            return
+        print("Valid survey (no fit)")
+        for key, value in result.items():
+            print(key, value)
+        return
     review = review_vertical_survey(
         rows,
         station=station,
@@ -168,6 +344,7 @@ def _review(args):
         compare=args.compare,
         omissions=args.loso or args.interval is not None,
         allow_extrapolation=args.allow_extrapolation,
+        **weights,
     )
     graph = review.graph
     report = review.report(
@@ -176,30 +353,47 @@ def _review(args):
         destination=args.destination,
     )
     report.update(
-        input=path.name,
-        sha256=hashlib.sha256(payload).hexdigest(),
-        **rows.attrs,
-        graph=json.loads(
+        **metadata,
+        graph=[]
+        if graph.empty
+        else json.loads(
             rows.join(graph)
             .reset_index()
             .to_json(orient="records", double_precision=15)
         ),
     )
+    if args.json_stdout:
+        print(json.dumps(report, allow_nan=False))
+        return
+    if args.summary_only:
+        print(_summary(report))
+        return
+
+    exclusions = metadata["exclusions"]
+    provenance = metadata["covariance_input"]
     lines = [
         f"{station} | {report['height_datum']} | degree {args.degree} | {report['dof']} residual degrees of freedom",
         f"{path.name} SHA256 {report['sha256']}",
         f"Directed differences | {report['estimator']} | {report['weighting']}",
         "Amplitudes (µGal) in ascending powers of h / 1 m",
         str(report["amplitudes_ugal"]),
-        f"Level scatter (µGal) {report['level_std_ugal']}",
+        f"Covariance {provenance['file']} SHA256 {provenance['sha256']}"
+        if weights
+        else f"Level scatter (µGal) {report['level_std_ugal']}",
         f"Measured heights (m) {report['height_range_m']}",
-        f"Redundant derived ties {rows.index[~graph.tree_edge].tolist()}",
+        f"Redundant derived ties {rows.index[~graph.tree_edge].tolist()}"
+        if not graph.empty
+        else "All measured ties retained",
     ]
+    if exclusions:
+        lines.append("Excluded sets " + json.dumps(exclusions, ensure_ascii=False))
     lines.extend(_interval_lines(report))
-    if graph.components.max() > 1:
+    if not graph.empty and graph.components.max() > 1:
         lines.append("Disconnected levels within sets. See component counts below.")
     tables = {
-        "Sets": review.fit.set_diagnostics.join(
+        "Sets": review.fit.set_diagnostics
+        if graph.empty
+        else review.fit.set_diagnostics.join(
             graph.components.groupby(rows.runn).first()
         ),
         "Transfers": review.transfers,
@@ -231,16 +425,7 @@ def _review(args):
     for output in outputs:
         if output.exists():
             raise ValueError(f"Output exists: {output}. Choose another directory")
-    highlight = None
-    if args.highlight:
-        matches = [
-            r
-            for r in rows.runn.unique()
-            if ("/".join(r) if isinstance(r, tuple) else r) == args.highlight
-        ]
-        if len(matches) != 1:
-            raise ValueError("Unknown or ambiguous measurement set")
-        highlight = matches[0]
+    highlight = _set_key(rows, args.highlight) if args.highlight else None
     figure = review.plot(highlight=highlight)
     try:
         with outputs[0].open("x", encoding="utf-8") as stream:
@@ -256,6 +441,46 @@ def _review(args):
 
         plt.close(figure)
     print(text, end="")
+
+
+def _summary(report):
+    """Show fit, requested predictions and caveats without diagnostic tables."""
+    interval = report["interval"]
+    maximum = interval["maximum_transfer"]
+    lines = [
+        f"{report['station']} | {report['height_datum']} | degree {report['degree']} | {report['dof']} residual degrees of freedom",
+        f"Directed differences | {report['estimator']} | {report['weighting']}",
+        f"{len(report['ties'])} fitted ties in {len(report['sets'])} sets",
+        f"Amplitudes (µGal) {report['amplitudes_ugal']}",
+    ]
+    if report["exclusions"]:
+        lines.append(
+            "Excluded sets "
+            + json.dumps([item["set_id"] for item in report["exclusions"]])
+        )
+    if (
+        report["gradients"]
+        or report["mean_gradients"]
+        or "fixed_destination" in interval
+    ):
+        lines.extend(_interval_lines(report))
+    else:
+        flag = " (extrapolated)" if interval["extrapolated"] else ""
+        lines.append(
+            f"Maximum transfer standard uncertainty {maximum['std_ugal']:.6f} µGal over {interval['lower_m']:g} to {interval['upper_m']:g} m{flag}"
+        )
+    for row in report["transfers"]:
+        flag = " (extrapolated)" if row["extrapolated"] else ""
+        lines.append(
+            f"{row['source_m']:g} to {row['target_m']:g} m {row['change_ugal']:.6f} +/- {row['std_ugal']:.6f} µGal{flag}"
+        )
+    for row in report["comparison"]:
+        score = row["rms_ugal"]
+        value = "unavailable" if score is None else f"{score:.6f} µGal"
+        lines.append(
+            f"Degree {row['degree']} {report['score']} {value} ({row['extrapolated']} extrapolated, {len(row['failures'])} failed refits)"
+        )
+    return "\n".join(lines)
 
 
 def _interval_lines(report):

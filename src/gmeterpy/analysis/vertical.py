@@ -358,6 +358,71 @@ def _covariance(block, keys):
     return block.reindex(index=keys, columns=keys).to_numpy(dtype=float)
 
 
+def _vertical_inputs(
+    ties,
+    *,
+    station,
+    height_datum,
+    degree,
+    level_covariance=None,
+    tie_covariance=None,
+    huber=None,
+):
+    """Build the same labelled design and covariance for validation and fitting."""
+    station = _label(station, "station")
+    height_datum = _label(height_datum, "height datum")
+    if (
+        not isinstance(degree, Integral)
+        or isinstance(degree, bool)
+        or degree not in (1, 2)
+    ):
+        raise ValueError("Use degree 1 or 2")
+    cols = ["runn", "level_1", "level_2", "delta_g"]
+    if (
+        not isinstance(ties, pd.DataFrame)
+        or ties.empty
+        or not ties.index.is_unique
+        or not ties.columns.is_unique
+        or ties.index.to_frame(index=False).isna().any().any()
+        or not set(cols) <= set(ties)
+        or ties[cols].isna().any().any()
+        or ("station" in ties and not ties.station.eq(station).fillna(False).all())
+    ):
+        raise ValueError("Check tie IDs, runs, station and required columns")
+    if level_covariance is not None and tie_covariance is not None:
+        raise ValueError("Specify only one covariance")
+    estimate = level_covariance is None and tie_covariance is None
+    if huber is not None and estimate:
+        raise ValueError("Huber profile fitting requires a supplied covariance")
+    edges = ties[["level_1", "level_2"]].to_numpy(float)
+    if not np.isfinite(edges).all() or np.any(edges[:, 0] == edges[:, 1]):
+        raise ValueError("Expected distinct finite heights")
+    keys = list(
+        dict.fromkeys(
+            (run, h) for run, pair in zip(ties.runn, edges, strict=True) for h in pair
+        )
+    )
+    positions = {k: i for i, k in enumerate(keys)}
+    incidence = np.zeros((len(ties), len(keys)))
+    for row, (run, (start, end)) in enumerate(zip(ties.runn, edges, strict=True)):
+        incidence[row, positions[run, start]] = -1
+        incidence[row, positions[run, end]] = 1
+    h = np.array([k[1] for k in keys]) / 1000
+    design = incidence @ np.vander(h, degree + 1, increasing=True)[:, 1:]
+    y = ties.delta_g.to_numpy(float)
+    if tie_covariance is not None:
+        cov = _covariance(tie_covariance, ties.index)
+    else:
+        levels = (
+            np.eye(len(keys))
+            if level_covariance is None
+            else _covariance(level_covariance, keys)
+        )
+        Quantity(np.zeros(len(keys)), covariance=levels)
+        cov = incidence @ levels @ incidence.T
+    return station, height_datum, estimate, h, design, y, cov
+
+
 def fit_vertical_survey(
     ties,
     *,
@@ -423,57 +488,15 @@ def fit_vertical_survey(
     >>> round(float(fit.difference(0*u.m,50*u.cm).nominal.magnitude), 6)
     -150.0
     """
-    station = _label(station, "station")
-    height_datum = _label(height_datum, "height datum")
-    if (
-        not isinstance(degree, Integral)
-        or isinstance(degree, bool)
-        or degree not in (1, 2)
-    ):
-        raise ValueError("Use degree 1 or 2")
-    cols = ["runn", "level_1", "level_2", "delta_g"]
-    if (
-        not isinstance(ties, pd.DataFrame)
-        or ties.empty
-        or not ties.index.is_unique
-        or not ties.columns.is_unique
-        or ties.index.to_frame(index=False).isna().any().any()
-        or not set(cols) <= set(ties)
-        or ties[cols].isna().any().any()
-        or ("station" in ties and not ties.station.eq(station).fillna(False).all())
-    ):
-        raise ValueError("Check tie IDs, runs, station and required columns")
-    if level_covariance is not None and tie_covariance is not None:
-        raise ValueError("Specify only one covariance")
-    estimate = level_covariance is None and tie_covariance is None
-    if huber is not None and estimate:
-        raise ValueError("Huber profile fitting requires a supplied covariance")
-    edges = ties[["level_1", "level_2"]].to_numpy(float)
-    if not np.isfinite(edges).all() or np.any(edges[:, 0] == edges[:, 1]):
-        raise ValueError("Expected distinct finite heights")
-    keys = list(
-        dict.fromkeys(
-            (run, h) for run, pair in zip(ties.runn, edges, strict=True) for h in pair
-        )
+    station, height_datum, estimate, h, design, y, cov = _vertical_inputs(
+        ties,
+        station=station,
+        height_datum=height_datum,
+        degree=degree,
+        level_covariance=level_covariance,
+        tie_covariance=tie_covariance,
+        huber=huber,
     )
-    positions = {k: i for i, k in enumerate(keys)}
-    incidence = np.zeros((len(ties), len(keys)))
-    for row, (run, (start, end)) in enumerate(zip(ties.runn, edges, strict=True)):
-        incidence[row, positions[run, start]] = -1
-        incidence[row, positions[run, end]] = 1
-    h = np.array([k[1] for k in keys]) / 1000
-    design = incidence @ np.vander(h, degree + 1, increasing=True)[:, 1:]
-    y = ties.delta_g.to_numpy(float)
-    if tie_covariance is not None:
-        cov = _covariance(tie_covariance, ties.index)
-    else:
-        levels = (
-            np.eye(len(keys))
-            if level_covariance is None
-            else _covariance(level_covariance, keys)
-        )
-        Quantity(np.zeros(len(keys)), covariance=levels)
-        cov = incidence @ levels @ incidence.T
     values = Quantity(y * u.uGal, covariance=cov, name="vertical ties")
     data = ties.copy()
     if huber is None:

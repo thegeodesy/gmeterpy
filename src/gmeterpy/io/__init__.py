@@ -13,6 +13,7 @@ _EXPORTS = {
     "read_prolet": "prolet",
     "read_tsf": "tsoft",
     "read_vertical_ties": "vertical",
+    "read_vertical_covariance": "vertical",
     "replay_marks": "gravity",
     "resources": "resources",
     "write_blq": "blq",
