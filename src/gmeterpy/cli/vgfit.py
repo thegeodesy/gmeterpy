@@ -13,6 +13,7 @@ import pandas as pd
 from gmeterpy.analysis import (
     fit_floating_gravity,
     review_vertical_survey,
+    validate_vertical_survey,
 )
 from gmeterpy.io import read_vertical_ties
 from gmeterpy.models.vgrad import (
@@ -37,6 +38,11 @@ def main():
     )
     parser.add_argument("-n", "--name", help="Station name")
     parser.add_argument("-d", "--degree", type=int, default=2)
+    parser.add_argument(
+        "--check",
+        action="store_true",
+        help="Validate survey geometry and weights without fitting or writing files",
+    )
     parser.add_argument("--datum", help="Common height origin (default mark)")
     parser.add_argument(
         "--column",
@@ -158,6 +164,33 @@ def _review(args):
         gravity_unit=args.gravity_unit or "uGal",
     )
     station = args.name or (rows.station.iloc[0] if "station" in rows else path.stem)
+    if args.check:
+        if any(
+            (
+                args.output,
+                args.json,
+                args.interval,
+                args.gradient,
+                args.mean_gradient,
+                args.transfer,
+                args.destination is not None,
+                args.residuals,
+                args.highlight,
+                args.compare,
+                args.loso,
+                args.allow_extrapolation,
+            )
+        ):
+            raise ValueError(
+                "--check cannot be combined with fit or file output options"
+            )
+        result = validate_vertical_survey(
+            rows, station=station, height_datum=args.datum or "mark", degree=args.degree
+        )
+        print("Valid survey (no fit)")
+        for key, value in result.items():
+            print(key, value)
+        return
     review = review_vertical_survey(
         rows,
         station=station,

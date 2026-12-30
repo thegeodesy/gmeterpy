@@ -7,7 +7,12 @@ import numpy as np
 import pandas as pd
 from thegeodesy import analysis, u
 
-from .vertical import VerticalSurveyFit, _vertical_graph, fit_vertical_survey
+from .vertical import (
+    VerticalSurveyFit,
+    _vertical_graph,
+    _vertical_inputs,
+    fit_vertical_survey,
+)
 
 
 @dataclass(frozen=True)
@@ -350,6 +355,108 @@ def _transfer(fit, a, b):
     )
 
 
+def _prepare_review(ties, station, options):
+    """Select independent contrasts only for differences of shared levels."""
+    if "station" in ties and (
+        ties.station.isna().any() or not ties.station.eq(station).all()
+    ):
+        raise ValueError("Check station on every source row")
+    if options.get("tie_covariance") is None:
+        graph, levels = _vertical_graph(ties)
+        tolerance = (
+            32
+            * np.finfo(float).eps
+            * ties.delta_g.abs().groupby(ties.runn).transform("sum")
+        )
+        bad = graph.closure_ugal.abs() > tolerance
+        if bad.any():
+            raise ValueError(
+                f"Nonclosing derived ties {ties.index[bad].tolist()}. For independent ties supply tie_covariance"
+            )
+        ties = ties[graph.tree_edge]
+        weighting = (
+            "equal level variance"
+            if options.get("level_covariance") is None
+            else "level covariance"
+        )
+    else:
+        graph, levels = pd.DataFrame(), None
+        weighting = "tie covariance"
+    return ties, graph, levels, weighting
+
+
+def validate_vertical_survey(
+    ties, *, station, height_datum, degree=2, level_covariance=None, tie_covariance=None
+):
+    """Check whether directed ties support a vertical fit without estimating it.
+
+    Parameters
+    ----------
+    ties : pandas.DataFrame
+        Directed differences with the columns of fit_vertical_survey.
+    station, height_datum : str
+        Physical point and common upward height origin.
+    degree : {1, 2}, optional
+        Requested polynomial degree, default 2.
+    level_covariance, tie_covariance : pandas.DataFrame, optional
+        Known covariance in µGal² keyed by (run, mm) or tie ID. Supply
+        at most one. With neither, require residual degrees of freedom.
+
+    Returns
+    -------
+    dict
+        Counts, design rank, degrees of freedom, height coverage in metres,
+        weighting and IDs of redundant derived ties. No model is fitted.
+
+    Raises
+    ------
+    ValueError
+        For inconsistent observations, invalid covariance, rank loss or
+        missing redundancy when estimating scatter.
+
+    Examples
+    --------
+    >>> import pandas as pd
+    >>> rows = pd.DataFrame(dict(runn=[1,2],level_1=[0,0],
+    ...                          level_2=[1000,1000],delta_g=[-299,-301]))
+    >>> validate_vertical_survey(rows, station="A", height_datum="mark", degree=1)["dof"]
+    1
+    """
+    options = dict(level_covariance=level_covariance, tie_covariance=tie_covariance)
+    selected, graph, _, weighting = _prepare_review(ties, station, options)
+    station, datum, estimate, h, design, y, cov = _vertical_inputs(
+        selected, station=station, height_datum=height_datum, degree=degree, **options
+    )
+    if (
+        not np.isfinite(y).all()
+        or not np.isfinite(cov).all()
+        or not np.allclose(cov, cov.T, rtol=1e-12, atol=0)
+    ):
+        raise ValueError("Expected finite ties and finite symmetric covariance")
+    try:
+        factor = np.linalg.cholesky(cov)
+    except np.linalg.LinAlgError as exc:
+        raise ValueError("Expected positive definite tie covariance") from exc
+    rank = int(np.linalg.matrix_rank(np.linalg.solve(factor, design)))
+    if rank < degree:
+        raise ValueError("Insufficient rank for requested degree")
+    if estimate and len(selected) <= rank:
+        raise ValueError("Need redundant ties to estimate level scatter")
+    return dict(
+        station=station,
+        height_datum=datum,
+        degree=int(degree),
+        records=len(ties),
+        sets=ties.runn.nunique(),
+        retained=len(selected),
+        rank=rank,
+        dof=len(selected) - rank,
+        weighting=weighting,
+        height_range_m=[float(h.min()), float(h.max())],
+        redundant_ids=[] if graph.empty else graph.index[~graph.tree_edge].tolist(),
+    )
+
+
 def review_vertical_survey(
     ties,
     *,
@@ -420,31 +527,7 @@ def review_vertical_survey(
     """
     options.update(station=station, height_datum=height_datum)
     original = ties.copy()
-    if "station" in original and (
-        original.station.isna().any() or not original.station.eq(station).all()
-    ):
-        raise ValueError("Check station on every source row")
-    if options.get("tie_covariance") is None:
-        graph, levels = _vertical_graph(ties)
-        tolerance = (
-            32
-            * np.finfo(float).eps
-            * ties.delta_g.abs().groupby(ties.runn).transform("sum")
-        )
-        bad = graph.closure_ugal.abs() > tolerance
-        if bad.any():
-            raise ValueError(
-                f"Nonclosing derived ties {ties.index[bad].tolist()}. For independent ties supply tie_covariance"
-            )
-        ties = ties[graph.tree_edge]
-        weighting = (
-            "equal level variance"
-            if options.get("level_covariance") is None
-            else "level covariance"
-        )
-    else:
-        graph, levels = pd.DataFrame(), None
-        weighting = "tie covariance"
+    ties, graph, levels, weighting = _prepare_review(original, station, options)
     fit = fit_vertical_survey(ties, degree=degree, **options)
     low, high = fit.profile.height_range if interval is None else map(float, interval)
     pairs = [(float(a), float(b)) for a, b in transfers]
