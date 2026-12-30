@@ -132,3 +132,88 @@ def test_secant_signed_uncertainty(quadratic, sochi_fit):
     )
     with pytest.raises(ValueError, match="increasing"):
         quadratic.max_secant_departure(1 * u.m, 0 * u.m)
+
+
+def test_transfer_maxima(sochi_fit):
+    std, source, target = sochi_fit.max_transfer_uncertainty()
+    assert_allclose(
+        [std.m_as(u.uGal), source.m_as(u.m), target.m_as(u.m)],
+        [1.226957, 0.645918, 1.293],
+        atol=6e-5,
+        rtol=0,
+    )
+    with pytest.raises(ValueError, match="range"):
+        sochi_fit.max_transfer_uncertainty(destination=0 * u.cm)
+    std, source, target = sochi_fit.max_transfer_uncertainty(
+        destination=0 * u.cm, allow_extrapolation=True
+    )
+    assert_allclose(std.m_as(u.uGal), 2.278287, rtol=0, atol=5e-7)
+    assert source.m_as(u.m) == pytest.approx(0.8283885, abs=6e-5)
+    assert target.m_as(u.m) == 0
+
+
+def test_linear_interval_and_exact_heights():
+    from thegeodesy.metrology import Quantity
+
+    rows = pd.DataFrame(
+        dict(
+            runn=[1, 2], level_1=[0, 0], level_2=[1000, 1000], delta_g=[-299.0, -301.0]
+        )
+    )
+    fit = fit_vertical_survey(rows, station="A", height_datum="mark", degree=1)
+    std, x, y = fit.max_transfer_uncertainty(
+        10 * u.cm, 90 * u.cm, destination=0.25 * u.m
+    )
+    assert_allclose(
+        [std.m_as(u.uGal), x.m_as(u.m), y.m_as(u.m)],
+        [0.65, 0.9, 0.25],
+        rtol=0,
+        atol=1e-10,
+    )
+    assert fit.max_secant_departure()[0].nominal.magnitude == 0
+    assert fit.gradient_range()[0].nominal.magnitude == pytest.approx(-300)
+    with pytest.raises(ValueError, match="exact"):
+        fit.max_transfer_uncertainty(destination=Quantity(0.5 * u.m, uncertainty=0.01))
+
+
+def test_free_maximum_at_left_boundary(sochi_fit):
+    # Reflect the measured heights about 1 m. The interior maximiser
+    # must now pair with the low endpoint rather than the high endpoint.
+    rows = sochi_fit.table
+    mirrored = fit_vertical_survey(
+        rows.assign(level_1=2000 - rows.level_1, level_2=2000 - rows.level_2),
+        station="Sochi",
+        height_datum="reflected",
+    )
+    std, x, y = mirrored.max_transfer_uncertainty()
+    reference, a, b = sochi_fit.max_transfer_uncertainty()
+    assert_allclose(
+        [std.magnitude, x.magnitude, y.magnitude],
+        [reference.magnitude, 2 - b.magnitude, 2 - a.magnitude],
+        atol=1e-10,
+        rtol=0,
+    )
+
+
+def test_interior_maximum_from_known_covariance():
+    # For independent unit errors e,f, let the error polynomial be
+    # e h(1-h) + f h²/4. At 0.5 and 1 m the rows below map (e,f) to ties.
+    basis = np.array([[0.25, 0.0625], [0.0, 0.25]])
+    rows = pd.DataFrame(
+        dict(runn=[1, 2], level_1=[0, 0], level_2=[500, 1000], delta_g=[-150.0, -300.0])
+    )
+    fit = fit_vertical_survey(
+        rows,
+        station="A",
+        height_datum="mark",
+        tie_covariance=pd.DataFrame(basis @ basis.T),
+    )
+    std, x, y = fit.max_transfer_uncertainty(upper=0.8 * u.m, destination=0 * u.m)
+    # Differentiate h²(1-h)²+h⁴/16. The smaller root is the maximum.
+    h = (3 - np.sqrt(0.5)) / 4.25
+    assert_allclose(
+        [std.magnitude, x.magnitude, y.magnitude],
+        [np.hypot(h * (1 - h), h * h / 4), h, 0],
+        rtol=0,
+        atol=1e-12,
+    )
