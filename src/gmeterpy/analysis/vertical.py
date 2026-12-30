@@ -399,3 +399,60 @@ def transfer_traverse(traverse, *, heights, profiles, height, height_datum):
         Quantity.stack(changes[k] for k in table.setup),
         tuple(used),
     )
+
+
+def vertical_closures(ties):
+    """Identify independent edges and signed closures within each run.
+
+    Parameters
+    ----------
+    ties : pandas.DataFrame
+        Directed ties as for fit_vertical_survey, with unique row IDs.
+
+    Returns
+    -------
+    pandas.DataFrame
+        In input order, tree_edge identifies a spanning forest, components
+        counts connected components per run and closure_ugal is observed
+        minus the tree path prediction in µGal (NaN on tree edges).
+        Select only tree edges for consistent differences of the same
+        levels. Keep independently measured ties with their own covariance.
+
+    Raises
+    ------
+    ValueError
+        For missing IDs, nonfinite values or coincident endpoints.
+    """
+    if not ties.index.is_unique or ties.runn.isna().any() or ties.empty:
+        raise ValueError("Check run and tie IDs")
+    result = pd.DataFrame(index=ties.index)
+    result["closure_ugal"] = np.nan
+    result["components"] = 0
+    for _, group in ties.groupby("runn", sort=False):
+        # Each component has its own arbitrary zero until an edge joins it.
+        components = {}
+        potentials = {}
+        for key, start, end, dg in group[["level_1", "level_2", "delta_g"]].itertuples(
+            name=None
+        ):
+            if start == end or not np.isfinite([start, end, dg]).all():
+                raise ValueError("Expected finite ties between distinct levels")
+            for h in (start, end):
+                components.setdefault(h, {h})
+                potentials.setdefault(h, 0.0)
+            shift = dg - (potentials[end] - potentials[start])
+            left, right = components[start], components[end]
+            if left is right:
+                result.at[key, "closure_ugal"] = shift
+                continue
+            if len(left) < len(right):
+                left, right, shift = right, left, -shift
+            for h in right:
+                potentials[h] += shift
+                components[h] = left
+            left.update(right)
+        result.loc[group.index, "components"] = len(
+            {id(c) for c in components.values()}
+        )
+    result["tree_edge"] = result.closure_ugal.isna()
+    return result

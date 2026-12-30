@@ -54,6 +54,7 @@ _EXPORTS = {
     "fit_relative_loop": "relative",
     "fit_reml": "reml",
     "fit_vertical_survey": "vertical",
+    "vertical_closures": "vertical",
     "installation_repeatability": "installations",
     "interpolate": "interpolation",
     "network_reliability": "reliability",
