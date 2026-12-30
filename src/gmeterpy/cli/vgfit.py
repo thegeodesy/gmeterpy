@@ -50,6 +50,16 @@ def main():
         metavar="FIELD=HEADER",
         help="Map runn, level_1, level_2, delta_g, campaign_id, station or tie_id",
     )
+    parser.add_argument(
+        "-x",
+        "--exclude",
+        action="append",
+        metavar="SET",
+        help="Exclude one complete set or campaign/set (repeatable)",
+    )
+    parser.add_argument(
+        "--reason", help="Record a reason for the requested set exclusions"
+    )
     weighting = parser.add_mutually_exclusive_group()
     weighting.add_argument(
         "--level-covariance",
@@ -144,6 +154,61 @@ def main():
         parser.error(str(exc))
 
 
+def _set_key(rows, label):
+    matches = [
+        r
+        for r in rows.runn.unique()
+        if ("/".join(r) if isinstance(r, tuple) else r) == label
+    ]
+    if len(matches) != 1:
+        raise ValueError(f"Unknown or ambiguous measurement set {label!r}")
+    return matches[0]
+
+
+def _exclude(rows, weights, labels, reason):
+    """Check complete source axes before taking covariance submatrices."""
+    if not labels:
+        if reason is not None:
+            raise ValueError("--reason requires --exclude")
+        return rows, weights, []
+    if len(set(labels)) != len(labels) or (reason is not None and not reason.strip()):
+        raise ValueError("Expected distinct exclusions and a nonempty reason")
+    excluded = []
+    runs = []
+    for label in labels:
+        run = _set_key(rows, label)
+        runs.append(run)
+        group = rows[rows.runn.isin([run])]
+        excluded.append(
+            dict(
+                set_id=run,
+                reason=reason,
+                observation_ids=group.index.tolist(),
+                source_records=group.source_record.tolist(),
+            )
+        )
+    retained = rows[~rows.runn.isin(runs)]
+    if retained.empty:
+        raise ValueError("Cannot exclude all measurement sets")
+
+    subset = {}
+    for key, block in weights.items():
+        if key == "level_covariance":
+            expected = {
+                (r.runn, h) for r in rows.itertuples() for h in (r.level_1, r.level_2)
+            }
+            keys = [k for k in block.index if k[0] not in runs]
+        else:
+            expected = set(rows.index)
+            keys = retained.index
+        if expected != set(block.index):
+            raise ValueError(
+                "Covariance keys must cover the complete input before exclusions"
+            )
+        subset[key] = block.reindex(index=keys, columns=keys)
+    return retained, subset, excluded
+
+
 def _review(args):
     path = args.survey or args.input
     if path == Path("-"):
@@ -177,6 +242,8 @@ def _review(args):
         gravity_unit=args.gravity_unit or "uGal",
     )
     station = args.name or (rows.station.iloc[0] if "station" in rows else path.stem)
+    if "station" in rows and not rows.station.eq(station).all():
+        raise ValueError("Check station on every source row")
     weights = {}
     provenance = {}
     if args.level_covariance or args.tie_covariance:
@@ -189,6 +256,7 @@ def _review(args):
         provenance = dict(
             kind=kind, file=filename.name, sha256=hashlib.sha256(raw).hexdigest()
         )
+    rows, weights, exclusions = _exclude(rows, weights, args.exclude, args.reason)
     if args.check:
         if any(
             (
@@ -216,6 +284,11 @@ def _review(args):
             degree=args.degree,
             **weights,
         )
+        result.update(
+            exclusions=exclusions,
+            sha256=hashlib.sha256(payload).hexdigest(),
+            covariance_input=provenance,
+        )
         print("Valid survey (no fit)")
         for key, value in result.items():
             print(key, value)
@@ -240,6 +313,7 @@ def _review(args):
     )
     report.update(
         input=path.name,
+        exclusions=exclusions,
         covariance_input=provenance,
         sha256=hashlib.sha256(payload).hexdigest(),
         **rows.attrs,
@@ -265,6 +339,8 @@ def _review(args):
         if not graph.empty
         else "All measured ties retained",
     ]
+    if exclusions:
+        lines.append("Excluded sets " + json.dumps(exclusions, ensure_ascii=False))
     lines.extend(_interval_lines(report))
     if not graph.empty and graph.components.max() > 1:
         lines.append("Disconnected levels within sets. See component counts below.")
@@ -303,16 +379,7 @@ def _review(args):
     for output in outputs:
         if output.exists():
             raise ValueError(f"Output exists: {output}. Choose another directory")
-    highlight = None
-    if args.highlight:
-        matches = [
-            r
-            for r in rows.runn.unique()
-            if ("/".join(r) if isinstance(r, tuple) else r) == args.highlight
-        ]
-        if len(matches) != 1:
-            raise ValueError("Unknown or ambiguous measurement set")
-        highlight = matches[0]
+    highlight = _set_key(rows, args.highlight) if args.highlight else None
     figure = review.plot(highlight=highlight)
     try:
         with outputs[0].open("x", encoding="utf-8") as stream:

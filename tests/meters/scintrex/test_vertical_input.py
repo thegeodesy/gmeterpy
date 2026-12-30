@@ -109,3 +109,93 @@ def test_bad_covariance(values):
         read_vertical_covariance(
             StringIO(json.dumps(dict(keys=[1, 2], covariance_ugal2=values))), kind="tie"
         )
+
+
+@pytest.mark.parametrize("kind", ["tie", "level"])
+def test_exclusion_provenance_and_weighting(tmp_path, monkeypatch, kind):
+    import json
+
+    import numpy as np
+    import pandas as pd
+
+    from gmeterpy.analysis import review_vertical_survey
+    from gmeterpy.io import read_vertical_ties
+
+    rows = read_vertical_ties(ABOA)
+    if kind == "tie":
+        keys = rows.index.tolist()[::-1]
+    else:
+        keys = sorted(
+            {(r.runn, h) for r in rows.itertuples() for h in (r.level_1, r.level_2)},
+            reverse=True,
+        )
+    matrix = np.diag(np.arange(1, len(keys) + 1)) + 0.1
+    path = tmp_path / "cov.json"
+    path.write_text(json.dumps(dict(keys=keys, covariance_ugal2=matrix.tolist())))
+    run(
+        monkeypatch,
+        ABOA,
+        "--" + kind + "-covariance",
+        path,
+        "-x",
+        "2004/4",
+        "--reason",
+        "sensitivity trial",
+        "--json",
+        "--loso",
+        "-o",
+        tmp_path,
+    )
+    result = json.loads((tmp_path / "makinen2010_table1_vgg_fit.json").read_text())
+    assert result["exclusions"] == [
+        dict(
+            set_id=["2004", "4"],
+            observation_ids=[4, 5, 6],
+            source_records=[4, 5, 6],
+            reason="sensitivity trial",
+        )
+    ]
+    assert [r["observation_id"] for r in result["observations"]] == [1, 2, 3, 7, 8, 9]
+    assert len(result["omissions"]) == 4
+
+    keep = [
+        i
+        for i, k in enumerate(keys)
+        if (k not in [4, 5, 6] if kind == "tie" else k[0] != ("2004", "4"))
+    ]
+    labels = pd.Index([keys[i] for i in keep], tupleize_cols=False)
+    block = pd.DataFrame(matrix[np.ix_(keep, keep)], index=labels, columns=labels)
+    expected = review_vertical_survey(
+        rows.drop(index=[4, 5, 6]),
+        station="Aboa",
+        height_datum="mark",
+        **{kind + "_covariance": block},
+    )
+    np.testing.assert_allclose(
+        result["covariance_ugal2"],
+        expected.report()["covariance_ugal2"],
+        rtol=0,
+        atol=1e-9,
+    )
+
+
+@pytest.mark.parametrize(
+    "args", [["-x", "4"], ["--reason", "test"], ["-x", "2004/4", "-x", "2004/4"]]
+)
+def test_invalid_exclusions(monkeypatch, args):
+    with pytest.raises(SystemExit):
+        run(monkeypatch, ABOA, "--check", *args)
+
+
+def test_exclusion_requires_complete_covariance(tmp_path, monkeypatch, capsys):
+    import json
+
+    import numpy as np
+
+    path = tmp_path / "partial.json"
+    path.write_text(
+        json.dumps(dict(keys=list(range(3, 10)), covariance_ugal2=np.eye(7).tolist()))
+    )
+    with pytest.raises(SystemExit):
+        run(monkeypatch, SOCHI, "--check", "-x", "1", "--tie-covariance", path)
+    assert "complete input" in capsys.readouterr().err
