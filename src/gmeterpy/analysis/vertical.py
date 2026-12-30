@@ -358,6 +358,16 @@ def _covariance(block, keys):
     return block.reindex(index=keys, columns=keys).to_numpy(dtype=float)
 
 
+def _valid_tie_ids(index):
+    """Require a unique ID with no missing component on every input tie."""
+    if not index.is_unique:
+        return False
+    if isinstance(index, pd.MultiIndex):
+        # Pandas encodes a missing label as -1 in the corresponding level.
+        return all(-1 not in codes for codes in index.codes)
+    return not index.hasnans
+
+
 def _vertical_inputs(
     ties,
     *,
@@ -381,9 +391,8 @@ def _vertical_inputs(
     if (
         not isinstance(ties, pd.DataFrame)
         or ties.empty
-        or not ties.index.is_unique
+        or not _valid_tie_ids(ties.index)
         or not ties.columns.is_unique
-        or ties.index.to_frame(index=False).isna().any().any()
         or not set(cols) <= set(ties)
         or ties[cols].isna().any().any()
         or ("station" in ties and not ties.station.eq(station).fillna(False).all())
@@ -709,7 +718,7 @@ def vertical_closures(ties):
 def _vertical_graph(ties):
     """Recover relative levels and a spanning forest, one zero per component."""
     levels = {}
-    if not ties.index.is_unique or ties.runn.isna().any() or ties.empty:
+    if not _valid_tie_ids(ties.index) or ties.runn.isna().any() or ties.empty:
         raise ValueError("Check run and tie IDs")
     result = pd.DataFrame(index=ties.index)
     result["closure_ugal"] = np.nan

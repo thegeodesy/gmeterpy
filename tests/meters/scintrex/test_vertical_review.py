@@ -7,7 +7,12 @@ import numpy as np
 import pytest
 from thegeodesy import u
 
-from gmeterpy.analysis import fit_vertical_survey, vertical_closures
+from gmeterpy.analysis import (
+    fit_vertical_survey,
+    review_vertical_survey,
+    validate_vertical_survey,
+    vertical_closures,
+)
 from gmeterpy.io import read_vertical_ties
 
 EXAMPLES = Path(__file__).parents[3] / "examples/vgfit"
@@ -42,6 +47,30 @@ def test_aboa_graph():
     assert fit.difference(0.1 * u.m, 1 * u.m).nominal.magnitude < 0
 
 
+@pytest.mark.parametrize("composite", [False, True])
+@pytest.mark.parametrize(
+    "inspect_survey",
+    [vertical_closures, validate_vertical_survey, review_vertical_survey],
+)
+def test_missing_redundant_tie_id(inspect_survey, composite):
+    import pandas as pd
+
+    rows = read_vertical_ties(EXAMPLES / "makinen2010_table1.csv")
+    # The last tie closes a triangle and drops out before the profile fit.
+    records = [*rows.index[:-1], None]
+    rows.index = (
+        pd.MultiIndex.from_arrays([rows.runn, records]) if composite else records
+    )
+    options = (
+        {}
+        if inspect_survey is vertical_closures
+        else dict(station="Aboa", height_datum="marker")
+    )
+
+    with pytest.raises(ValueError, match="tie IDs"):
+        inspect_survey(rows, **options)
+
+
 @pytest.mark.parametrize("degree", [1, 2])
 def test_profile_review(degree):
     rows = read_vertical_ties(EXAMPLES / "sochi.csv")
@@ -72,8 +101,6 @@ def test_profile_review(degree):
 
 
 def test_transfer_shifts_and_failed_refits():
-    from gmeterpy.analysis import review_vertical_survey
-
     ties = read_vertical_ties(
         StringIO(
             "runn,level_1,level_2,delta_g\nA,0,500,-150\nB,0,500,-160\nA,0,1000,-300\nB,0,1000,-320"
@@ -104,7 +131,6 @@ def test_transfer_shifts_and_failed_refits():
 def test_correlated_refit_and_interior_peak():
     import pandas as pd
 
-    from gmeterpy.analysis import review_vertical_survey
     from gmeterpy.analysis.vertical_review import _peak
 
     assert _peak([-2, 1], 0, 2) == 1
@@ -123,8 +149,6 @@ def test_report_and_figure():
     import json
 
     import matplotlib.pyplot as plt
-
-    from gmeterpy.analysis import review_vertical_survey
 
     rows = read_vertical_ties(EXAMPLES / "makinen2010_table1.csv")
     review = review_vertical_survey(
@@ -230,8 +254,6 @@ def test_nonclosing_independent_ties(tmp_path, monkeypatch, capsys):
 
 
 def test_aboa_comparison_preserves_all_ties_and_invariant_scores():
-    from gmeterpy.analysis import review_vertical_survey
-
     rows = read_vertical_ties(EXAMPLES / "makinen2010_table1.csv")
     reverse = rows.assign(
         level_1=rows.level_2, level_2=rows.level_1, delta_g=-rows.delta_g
@@ -270,8 +292,6 @@ def test_composite_observation_ids_and_partial_coverage():
 
     import pandas as pd
 
-    from gmeterpy.analysis import review_vertical_survey
-
     rows = read_vertical_ties(EXAMPLES / "sochi.csv")
     rows.index = pd.MultiIndex.from_arrays(
         [rows.runn, rows.index], names=["runn", "record"]
@@ -294,8 +314,6 @@ def test_composite_observation_ids_and_partial_coverage():
 
 def test_independent_tie_score_and_permuted_covariance():
     import pandas as pd
-
-    from gmeterpy.analysis import review_vertical_survey
 
     rows = read_vertical_ties(EXAMPLES / "makinen2010_table1.csv")
     rows.loc[6, "delta_g"] += 1
@@ -357,8 +375,6 @@ def test_pipe_csv(tmp_path, directed):
 def test_aligned_levels_and_large_survey():
     import matplotlib.pyplot as plt
     import pandas as pd
-
-    from gmeterpy.analysis import review_vertical_survey
 
     rows = read_vertical_ties(EXAMPLES / "sochi.csv")
     survey = pd.concat(

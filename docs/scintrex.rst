@@ -358,7 +358,7 @@ gravity tables and reduced differences. Use ``gmeterpy.analysis.tie_closures``
 for cycles of averaged ties. Keep the original observations for a
 visit-by-visit return check.
 
-For a joint adjustment with absolute station observations, use
+For independent station values and reduced differences, use
 ``gmeterpy.analysis.TableNetwork``. With both tables in mGal,
 ``TableNetwork().add_data(values).add_data(ties).adjust()`` estimates
 station gravity in mGal. The default is unit weight per observation.
@@ -367,7 +367,9 @@ positive standard deviations, first construct the ``Ties`` object, then
 set ``ties.data["precision"] = 1 / ties.data["stdev"]**2`` and pass
 ``w_col="precision"`` when adding it. This fit assumes independence
 and does not propagate the shared errors of ties derived from the same
-readings.
+readings. To combine absolute occupations, a relative survey and
+vertical ties with their full covariance, use ``fit_joint_gravity``
+as in `Use correlated reduced ties`_.
 
 Assemble a survey
 -----------------
@@ -427,6 +429,29 @@ The two marks have independent synthetic surveys with identical values.
 The fit treats vertical survey levels as fixed. Installation and reporting
 heights can carry uncertainty. Standard uncertainties are conditional on
 the profile model. The transfer keeps the sensor indications intact.
+
+Run ``vgfit -i FILE -n NAME`` in a fresh directory to reproduce the
+historical floating-level fit with equal weights. It overwrites the
+report and plot. A positional CSV or a review option such as ``--json``
+selects the directed adjustment. Each tie needs a unique, complete ID,
+including ties used only to check closure. The CSV reader uses record
+numbers when the file has no ``tie_id`` column.
+
+From the repository root, check the survey before requesting a
+transfer. Both commands print results without writing files.
+
+.. code-block:: console
+
+   $ vgfit examples/vgfit/sochi.csv --check
+   $ vgfit examples/vgfit/sochi.csv --transfer 0.80 1.20 --summary-only
+
+Add the signed change of −131.611768 µGal to downward gravity at 0.80 m
+to obtain gravity at 1.20 m. The standard uncertainty of 0.831721 µGal
+assumes a quadratic profile and independent level errors of equal
+variance. For independently measured differences, supply a labelled
+covariance matrix in µGal² with ``--tie-covariance``. The
+`Sochi and Aboa examples <https://github.com/thegeodesy/gmeterpy/blob/main/examples/vgfit/README.rst>`_
+show how to check closures and repeat the fit without each run in turn.
 
 Apply a dated scale
 -------------------
@@ -556,6 +581,23 @@ The default ``reading`` weights use the independent reading errors.
 definite covariance. ``equal`` allows unknown input uncertainties.
 Every choice propagates the signed input effects separately from weights.
 
+If a disturbance could affect a whole installation, give its readings
+one Huber weight. The dimensionless cutoff below is illustrative.
+Choose it for the group size and check that errors in different groups
+are independent after accounting for shared sources.
+
+.. doctest::
+
+    >>> from gmeterpy.analysis import Huber
+    >>> robust = design.adjust(huber=Huber(groups="setup", cutoff=2))
+    >>> robust.table.huber_group.nunique()
+    6
+
+Inspect ``huber_weight`` alongside the residuals. A low weight reduces
+the influence of the group and keeps its readings in the fit.
+For independent vertical runs, use ``groups="run"`` with an explicit
+cutoff and supply level or tie covariance to ``fit_vertical_survey``.
+
 Only share a zero across traverses when the zero at each original
 time origin is known to be common. For a documented shift within a
 continuous state, pass ``shifts=[InstrumentShift(meter, at)]`` with an
@@ -602,6 +644,36 @@ block in memory, call ``RelativeTieBlock.from_loop(comparison.left,
 name="west", epoch="winter")``. Do not add the source readings to the
 same adjustment. A reduced block cannot restore a zero shared with
 another traverse. Return to the readings to fit that connection.
+
+To estimate absolute gravity, combine the two blocks with an absolute
+occupation and a vertical tie at A. Use ``weighting="covariance"`` and
+one epoch, height datum and tide convention. In this synthetic example
+the occupation refers to a fixed height of 1.20 m and the relative
+survey reports at 0.20 m. The upper endpoint of the vertical tie was
+measured separately at 1.20 m with a standard uncertainty of 1 mm.
+
+.. doctest::
+
+    >>> from gmeterpy.analysis import AbsoluteOccupation, VerticalTie, fit_joint_gravity
+    >>> network = model.bind(ties=[adjacent, direct], epoch="winter")
+    >>> visit = AbsoluteOccupation(station="A", point="bolt", instrument="AG",
+    ...     start="2020-01-01", end="2020-01-01", height=1.2*u.m,
+    ...     height_datum="mark", tide_system="unreduced", correction_basis="survey",
+    ...     acquisition_id="abs-1", reference="Synthetic occupation",
+    ...     gravity=Quantity(979999700*u.uGal, uncertainty=2*u.uGal))
+    >>> tie = VerticalTie(id="up", station="A", start="low", end="high",
+    ...     epoch="winter", height_datum="mark", tide_system="unreduced",
+    ...     gravity=Quantity(-300*u.uGal, uncertainty=1*u.uGal))
+    >>> heights = {"low": 0.2*u.m, "high": Quantity(1.2*u.m, uncertainty=1*u.mm)}
+    >>> joint = fit_joint_gravity(network, [visit], [tie], heights=heights)
+    >>> round(float(joint.parameter("gravity", "C").nominal.m_as(u.uGal)), 1)
+    979999978.5
+
+Check the sign using the nominal heights in metres. The upward tie
+measures :math:`g(1.20)-g(0.20)=-300` µGal. Subtract this difference
+from the occupation to obtain 980000000 µGal at A. Adding the adjusted
+difference :math:`g_C-g_A=-21.5` µGal gives the result above. Keep the
+occupation at its original height so the fit uses the tie only once.
 
 Revise and replay a network
 ---------------------------
