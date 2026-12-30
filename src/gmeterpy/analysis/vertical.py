@@ -86,6 +86,184 @@ class VerticalSurveyFit:
             raise ValueError("Outside measured height range")
         return self.amplitudes[0] / u.m + self.curvature() * h
 
+    def _interval(self, lower, upper, allow_extrapolation):
+        lo, hi = self.profile.height_range
+        a = _height(lo * u.m if lower is None else lower)
+        b = _height(hi * u.m if upper is None else upper)
+        x, y = a.nominal.magnitude, b.nominal.magnitude
+        if not isinstance(allow_extrapolation, bool):
+            raise ValueError("Expected a Boolean extrapolation choice")
+        if not np.isfinite([x, y]).all() or x >= y:
+            raise ValueError("Expected increasing finite heights")
+        if not allow_extrapolation and (x < lo or y > hi):
+            raise ValueError("Outside measured height range")
+        return a, b
+
+    def mean_gradient(self, source, target, *, allow_extrapolation=False):
+        """Estimate the mean vertical gradient between two levels.
+
+        Parameters
+        ----------
+        source, target : pint.Quantity or thegeodesy.metrology.Quantity
+            Distinct scalar upward lengths above the same mark, either order.
+        allow_extrapolation : bool, optional
+            Permit endpoints outside measured coverage, default False.
+
+        Returns
+        -------
+        thegeodesy.metrology.Quantity
+            Mean gradient in µGal/m including shared height and fit effects.
+            For linear and quadratic gravity the derivative at the midpoint
+            equals the signed gravity change divided by the height change.
+
+        Raises
+        ------
+        ValueError
+            For invalid, coincident or uncovered heights.
+        """
+        x, y = _height(source), _height(target)
+        if x.nominal.magnitude > y.nominal.magnitude:
+            x, y = y, x
+        self._interval(x, y, allow_extrapolation)
+        return self.gradient((x + y) / 2, allow_extrapolation=allow_extrapolation)
+
+    def gradient_range(self, lower=None, upper=None, *, allow_extrapolation=False):
+        """Estimate the two extreme gradients over a height interval.
+
+        Parameters
+        ----------
+        lower, upper : pint.Quantity or thegeodesy.metrology.Quantity, optional
+            Increasing scalar upward lengths. Defaults to measured limits.
+        allow_extrapolation : bool, optional
+            Permit limits outside coverage, default False.
+
+        Returns
+        -------
+        tuple of thegeodesy.metrology.Quantity
+            Endpoint gradients in µGal/m sorted by nominal value. Their
+            uncertainties refer to the respective endpoints and do not
+            account for a possible change of order.
+
+        Raises
+        ------
+        ValueError
+            For invalid, unordered or uncovered limits.
+        """
+        ends = self._interval(lower, upper, allow_extrapolation)
+        values = [
+            self.gradient(h, allow_extrapolation=allow_extrapolation) for h in ends
+        ]
+        return tuple(sorted(values, key=lambda g: g.nominal.magnitude))
+
+    def max_secant_departure(
+        self, lower=None, upper=None, *, allow_extrapolation=False
+    ):
+        """Find the largest absolute departure from a constant mean gradient.
+
+        Parameters
+        ----------
+        lower, upper : pint.Quantity or thegeodesy.metrology.Quantity, optional
+            Increasing upward lengths. Defaults to the measured interval.
+        allow_extrapolation : bool, optional
+            Permit limits outside coverage, default False.
+
+        Returns
+        -------
+        departure, height : tuple of thegeodesy.metrology.Quantity
+            Signed profile minus chord in µGal and midpoint in metres.
+            Uncertainty applies to the signed departure. A linear profile
+            coincides with its chord throughout the interval.
+
+        Raises
+        ------
+        ValueError
+            For invalid, unordered or uncovered limits.
+
+        Notes
+        -----
+        For a quadratic with coefficient c, the departure at height h is
+        c (h - lower) (h - upper). Its magnitude peaks at the midpoint.
+        """
+        x, y = self._interval(lower, upper, allow_extrapolation)
+        span = y - x
+        departure = -self.curvature() * span * span / 8
+        return departure, (x + y) / 2
+
+    def max_transfer_uncertainty(
+        self, lower=None, upper=None, *, destination=None, allow_extrapolation=False
+    ):
+        """Find the largest fitted standard uncertainty of a gravity transfer.
+
+        Parameters
+        ----------
+        lower, upper : pint.Quantity, optional
+            Increasing exact upward lengths bounding the source height.
+            Defaults to measured coverage.
+        destination : pint.Quantity, optional
+            Exact target length above the same datum. If omitted, both
+            heights vary over the interval and the lower is returned first.
+        allow_extrapolation : bool, optional
+            Permit heights outside measured coverage, default False.
+            Extrapolation adds no model uncertainty.
+
+        Returns
+        -------
+        uncertainty, source, target : tuple of pint.Quantity
+            Maximum standard uncertainty in µGal and heights in metres.
+            Only coefficient uncertainty contributes at these exact heights.
+
+        Raises
+        ------
+        ValueError
+            For invalid, uncertain, unordered or uncovered heights.
+
+        Notes
+        -----
+        In metres the variance is (x-y)² times the variance of
+        a₁ + (x+y) a₂. At a fixed sum of heights the greatest separation
+        touches an interval boundary. Thus two fixed-target searches
+        suffice. For fixed y and t = x-y, write the variance as
+        t² (A + 2 B t + C t²). Check the endpoints and real roots of
+        A + 3 B t + 2 C t². The zero separation is a minimum.
+        """
+        if any(isinstance(h, Quantity) for h in (lower, upper, destination)):
+            raise ValueError("Use exact heights with length units")
+        x, y = self._interval(lower, upper, allow_extrapolation)
+        low, high = float(x.nominal.magnitude), float(y.nominal.magnitude)
+        if destination is None:
+            targets = (high, low)
+        else:
+            target = float(_height(destination).nominal.magnitude)
+            if not np.isfinite(target):
+                raise ValueError("Expected a finite destination")
+            lo, hi = self.profile.height_range
+            if not allow_extrapolation and not lo <= target <= hi:
+                raise ValueError("Outside measured height range")
+            targets = (target,)
+
+        covariance = self.amplitudes.covariance(self.amplitudes).magnitude
+        candidates = []
+        for target in targets:
+            sources = [low, high]
+            if covariance.shape == (2, 2):
+                gradient = np.array([1.0, 2 * target])
+                a = gradient @ covariance @ gradient
+                b = gradient @ covariance[:, 1]
+                c = covariance[1, 1]
+                for root in np.polynomial.polynomial.polyroots([a, 3 * b, 2 * c]):
+                    source = target + root.real
+                    if root.imag == 0 and low < source < high:
+                        sources.append(float(source))
+            for source in sources:
+                change = self.difference(
+                    source * u.m, target * u.m, allow_extrapolation=allow_extrapolation
+                )
+                candidates.append((change.uncertainty.std, source, target))
+        std, source, target = max(candidates, key=lambda row: row[0].magnitude)
+        if destination is None and source > target:
+            source, target = target, source
+        return std, source * u.m, target * u.m
+
     def curvature(self):
         """Return the constant second derivative of the fitted profile.
 

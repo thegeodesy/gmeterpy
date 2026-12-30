@@ -30,15 +30,47 @@ class VerticalReview:
     graph: pd.DataFrame
     weighting: str
 
-    def report(self):
+    interval: tuple[float, float] | None = None
+    allow_extrapolation: bool = False
+
+    def report(self, *, gradients=(), mean_gradients=(), destination=None):
         """Collect fit results and review tables for JSON serialisation.
+
+        Parameters
+        ----------
+        gradients : iterable of float, optional
+            Upward heights in metres for local gradient queries.
+        mean_gradients : iterable of pairs of float, optional
+            Distinct height pairs in metres for mean gradient queries.
+        destination : float, optional
+            Additional fixed destination in metres for maximum transfer
+            uncertainty. The source varies over the review interval.
 
         Returns
         -------
         dict
             Nominal amplitudes in µGal for powers of h / 1 m starting
             at one, their covariance in µGal² and labelled diagnostics.
+            Gradients use µGal/m. The interval summary uses exact heights
+            and reports the signed departure at its absolute maximum.
             Missing values are null. This summary cannot restore sources.
+
+        Raises
+        ------
+        ValueError
+            For invalid queries or extrapolation without permission in
+            review_vertical_survey.
+
+        Examples
+        --------
+        >>> import pandas as pd
+        >>> from gmeterpy.analysis import review_vertical_survey
+        >>> rows = pd.DataFrame(dict(runn=[1,2],level_1=[0,0],
+        ...                          level_2=[1000,1000],delta_g=[-299,-301]))
+        >>> result = review_vertical_survey(rows, station="A", height_datum="mark",
+        ...                                 degree=1, omissions=False)
+        >>> round(result.report()["interval"]["mean_gradient"]["value"])
+        -300
         """
         import json
 
@@ -61,6 +93,7 @@ class VerticalReview:
             return result
 
         return dict(
+            **_profile_report(self, gradients, mean_gradients, destination),
             station=fit.profile.station,
             height_datum=fit.profile.height_datum,
             height_range_m=list(fit.profile.height_range),
@@ -179,6 +212,76 @@ class VerticalReview:
             residual.set_xlabel("Tie position in fit")
         residual.set_ylabel("Observed minus fitted (µGal)")
         return fig
+
+
+def _profile_report(review, gradients, mean_gradients, destination):
+    """Use the same interval and extrapolation policy as the omission analysis."""
+    fit = review.fit
+    lo, hi = fit.profile.height_range
+    low, high = review.interval or (lo, hi)
+    ends = (low * u.m, high * u.m)
+    options = dict(allow_extrapolation=review.allow_extrapolation)
+
+    def estimate(value):
+        return dict(
+            value=float(value.nominal.magnitude),
+            std=float(value.uncertainty.std.magnitude),
+        )
+
+    def outside(*heights):
+        return any(not lo <= h <= hi for h in heights)
+
+    def maximum(target=None):
+        std, x, y = fit.max_transfer_uncertainty(*ends, destination=target, **options)
+        return dict(
+            std_ugal=float(std.magnitude),
+            source_m=float(x.magnitude),
+            target_m=float(y.magnitude),
+            extrapolated=outside(x.magnitude, y.magnitude),
+        )
+
+    minimum, maximum_gradient = fit.gradient_range(*ends, **options)
+    departure, height = fit.max_secant_departure(*ends, **options)
+    interval = dict(
+        lower_m=float(low),
+        upper_m=float(high),
+        extrapolated=outside(low, high),
+        mean_gradient=estimate(fit.mean_gradient(*ends, **options)),
+        minimum_gradient=estimate(minimum),
+        maximum_gradient=estimate(maximum_gradient),
+        secant_departure_ugal=dict(
+            height_m=float(height.nominal.magnitude), **estimate(departure)
+        ),
+        maximum_transfer=maximum(),
+    )
+    if destination is not None:
+        interval["fixed_destination"] = maximum(float(destination) * u.m)
+    local = []
+    for height in gradients:
+        h = float(height)
+        if not np.isfinite(h):
+            raise ValueError("Expected finite gradient height")
+        local.append(
+            dict(
+                height_m=h,
+                extrapolated=outside(h),
+                **estimate(fit.gradient(h * u.m, **options)),
+            )
+        )
+    means = []
+    for source, target in mean_gradients:
+        a, b = float(source), float(target)
+        means.append(
+            dict(
+                source_m=a,
+                target_m=b,
+                extrapolated=outside(a, b),
+                **estimate(fit.mean_gradient(a * u.m, b * u.m, **options)),
+            )
+        )
+    return dict(
+        interval=interval, gradient_unit="µGal/m", gradients=local, mean_gradients=means
+    )
 
 
 @dataclass
@@ -465,4 +568,6 @@ def review_vertical_survey(
         original,
         graph,
         weighting,
+        (float(low), float(high)),
+        allow_extrapolation,
     )

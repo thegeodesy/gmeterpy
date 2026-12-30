@@ -90,6 +90,107 @@ class VerticalGravityProfile:
         """
         return np.polynomial.Polynomial(self.coefficients).deriv(2)(height)
 
+    def mean_gradient(self, source, target):
+        """Evaluate the mean gradient of downward gravity over an interval.
+
+        Parameters
+        ----------
+        source, target : float or array_like
+            Distinct upward heights in metres, broadcastable to a common
+            shape. Polynomial evaluation does not check survey coverage.
+
+        Returns
+        -------
+        float or numpy.ndarray
+            Gravity change divided by height change in µGal/m.
+
+        Raises
+        ------
+        ValueError
+            For nonfinite or coincident endpoints.
+        """
+        x, y = np.broadcast_arrays(np.asarray(source, float), np.asarray(target, float))
+        if not np.isfinite([x, y]).all() or np.any(x == y):
+            raise ValueError("Expected distinct finite heights")
+        # Divided differences of powers avoid subtracting nearly equal values.
+        result = self.coefficients[1] + np.zeros_like(x)
+        factor = 1.0
+        for order, coefficient in enumerate(self.coefficients[2:], 1):
+            factor = x * factor + y**order
+            result += coefficient * factor
+        return result
+
+    def gradient_range(self, lower, upper):
+        """Find the minimum and maximum nominal gradient.
+
+        Parameters
+        ----------
+        lower, upper : float
+            Increasing height limits in metres. Coverage is unchecked.
+
+        Returns
+        -------
+        tuple of float
+            Minimum and maximum gradient in µGal/m, including interior
+            stationary points.
+
+        Raises
+        ------
+        ValueError
+            For nonfinite or unordered limits.
+        """
+        if not np.isfinite([lower, upper]).all() or lower >= upper:
+            raise ValueError("Expected increasing finite heights")
+        roots = np.polynomial.Polynomial(self.coefficients).deriv(2).roots()
+        heights = [
+            lower,
+            upper,
+            *(r.real for r in roots if r.imag == 0 and lower < r.real < upper),
+        ]
+        values = self.gradient(heights)
+        return float(values.min()), float(values.max())
+
+    def max_secant_departure(self, lower, upper):
+        """Locate the largest absolute departure from the endpoint chord.
+
+        Parameters
+        ----------
+        lower, upper : float
+            Increasing heights in metres. Coverage is unchecked.
+
+        Returns
+        -------
+        departure, height : tuple of float
+            Signed profile minus chord in µGal and its height in metres.
+            A straight line returns zero at the midpoint.
+
+        Raises
+        ------
+        ValueError
+            For nonfinite or unordered limits.
+        """
+        if not np.isfinite([lower, upper]).all() or lower >= upper:
+            raise ValueError("Expected increasing finite heights")
+        midpoint = (lower + upper) / 2
+        if len(self.coefficients) <= 3:
+            return -float(self.curvature(midpoint)) * (upper - lower) ** 2 / 8, midpoint
+
+        # Constant and linear terms cancel identically in profile minus chord.
+        polynomial = np.polynomial.Polynomial((0.0, 0.0, *self.coefficients[2:]))
+        slope = (polynomial(upper) - polynomial(lower)) / (upper - lower)
+        roots = (polynomial.deriv() - slope).roots()
+        heights = [
+            midpoint,
+            *(r.real for r in roots if r.imag == 0 and lower < r.real < upper),
+        ]
+        departures = (
+            polynomial(heights)
+            - polynomial(lower)
+            - slope * (np.asarray(heights) - lower)
+        )
+        index = np.argmax(np.abs(departures))
+        return float(departures[index]), float(heights[index])
+
     def gradient(self, height):
         """Evaluate the nominal gradient of downward gravity.
 
