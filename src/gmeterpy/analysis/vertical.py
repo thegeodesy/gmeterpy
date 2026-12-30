@@ -86,6 +86,75 @@ class VerticalSurveyFit:
             raise ValueError("Outside measured height range")
         return self.amplitudes[0] / u.m + self.curvature() * h
 
+    def _interval(self, lower, upper, allow_extrapolation):
+        lo, hi = self.profile.height_range
+        a = _height(lo * u.m if lower is None else lower)
+        b = _height(hi * u.m if upper is None else upper)
+        x, y = a.nominal.magnitude, b.nominal.magnitude
+        if not isinstance(allow_extrapolation, bool):
+            raise ValueError("Expected a Boolean extrapolation choice")
+        if not np.isfinite([x, y]).all() or x >= y:
+            raise ValueError("Expected increasing finite heights")
+        if not allow_extrapolation and (x < lo or y > hi):
+            raise ValueError("Outside measured height range")
+        return a, b
+
+    def mean_gradient(self, source, target, *, allow_extrapolation=False):
+        """Estimate the mean vertical gradient between two levels.
+
+        Parameters
+        ----------
+        source, target : pint.Quantity or thegeodesy.metrology.Quantity
+            Distinct scalar upward lengths above the same mark, either order.
+        allow_extrapolation : bool, optional
+            Permit endpoints outside measured coverage, default False.
+
+        Returns
+        -------
+        thegeodesy.metrology.Quantity
+            Mean gradient in µGal/m including shared height and fit effects.
+            For linear and quadratic gravity the derivative at the midpoint
+            equals the signed gravity change divided by the height change.
+
+        Raises
+        ------
+        ValueError
+            For invalid, coincident or uncovered heights.
+        """
+        x, y = _height(source), _height(target)
+        if x.nominal.magnitude > y.nominal.magnitude:
+            x, y = y, x
+        self._interval(x, y, allow_extrapolation)
+        return self.gradient((x + y) / 2, allow_extrapolation=allow_extrapolation)
+
+    def gradient_range(self, lower=None, upper=None, *, allow_extrapolation=False):
+        """Estimate the two extreme gradients over a height interval.
+
+        Parameters
+        ----------
+        lower, upper : pint.Quantity or thegeodesy.metrology.Quantity, optional
+            Increasing scalar upward lengths. Defaults to measured limits.
+        allow_extrapolation : bool, optional
+            Permit limits outside coverage, default False.
+
+        Returns
+        -------
+        tuple of thegeodesy.metrology.Quantity
+            Endpoint gradients in µGal/m sorted by nominal value. Their
+            uncertainties refer to the respective endpoints and do not
+            account for a possible change of order.
+
+        Raises
+        ------
+        ValueError
+            For invalid, unordered or uncovered limits.
+        """
+        ends = self._interval(lower, upper, allow_extrapolation)
+        values = [
+            self.gradient(h, allow_extrapolation=allow_extrapolation) for h in ends
+        ]
+        return tuple(sorted(values, key=lambda g: g.nominal.magnitude))
+
     def curvature(self):
         """Return the constant second derivative of the fitted profile.
 

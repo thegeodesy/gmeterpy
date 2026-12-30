@@ -71,3 +71,30 @@ def test_sochi_grid_reference(sochi_fit):
         atol=0.001035,
         rtol=0,
     )
+
+
+def test_mean_and_range(quadratic):
+    from thegeodesy.metrology import Quantity
+
+    from gmeterpy.models import VerticalGravityProfile
+
+    origin = Quantity(0.0 * u.mm, uncertainty=1)
+    result = quadratic.mean_gradient(75 * u.cm + origin, 25 * u.cm + origin)
+    assert_allclose(result.nominal.m_as(u.uGal / u.m), -288, atol=1e-10, rtol=0)
+    # Common 1 mm shift multiplies the curvature (24 µGal/m²).
+    assert_allclose(
+        result.uncertainty.std.magnitude, np.sqrt(2 + 0.024**2), atol=1e-10, rtol=0
+    )
+    assert_allclose(
+        [g.nominal.magnitude for g in quadratic.gradient_range()],
+        [-300, -276],
+        atol=1e-10,
+        rtol=0,
+    )
+    profile = VerticalGravityProfile((0, 0, -3, 1), station="A", height_datum="mark")
+    assert profile.gradient_range(0, 2) == (-3, 0)
+    assert_allclose(profile.mean_gradient(0, [1, 2]), [-2, -2])
+    with pytest.raises(ValueError, match="increasing"):
+        quadratic.mean_gradient(1 * u.m, 100 * u.cm)
+    with pytest.raises(ValueError, match="range"):
+        quadratic.mean_gradient(-1 * u.m, 1 * u.m)
