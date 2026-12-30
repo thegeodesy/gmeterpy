@@ -49,7 +49,34 @@ def main():
     parser.add_argument(
         "--transfer", action="append", type=float, nargs=2, metavar=("FROM_M", "TO_M")
     )
-    parser.add_argument("--interval", type=float, nargs=2, metavar=("LOW_M", "HIGH_M"))
+    parser.add_argument(
+        "--interval",
+        type=float,
+        nargs=2,
+        metavar=("LOW_M", "HIGH_M"),
+        help="Height limits for profile and omission diagnostics (default measured range)",
+    )
+    parser.add_argument(
+        "--gradient",
+        type=float,
+        action="append",
+        metavar="HEIGHT_M",
+        help="Local vertical gradient in µGal/m",
+    )
+    parser.add_argument(
+        "--mean-gradient",
+        type=float,
+        action="append",
+        nargs=2,
+        metavar=("FROM_M", "TO_M"),
+        help="Mean gradient over a height interval",
+    )
+    parser.add_argument(
+        "--destination",
+        type=float,
+        metavar="HEIGHT_M",
+        help="Also maximise transfer uncertainty to this fixed height",
+    )
     parser.add_argument("--allow-extrapolation", action="store_true")
     parser.add_argument(
         "--loso",
@@ -143,7 +170,11 @@ def _review(args):
         allow_extrapolation=args.allow_extrapolation,
     )
     graph = review.graph
-    report = review.report()
+    report = review.report(
+        gradients=args.gradient or (),
+        mean_gradients=args.mean_gradient or (),
+        destination=args.destination,
+    )
     report.update(
         input=path.name,
         sha256=hashlib.sha256(payload).hexdigest(),
@@ -164,6 +195,7 @@ def _review(args):
         f"Measured heights (m) {report['height_range_m']}",
         f"Redundant derived ties {rows.index[~graph.tree_edge].tolist()}",
     ]
+    lines.extend(_interval_lines(report))
     if graph.components.max() > 1:
         lines.append("Disconnected levels within sets. See component counts below.")
     tables = {
@@ -224,6 +256,44 @@ def _review(args):
 
         plt.close(figure)
     print(text, end="")
+
+
+def _interval_lines(report):
+    """Render the estimates in the structured review without recomputing them."""
+    interval = report["interval"]
+
+    def flag(row):
+        return " (extrapolated)" if row["extrapolated"] else ""
+
+    def estimate(row):
+        return f"{row['value']:.6f} +/- {row['std']:.6f}"
+
+    lines = [
+        f"Profile interval {interval['lower_m']:g} to {interval['upper_m']:g} m{flag(interval)}",
+        "Gradients (µGal/m), +/- one standard uncertainty",
+    ]
+    for key in ("minimum_gradient", "maximum_gradient", "mean_gradient"):
+        lines.append(f"{key.split('_')[0].capitalize()} {estimate(interval[key])}")
+    for row in report["gradients"]:
+        lines.append(f"At {row['height_m']:g} m {estimate(row)}{flag(row)}")
+    for row in report["mean_gradients"]:
+        lines.append(
+            f"Mean from {row['source_m']:g} to {row['target_m']:g} m {estimate(row)}{flag(row)}"
+        )
+    departure = interval["secant_departure_ugal"]
+    lines.append(
+        f"Peak profile minus chord at {departure['height_m']:g} m {estimate(departure)} µGal"
+    )
+    for key, label in (
+        ("maximum_transfer", "Maximum transfer"),
+        ("fixed_destination", "Fixed destination"),
+    ):
+        if key in interval:
+            row = interval[key]
+            lines.append(
+                f"{label} standard uncertainty {row['std_ugal']:.6f} µGal from {row['source_m']:g} to {row['target_m']:g} m{flag(row)}"
+            )
+    return lines
 
 
 def generate_report(report_file, data, res, gp, station):

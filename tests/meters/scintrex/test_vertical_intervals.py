@@ -217,3 +217,59 @@ def test_interior_maximum_from_known_covariance():
         rtol=0,
         atol=1e-12,
     )
+
+
+def test_interval_report_and_cli(tmp_path, monkeypatch, capsys, sochi_fit):
+    import json
+    import sys
+
+    from gmeterpy.analysis import review_vertical_survey
+    from gmeterpy.cli.vgfit import main
+
+    review = review_vertical_survey(
+        sochi_fit.table,
+        station="Sochi",
+        height_datum="mark",
+        interval=(0.3, 1.2),
+        allow_extrapolation=True,
+    )
+    report = review.report(gradients=[0.7], mean_gradients=[(0.3, 1.2)], destination=0)
+    summary = report["interval"]
+    assert summary["fixed_destination"]["extrapolated"]
+    assert not summary["extrapolated"]
+    assert summary["mean_gradient"]["value"] == report["mean_gradients"][0]["value"]
+    assert summary["secant_departure_ugal"]["height_m"] == pytest.approx(0.75)
+    assert summary["maximum_transfer"]["target_m"] <= 1.2
+
+    path = Path(__file__).parents[3] / "examples/vgfit/sochi.csv"
+    argv = [
+        "vgfit",
+        str(path),
+        "--interval",
+        ".3",
+        "1.2",
+        "--gradient",
+        ".7",
+        "--mean-gradient",
+        ".3",
+        "1.2",
+        "--destination",
+        "0",
+        "--json",
+        "-o",
+        str(tmp_path),
+    ]
+    monkeypatch.setattr(sys, "argv", argv)
+    with pytest.raises(SystemExit):
+        main()
+    assert "range" in capsys.readouterr().err
+    assert not list(tmp_path.iterdir())
+
+    monkeypatch.setattr(sys, "argv", [*argv, "--allow-extrapolation"])
+    main()
+    text = capsys.readouterr().out
+    assert "Fixed destination standard uncertainty 2.278287 µGal" in text
+    assert "to 0 m (extrapolated)" in text
+    actual = json.loads((tmp_path / "sochi_vgg_fit.json").read_text())
+    for key in ("interval", "gradients", "mean_gradients"):
+        assert actual[key] == report[key]
