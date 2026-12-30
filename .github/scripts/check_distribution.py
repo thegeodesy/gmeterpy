@@ -113,6 +113,8 @@ def main():
             survey = Path("examples/vgfit/sochi.csv")
             (case / survey.parent).mkdir(parents=True)
             shutil.copyfile(ROOT / survey, case / survey)
+            aboa = survey.with_name("makinen2010_table1.csv")
+            shutil.copyfile(ROOT / aboa, case / aboa)
             subprocess.run(
                 [str(python), "-I", str(SCRIPTS / "check_install.py"), "fetch"],
                 cwd=case,
