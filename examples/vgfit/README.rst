@@ -5,6 +5,16 @@ Run these commands from the repository root after installing gMeterPy.
 Use a fresh output directory for each run. The positional command writes
 a text report and a PNG. Add ``--json`` for the input hash, individual ties,
 closure checks, fitted coefficients, covariance and review tables.
+The profile plot aligns each group of connected levels to the curve by
+removing its mean discrepancy. The points have no absolute gravity datum.
+The second panel shows residuals for the ties used in the adjustment.
+
+For the historical floating-level fit with equal weights use
+``vgfit -i examples/vgfit/sochi.csv -n Sochi`` or pipe the CSV into
+``vgfit -i - -n Sochi``. Both write ``Sochi_all.png`` and
+``vg_Sochi_fit_all.txt`` in the working directory, replacing existing
+files. Adding review options such as ``--compare`` or ``--json`` switches
+to the directed adjustment used by the positional commands below.
 
 Sochi
 -----
@@ -35,7 +45,10 @@ Aboa
 J. Mäkinen (2010), *Gravity gradients above piers in absolute gravimetry:
 use remove-restore for the pier attraction*, TG-SMM2010 conference
 manuscript, St Petersburg, 22–25 June. The proceedings appeared in 2012,
-pp. 90–97. The CSV adds ``campaign_id`` from the year of the survey.
+pp. 90–97 (see the `National Land Survey of Finland bibliography
+<https://www.maanmittauslaitos.fi/en/research/publications/geodesy-and-geodynamics/geodesy-and-geodynamics-publications-until-2021>`_).
+The CSV adds ``campaign_id`` from the year of the survey. The manuscript
+does not specify separate redistribution terms for the measurements.
 
 .. code-block:: console
 

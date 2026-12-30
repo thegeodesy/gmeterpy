@@ -3,6 +3,7 @@
 import argparse
 import hashlib
 import json
+import sys
 from io import BytesIO
 from pathlib import Path
 
@@ -32,7 +33,7 @@ def main():
         "-i",
         "--input",
         type=Path,
-        help="Historical floating fit unless review options are supplied",
+        help="Use - for stdin. Historical floating fit unless review options are supplied",
     )
     parser.add_argument("-n", "--name", help="Station name")
     parser.add_argument("-d", "--degree", type=int, default=2)
@@ -62,7 +63,9 @@ def main():
         help="Compare linear and quadratic held-out errors",
     )
     parser.add_argument("--residuals", action="store_true")
-    parser.add_argument("--highlight", help="Set or campaign/set for residual plot")
+    parser.add_argument(
+        "--highlight", help="Set or campaign/set to highlight in both panels"
+    )
     parser.add_argument("--json", action="store_true", help="Also write a JSON report")
     parser.add_argument(
         "-o", "--output", type=Path, help="Output directory for directed adjustment"
@@ -74,8 +77,12 @@ def main():
         if args.input and not any(
             v for k, v in vars(args).items() if k not in {"input", "degree", "name"}
         ):
-            data = pd.read_csv(args.input)
+            data = pd.read_csv(sys.stdin if args.input == Path("-") else args.input)
             fit = fit_floating_gravity(data, deg=args.degree)
+            print(
+                "Historical floating-level least squares with equal level weights",
+                file=sys.stderr,
+            )
             station = args.name or ""
             fit.plot(station).figure.savefig(station + "_all.png")
             generate_report(
@@ -93,7 +100,11 @@ def main():
 
 def _review(args):
     path = args.survey or args.input
-    payload = path.read_bytes()
+    if path == Path("-"):
+        payload = sys.stdin.buffer.read()
+        path = Path("stdin")
+    else:
+        payload = path.read_bytes()
     mapping = {}
     for item in args.column or []:
         key, _, value = item.partition("=")
@@ -146,7 +157,8 @@ def _review(args):
     lines = [
         f"{station} | {report['height_datum']} | degree {args.degree} | {report['dof']} residual degrees of freedom",
         f"{path.name} SHA256 {report['sha256']}",
-        "Equal level variance. Amplitudes (µGal) in ascending powers of h / 1 m",
+        f"Directed differences | {report['estimator']} | {report['weighting']}",
+        "Amplitudes (µGal) in ascending powers of h / 1 m",
         str(report["amplitudes_ugal"]),
         f"Level scatter (µGal) {report['level_std_ugal']}",
         f"Measured heights (m) {report['height_range_m']}",
@@ -161,7 +173,7 @@ def _review(args):
         "Transfers": review.transfers,
         "Omissions": review.omissions,
         "Held out": review.predictions,
-        "Held-out comparison": review.comparison,
+        f"Held-out comparison ({report['score']}, µGal)": review.comparison,
     }
     if args.residuals:
         tables["Residuals"] = review.fit.diagnostics[

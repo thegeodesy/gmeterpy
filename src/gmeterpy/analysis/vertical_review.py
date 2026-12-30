@@ -92,13 +92,17 @@ class VerticalReview:
         ----------
         highlight : optional
             Run identifier as stored in the input, including the campaign
-            where present. Highlight its residuals in orange.
+            where present. Highlight the set in orange.
 
         Returns
         -------
         matplotlib.figure.Figure
             Profile with pointwise ±1 standard uncertainty at fixed
-            heights and observed minus fitted residuals in input order.
+            heights and observed minus fitted residuals in fit order.
+            For derived differences, relative levels are aligned to
+            the curve by subtracting the mean discrepancy within each
+            component. This display convention uses equal weights even
+            when the fit uses a supplied level covariance.
             The caller controls display and saving.
 
         Raises
@@ -132,6 +136,23 @@ class VerticalReview:
             xlabel=f"Height above {fit.profile.height_datum} (m)",
             ylabel=f"Gravity change from {low:g} m (µGal)",
         )
+        if not self.graph.empty:
+            _, levels = _vertical_graph(self.observations)
+            first = True
+            for run, blocks in levels.items():
+                for heights, gravity in blocks:
+                    predicted = fit.profile.difference(low, heights)
+                    aligned = gravity + np.mean(predicted - gravity)
+                    profile.scatter(
+                        heights,
+                        aligned,
+                        color="C1" if run == highlight else "C0",
+                        edgecolors="white",
+                        linewidths=0.6,
+                        zorder=4 if run == highlight else 3,
+                        label="Aligned levels" if first else None,
+                    )
+                    first = False
         profile.legend()
         residual.axhline(0, color="0.6", linewidth=0.8)
         residual.scatter(
@@ -139,10 +160,24 @@ class VerticalReview:
             rows.residual_ugal,
             c=["C1" if key == highlight else "C0" for key in rows.runn],
         )
-        residual.set_xticks(
-            np.arange(len(rows)), list(map(str, rows.index)), rotation=60
-        )
-        residual.set(xlabel="Tie ID", ylabel="Observed minus fitted (µGal)")
+        if highlight is not None:
+            label = (
+                "/".join(map(str, highlight))
+                if isinstance(highlight, tuple)
+                else str(highlight)
+            )
+            residual.plot([], [], "o", color="C1", label=f"Set {label}")
+            residual.legend()
+        if len(rows) <= 20:
+            residual.set_xticks(
+                np.arange(len(rows)), list(map(str, rows.index)), rotation=60
+            )
+            residual.set_xlabel("Tie ID")
+        else:
+            ticks = np.linspace(0, len(rows) - 1, 8, dtype=int)
+            residual.set_xticks(ticks, ticks + 1)
+            residual.set_xlabel("Tie position in fit")
+        residual.set_ylabel("Observed minus fitted (µGal)")
         return fig
 
 

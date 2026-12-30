@@ -141,6 +141,7 @@ def test_report_and_figure():
     figure = review.plot(highlight=("1994", "1"))
     figure.canvas.draw()
     assert len(figure.axes) == 2
+    assert figure.axes[1].get_legend().get_texts()[0].get_text() == "Set 1994/1"
     assert len(figure.axes[1].collections[0].get_offsets()) == 7
     plt.close(figure)
     with pytest.raises(ValueError, match="Unknown"):
@@ -313,3 +314,66 @@ def test_independent_tie_score_and_permuted_covariance():
     assert base.comparison.rms_ugal.iloc[1] == pytest.approx(
         np.sqrt(np.mean(base.predictions.error_ugal**2))
     )
+
+
+@pytest.mark.parametrize("directed", [False, True])
+def test_pipe_csv(tmp_path, directed):
+    import os
+    import subprocess
+    import sys
+
+    command = [
+        sys.executable,
+        "-c",
+        "from gmeterpy.cli.vgfit import main; main()",
+        "-i",
+        "-",
+        "-n",
+        "Sochi",
+    ]
+    if directed:
+        command.extend(["--json", "--compare"])
+    result = subprocess.run(
+        command,
+        cwd=tmp_path,
+        input=(EXAMPLES / "sochi.csv").read_bytes(),
+        capture_output=True,
+        check=True,
+        env={**os.environ, "MPLBACKEND": "Agg"},
+    )
+    if directed:
+        assert (
+            b"Directed differences | least squares | equal level variance"
+            in result.stdout
+        )
+        assert b"centred level RMS per contrast" in result.stdout
+        assert (tmp_path / "stdin_vgg_fit.json").is_file()
+    else:
+        assert b"Historical floating-level least squares" in result.stderr
+        assert (tmp_path / "Sochi_all.png").is_file()
+        assert "Prediction table" in (tmp_path / "vg_Sochi_fit_all.txt").read_text()
+
+
+def test_aligned_levels_and_large_survey():
+    import matplotlib.pyplot as plt
+    import pandas as pd
+
+    from gmeterpy.analysis import review_vertical_survey
+
+    rows = read_vertical_ties(EXAMPLES / "sochi.csv")
+    survey = pd.concat(
+        [rows.assign(runn=rows.runn + "-" + str(i)) for i in range(3)],
+        ignore_index=True,
+    )
+    review = review_vertical_survey(
+        survey, station="Sochi", height_datum="mark", omissions=False
+    )
+    figure = review.plot(highlight="1-0")
+    profile, residual = figure.axes
+    levels = profile.collections[1].get_offsets()
+    np.testing.assert_allclose(
+        levels[:, 1] - levels[0, 1], [0, -140.6, -299.9], atol=1e-10, rtol=0
+    )
+    assert len(residual.get_xticks()) <= 8
+    assert residual.get_legend().get_texts()[0].get_text() == "Set 1-0"
+    plt.close(figure)
