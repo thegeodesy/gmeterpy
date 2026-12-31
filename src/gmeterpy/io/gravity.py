@@ -5,7 +5,7 @@ from math import isclose, isfinite
 
 import numpy as np
 from scipy.sparse import csr_matrix
-from thegeodesy import u
+from thegeodesy import analysis, u
 from thegeodesy.analysis import ObservationOperator, ObservationRow
 from thegeodesy.conventions import tide_system
 from thegeodesy.data import ObservationVector
@@ -181,6 +181,7 @@ def occupation_record(
         coefficients follow `thegeodesy.analysis.ObservationRow.mean`.
         If both reductions are omitted, return the original absolute rows.
         Otherwise output differences then means in the supplied orders.
+        Differences promote float16 and float32 samples to binary64.
     epochs, heights : mapping, optional
         Representative scalar UTC epochs or measured reporting heights by
         visit. See `AbsoluteOccupation.locate` for defaults and limits.
@@ -566,6 +567,12 @@ def gravity_corrections(record, field):
     act on signed responses without centring because the numerical offsets
     are fixed. This checks consistency without refitting the network or
     authenticating its ancestry. Use a trusted record.
+    Replay uses `thegeodesy.analysis.verify_linear_map` with an input-only
+    rounding scale. Occupation means retain their sample order and centre.
+    Network and occupation corrections promote float16 and float32
+    samples to binary64 before subtraction. Replay also accepts older
+    records that rounded all differences at sample precision. The comparison uses
+    the same binary64 rounding bound for all records.
     See `occupation_record` for a runnable example.
     """
     if not isinstance(field, ScalarField):
@@ -608,35 +615,102 @@ def gravity_corrections(record, field):
 
 
 def _check_reduction(
-    name, saved, predicted, inputs, matrix, terms, endpoints=None, conversion=0
+    name, saved, inputs, matrix, terms, *, centres=None, intermediates=()
 ):
-    """Bound rounding per output and per signed source column."""
-    delta = predicted - saved
-    eps = 32 * np.finfo(float).eps * terms
-    weights = abs(matrix)
-    scale = weights @ abs(inputs.nominal.magnitude)
-    extra = {}
-    if endpoints is not None:
-        # The fitted endpoints were rounded separately before subtraction.
-        # A small net reading coefficient can hide two large contributions.
-        incidence, parameters = endpoints
-        scale += abs(incidence) @ abs(parameters.nominal.magnitude)
-        extra = parameters.responses
-
-    if not np.all(abs(delta.nominal.magnitude) <= eps * scale + conversion):
-        raise ValueError(f"{name} gravity disagrees with the declared reduction")
-
-    sources = inputs.responses
-    for source, effect in delta.responses.items():
-        if source not in sources:
-            raise ValueError(f"{name} has an unexplained uncertainty source")
-        bound = weights @ abs(sources[source])
-        if source in extra:
-            bound += abs(incidence) @ abs(extra[source])
-        if (abs(effect) - eps * bound).max() > 0:
+    """Check a saved µGal reduction and its signed source responses."""
+    try:
+        analysis.verify_linear_map(
+            matrix,
+            inputs,
+            saved,
+            summation_length=terms,
+            include_output=False,
+            centres=centres,
+            conversion_basis="recorded",
+            intermediates=intermediates,
+        )
+    except (ValueError, FloatingPointError) as exc:
+        if str(exc) == "Unexplained uncertainty source":
+            raise ValueError(f"{name} has an unexplained uncertainty source") from exc
+        if str(exc).startswith("Inconsistent signed response"):
             raise ValueError(
                 f"{name} uncertainty disagrees with the declared reduction"
-            )
+            ) from exc
+        if str(exc) == "Output values disagree with the linear reduction":
+            raise ValueError(
+                f"{name} gravity disagrees with the declared reduction"
+            ) from exc
+        raise ValueError(f"{name} reduction: {exc}") from exc
+
+
+class _LegacyReplayOperator(ObservationOperator):
+    """Preserve sample precision before stacking differences with means."""
+
+    def apply(self, samples):
+        nominal = samples.values.nominal
+        kinds = {row.kind for row in self.rows.values()}
+        if "difference" not in kinds:
+            return super().apply(samples)
+
+        if nominal.dtype.kind in "iu" and "mean" in kinds:
+            # Subtract integer endpoints exactly with the public operator.
+            # Only the subsequent stack with a mean rounds to binary64.
+            def reduce_row(key, row):
+                part = ObservationOperator(row.samples, {key: row})
+                value = part.apply(samples.take(row.samples)).values[0]
+                return value.with_nominal(value.nominal.astype(float))
+
+            values = Quantity.stack(reduce_row(k, r) for k, r in self.rows.items())
+            return ObservationVector(tuple(self.rows), values)
+
+        result = super().apply(samples)
+        if nominal.dtype not in (np.float16, np.float32):
+            return result
+
+        readings = dict(zip(self.ids, nominal.magnitude, strict=True))
+        levels = result.values.nominal
+        for i, row in enumerate(self.rows.values()):
+            if row.kind != "difference":
+                continue
+            start, end = row.samples
+            levels.magnitude[i] = readings[end] - readings[start]
+        if kinds == {"difference"}:
+            levels = levels.astype(nominal.dtype)
+        return ObservationVector(result.ids, result.values.with_nominal(levels))
+
+
+def _occupation_replays(inputs, observations, operator):
+    """Yield whole-vector replays in the recorded parent units."""
+    legacy = _LegacyReplayOperator(operator.ids, operator.rows)
+    differences = [r.samples for r in operator.rows.values() if r.kind == "difference"]
+    if not differences or inputs.nominal.dtype not in (np.float16, np.float32):
+        yield inputs, legacy
+        return
+
+    # Conversion retains the original samples, but rebuilding the output
+    # resets its origin. Output units can suggest which input to try first.
+    units = dict.fromkeys((inputs.nominal.units, inputs.original_unit))
+    hints = (observations.original_unit, observations.nominal.units)
+    for unit in sorted(units, key=lambda unit: unit not in hints):
+        working = inputs.to(unit)
+        nominal = working.nominal
+        # Only the promoted writer could produce a finite vector if
+        # any difference would overflow at sample precision.
+        limit = np.finfo(nominal.dtype)
+        threshold = float(limit.max) + 2.0 ** (limit.maxexp - limit.nmant - 2)
+        levels = dict(zip(operator.ids, map(float, nominal.magnitude), strict=True))
+        changes = [levels[b] - levels[a] for a, b in differences]
+        if all(abs(change) < threshold for change in changes):
+            # Only a differences-only stack retains sample precision.
+            # Probe its display conversion without touching any responses.
+            if len(differences) == len(operator.rows):
+                narrow = u.Quantity(np.asarray(changes, dtype=nominal.dtype), unit)
+                with np.errstate(over="ignore"):
+                    if not np.isfinite(narrow.m_as(u.uGal)).all():
+                        yield working, operator
+                        continue
+            yield working, legacy
+        yield working, operator
 
 
 def _verify_reduction(record, operator):
@@ -644,18 +718,25 @@ def _verify_reduction(record, operator):
     parents = record["parents"]
     if not isinstance(parents, ObservationVector) or any(parents.mask):
         raise ValueError("Expected active parent observations")
-    saved = record["observations"].values.to(u.uGal)
+    observations = record["observations"].values
+    saved = observations.to(u.uGal)
     if record["reduction"]["kind"] == "network":
         _verify_network(record, operator, parents, saved)
         return
 
-    inputs = parents.take(operator.ids, require_all=True)
-    predicted = operator.apply(inputs).values.to(u.uGal)
+    inputs = parents.take(operator.ids, require_all=True).values
     # Earlier exports used a different summation order for means.
     terms = max(len(r.samples) for r in operator.rows.values())
-    _check_reduction(
-        "Occupation", saved, predicted, inputs.values.to(u.uGal), operator.matrix, terms
-    )
+    for working, replay in _occupation_replays(inputs, observations, operator):
+        try:
+            _check_reduction("Occupation", saved, working, replay, terms)
+        except ValueError as exc:
+            if str(exc.__cause__) != "Output values disagree with the linear reduction":
+                raise
+            mismatch = exc
+        else:
+            return
+    raise mismatch
 
 
 def _network_numbers(values):
@@ -674,8 +755,6 @@ def _network_numbers(values):
 
 def _verify_network(record, operator, parents, saved):
     """Replay the directed contrasts from two archived stages of the fit."""
-    from gmeterpy.analysis._linear import transform
-
     reduction = record["reduction"]
     _network_numbers(reduction["coefficients"])
     _network_numbers(reduction["centres_ugal"])
@@ -729,37 +808,29 @@ def _verify_network(record, operator, parents, saved):
         or set(gravity) != points.keys() - {datum}
     ):
         raise ValueError("Inconsistent network gravity parameters or datum")
-    # The datum is exactly zero and has no fitted gravity column.
-    selection = np.zeros((len(operator.ids), len(labels)))
+    # The datum has no fitted column. Make its exact zero explicit when
+    # needed to represent a two-term sum with a single fitted parameter.
+    if len(labels) == 1:
+        gravity[datum] = 1
+        parameters = Quantity.stack([parameters[0], Quantity.exact(0 * u.uGal)])
+    selection = np.zeros((len(operator.ids), len(parameters.nominal)))
     for i, point in enumerate(operator.ids):
-        if point != datum:
+        if point in gravity:
             selection[i, gravity[point]] = 1
     endpoints = csr_matrix(operator.matrix @ selection)
-    _check_reduction(
-        "Network", saved, transform(endpoints, parameters), parameters, endpoints, 2
-    )
+    _check_reduction("Network", saved, parameters, endpoints, 2)
 
-    readings = parents.values.to(u.uGal)
-    centred = readings - centres * u.uGal
-    projection = csr_matrix(a)
-    conversion = 0
-    if parents.values.nominal.units != u.uGal:
-        # Allow two unit scalings and rounded conversion factors before
-        # centring. The native µGal record incurs no such allowance.
-        conversion = (
-            4
-            * np.finfo(float).eps
-            * (abs(projection) @ abs(readings.nominal.magnitude))
-        )
+    # A small net reading coefficient can hide two large contributions
+    # from the separately rounded endpoints. Preserve the recorded input
+    # unit so conversion before centring is counted only when needed.
     _check_reduction(
         "Network",
         saved,
-        transform(projection, centred),
-        centred,
-        projection,
+        parents.values,
+        csr_matrix(a),
         len(parents.ids),
-        endpoints=(endpoints, parameters),
-        conversion=conversion,
+        centres=centres * u.uGal,
+        intermediates=((endpoints, parameters),),
     )
 
 

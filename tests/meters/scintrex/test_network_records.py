@@ -223,7 +223,8 @@ def test_mixed_meter_directed_closure(prepared, survey_mark):
     assert_allclose((q[0] + q[1] + q[2]).uncertainty.std.m_as(u.uGal), 0, atol=1e-13)
 
 
-def test_network_reporting_field(prepared, survey_mark, tmp_path):
+@pytest.fixture
+def reporting_network(prepared, survey_mark):
     west = prepared("AB", [0, 7], meter=ScintrexCG5)
     east = prepared("BC", [3, 2], meter=ScintrexCG6, loop="east")
     fit = RelativeGravityModel(reference="B", drift="none").adjust(
@@ -231,15 +232,60 @@ def test_network_reporting_field(prepared, survey_mark, tmp_path):
     )
     epoch = Epoch.from_iso("2020-01-01T01:00:00", scale="utc")
     marks = {key: survey_mark(key, x=6371000 + i) for i, key in enumerate("ABC")}
-    record = network_record(
-        fit,
-        marks,
-        {"ca": ("C", "A")},
-        epoch=epoch,
-        correction_basis="static",
-        reference="tie",
-    )
 
+    def build(pairs):
+        return network_record(
+            fit, marks, pairs, epoch=epoch, correction_basis="static", reference="tie"
+        )
+
+    return build
+
+
+@pytest.mark.parametrize("dtype", [np.float16, np.float32, np.float64])
+@pytest.mark.parametrize("unit", [u.uGal, u.mGal])
+def test_network_sample_precision(reporting_network, tmp_path, dtype, unit):
+    # C to A, its reverse and a difference ending at the fitted datum.
+    # The datum constrains the fit, not the correction sampled at B.
+    pairs = {"ca": ("C", "A"), "ac": ("A", "C"), "ab": ("A", "B")}
+    path = tmp_path / "directions"
+    save_record(path, reporting_network(pairs))
+    record = load_record(path)
+    assert reporting_sites(record).ids == ("C", "A", "B")
+    raw = np.array([1 + np.finfo(dtype).eps, 4, -2], dtype=dtype)
+    shared = Quantity(0 * unit, uncertainty=1)
+    source = shared + Quantity(raw * unit, uncertainty=1)
+    values = Quantity.from_responses(u.Quantity(raw, unit), source.responses)
+    field = ScalarField(unit, lambda p: ObservationVector(p.ids, values))
+    result = gravity_corrections(record, field)
+    c, a, b = values.to(u.uGal).nominal.magnitude.astype(float)
+    expected = np.array([a - c, c - a, b - a])
+    assert result.ids == tuple(pairs)
+    assert result.values.nominal.units == u.uGal
+    np.testing.assert_array_equal(
+        result.values.nominal.magnitude, expected, strict=True
+    )
+    transform = np.array([[-1, 1, 0], [1, -1, 0], [0, -1, 1]])
+    for key, matrix in values.to(u.uGal).responses.items():
+        signed = transform @ matrix.toarray()
+        np.testing.assert_array_equal(result.values.responses[key].toarray(), signed)
+
+
+def test_network_integer_and_masked_samples(reporting_network):
+    record = reporting_network({"ca": ("C", "A")})
+    levels = u.Quantity(np.array([4, 1], dtype=np.uint64), u.uGal)
+    values = Quantity.from_responses(levels, {})
+    field = ScalarField(u.uGal, lambda p: ObservationVector(p.ids, values))
+    assert gravity_corrections(record, field).values.nominal.magnitude.tolist() == [-3]
+    masked = ScalarField(
+        u.uGal, lambda p: ObservationVector(p.ids, values, (True, False))
+    )
+    with pytest.raises(ValueError, match="mask"):
+        gravity_corrections(record, masked)
+
+
+def test_network_reporting_field(reporting_network, tmp_path):
+    epoch = Epoch.from_iso("2020-01-01T01:00:00", scale="utc")
+    record = reporting_network({"ca": ("C", "A")})
     save_record(tmp_path / "pair", record)
     record = load_record(tmp_path / "pair")
     sites = reporting_sites(record)
@@ -288,13 +334,38 @@ def test_verify_fitted_endpoints_and_original_readings(prepared, survey_mark, tm
     def offsets(sites):
         return ObservationVector(sites.ids, Quantity.exact([1, 3] * u.uGal))
 
-    correction = gravity_corrections(record, ScalarField(u.uGal, offsets))
+    with patch.object(
+        analysis, "verify_linear_map", wraps=analysis.verify_linear_map
+    ) as verify:
+        correction = gravity_corrections(record, ScalarField(u.uGal, offsets))
+    fitted, original = verify.call_args_list
+    assert fitted.kwargs["summation_length"] == 2
+    assert original.kwargs["summation_length"] == 4
+    assert original.kwargs["conversion_basis"] == "recorded"
+    assert original.kwargs["centres"].units == u.uGal
+    ((matrix, parameters),) = original.kwargs["intermediates"]
+    assert matrix is fitted.args[0] and parameters is fitted.args[1]
+    assert not any(call.kwargs["include_output"] for call in (fitted, original))
     assert_allclose(correction.values.nominal.m_as(u.uGal), [2], rtol=0, atol=0)
 
     invalid = ScalarField(
         u.uGal, lambda _: pytest.fail("Invalid network reached the field")
     )
+    with patch.object(
+        analysis,
+        "verify_linear_map",
+        side_effect=[None, RuntimeError("reading replay")],
+    ):
+        with pytest.raises(RuntimeError, match="reading replay"):
+            gravity_corrections(record, invalid)
+
+    # Reverse just one nonzero response. Its variance is unchanged.
+    responses = dict(q.responses)
+    source = next(key for key, effect in responses.items() if effect.count_nonzero())
+    responses[source] = -responses[source]
+    reversed_source = Quantity.from_responses(q.nominal, responses)
     for bad in (
+        reversed_source,
         q.with_nominal(-q.nominal),
         Quantity.exact(q.nominal),
         (-q).with_nominal(q.nominal),  # Same covariance, opposite signed responses.
@@ -304,6 +375,10 @@ def test_verify_fitted_endpoints_and_original_readings(prepared, survey_mark, tm
             gravity_corrections(altered, invalid)
 
     parents = record["parents"]
+    renamed = replace(parents, ids=("unknown", *parents.ids[1:]))
+    with pytest.raises(ValueError, match="Network parents"):
+        gravity_corrections(record | {"parents": renamed}, invalid)
+
     # Reconstruct the converted values so no original µGal representation
     # survives the conversion to SI. Rounding precedes zero removal.
     si = parents.values.to(u.m / u.s**2)
@@ -325,7 +400,10 @@ def test_verify_fitted_endpoints_and_original_readings(prepared, survey_mark, tm
     beta = reduction["parameters"]
     centres = np.array(reduction["centres_ugal"])
     coefficients = np.array(reduction["coefficients"])
+    shift = np.zeros(len(beta.nominal))
+    shift[reduction["labels"].index(("gravity", "A"))] = 1
     for change in (
+        {"parameters": beta + shift * u.uGal},
         {"coefficients": coefficients * u.m},
         {"coefficients": [np.ma.array(coefficients[0], mask=True)]},
         {"coefficients": coefficients.astype(complex)},
@@ -340,3 +418,17 @@ def test_verify_fitted_endpoints_and_original_readings(prepared, survey_mark, tm
     ):
         with pytest.raises(ValueError, match=r"[Nn]etwork"):
             gravity_corrections(record | {"reduction": reduction | change}, invalid)
+
+
+@pytest.mark.parametrize("samples", [(1, 2**26), (-3e38, 3e38)])
+def test_promoted_network_correction(reporting_network, samples):
+    record = reporting_network({"ca": ("C", "A")})
+    raw = np.array(samples, dtype=np.float32)
+    values = Quantity.from_responses(u.Quantity(raw, u.uGal), {})
+    result = gravity_corrections(
+        record, ScalarField(u.uGal, lambda p: ObservationVector(p.ids, values))
+    )
+    expected = np.array([float(raw[1]) - float(raw[0])])
+    np.testing.assert_array_equal(
+        result.values.nominal.magnitude, expected, strict=True
+    )

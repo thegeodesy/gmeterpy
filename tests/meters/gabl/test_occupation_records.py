@@ -1,11 +1,13 @@
 """Portable absolute values, ordered parents and signed reductions."""
 
 from dataclasses import replace
+from itertools import count
+from unittest.mock import patch
 
 import numpy as np
 import pytest
 from numpy.testing import assert_allclose
-from thegeodesy import u
+from thegeodesy import analysis, u
 from thegeodesy.data.records import load_record, save_record
 from thegeodesy.metrology import Quantity, SourceRegistry
 from thegeodesy.referencing import Epoch
@@ -275,6 +277,11 @@ def test_unique_anchor_and_target_identity_and_report_height(tied_mark, survey_m
 
 
 def test_signed_rows_at_binary64_resolution(survey_mark, tmp_path):
+    from thegeodesy.data import ObservationVector
+    from thegeodesy.fields import ScalarField
+
+    from gmeterpy.io import gravity_corrections
+
     # Changes are in last-place units at terrestrial gravity. A matrix
     # product on the uncentred absolutes can lose a step here.
     base = 980000000.0
@@ -298,6 +305,19 @@ def test_signed_rows_at_binary64_resolution(survey_mark, tmp_path):
     save_record(tmp_path / "weighted", record)
     saved = load_record(tmp_path / "weighted")
 
+    def constant(sites):
+        return ObservationVector(sites.ids, Quantity.exact(np.ones(3) * u.uGal))
+
+    with patch.object(
+        analysis, "verify_linear_map", wraps=analysis.verify_linear_map
+    ) as verify:
+        correction = gravity_corrections(saved, ScalarField(u.uGal, constant))
+    np.testing.assert_array_equal(correction.values.nominal.m_as(u.uGal), [0, 1])
+    verify.assert_called_once()
+    assert isinstance(verify.call_args.args[0], analysis.ObservationOperator)
+    assert verify.call_args.kwargs["summation_length"] == 3
+    assert verify.call_args.kwargs["include_output"] is False
+
     assert saved["samples"]["B"]["epoch"].isoformat().startswith("2025-01-01T00:12:00")
     q = saved["observations"].values
     assert q[1].uncertainty.missing
@@ -316,6 +336,127 @@ def test_signed_rows_at_binary64_resolution(survey_mark, tmp_path):
         occupation_record(
             visits, marks, means={"m": {"A": -0.5, "B": 0.25, "C": 1.25 + 2e-14}}
         )
+
+
+@pytest.mark.parametrize("dtype", [np.float16, np.float32])
+@pytest.mark.parametrize("mixed", [False, True])
+def test_replay_difference_rounded_before_stacking(survey_mark, tmp_path, dtype, mixed):
+    from thegeodesy.data import ObservationVector
+    from thegeodesy.fields import ScalarField
+
+    from gmeterpy.io import gravity_corrections
+
+    # B - A is halfway between 3 µGal and its predecessor in the input
+    # dtype. Earlier writers rounded to even before stacking with any mean.
+    step = float(np.finfo(dtype).eps)
+    visits = _visits()
+    pair = {}
+    for key, value in (("A", 1 + step), ("B", 4)):
+        nominal = u.Quantity(np.asarray(value, dtype=dtype), u.uGal)
+        pair[key] = replace(visits[key], gravity=Quantity.from_responses(nominal, {}))
+    data = occupation_record(
+        pair,
+        {k: survey_mark(k) for k in pair},
+        differences={"ab": ("A", "B")},
+        means={"mean": {"B": 0.5, "A": 0.5}} if mixed else None,
+    )
+    current = data["observations"]
+    assert current.values.nominal.dtype == np.float64
+    assert current.values.nominal.magnitude[0] == 3 - step
+
+    def constant(sites):
+        return ObservationVector(sites.ids, Quantity.exact([1, 1] * u.uGal))
+
+    field = ScalarField(u.uGal, constant)
+    expected = [0, 1] if mixed else [0]
+    result = gravity_corrections(data, field)
+    assert result.values.nominal.magnitude.tolist() == expected
+
+    promoted = [3 - step]
+    if mixed:
+        promoted.append(2.5 + step / 2)
+    values = Quantity.exact(promoted * u.uGal)
+    save_record(
+        tmp_path / "promoted", data | {"observations": replace(current, values=values)}
+    )
+    replay = gravity_corrections(load_record(tmp_path / "promoted"), field)
+    assert replay.values.nominal.magnitude.tolist() == expected
+
+    # Mixed rows were stored as binary64 even though the difference
+    # had already been rounded. The exact mean is (4 + 1 + step) / 2.
+    levels = np.array([3, 2.5 + step / 2]) if mixed else np.array([3], dtype=dtype)
+    legacy = Quantity.from_responses(u.Quantity(levels, u.uGal), {})
+    path = tmp_path / "previous"
+    save_record(path, data | {"observations": replace(current, values=legacy)})
+    record = load_record(path)
+    saved = record["observations"]
+    assert record["parents"].values.nominal.dtype == dtype
+    assert saved.values.nominal.dtype == levels.dtype
+    with patch.object(
+        analysis, "verify_linear_map", wraps=analysis.verify_linear_map
+    ) as verify:
+        correction = gravity_corrections(record, field)
+    verify.assert_called_once()
+    assert isinstance(verify.call_args.args[0], analysis.ObservationOperator)
+    assert verify.call_args.kwargs["include_output"] is False
+    assert correction.values.nominal.magnitude.tolist() == expected
+    np.testing.assert_array_equal(saved.values.nominal.magnitude, levels)
+
+    displayed = {
+        key: replace(record[key], values=record[key].values.to(u.mGal))
+        for key in ("parents", "observations")
+    }
+    check = gravity_corrections(record | displayed, field)
+    assert check.values.nominal.magnitude.tolist() == expected
+
+    invalid = ScalarField(u.uGal, lambda _: pytest.fail("Invalid visit reached field"))
+    extra = Quantity.from_responses(
+        saved.values.nominal, Quantity(levels * u.uGal, uncertainty=1).responses
+    )
+    with pytest.raises(ValueError, match="unexplained uncertainty source"):
+        gravity_corrections(
+            record | {"observations": replace(saved, values=extra)}, invalid
+        )
+    changed = levels.copy()
+    changed[0] = np.nextafter(dtype(3), dtype(4))
+    altered = saved.values.with_nominal(u.Quantity(changed, u.uGal))
+    with pytest.raises(ValueError, match="Occupation gravity"):
+        gravity_corrections(
+            record | {"observations": replace(saved, values=altered)}, invalid
+        )
+    with patch.object(analysis, "verify_linear_map", side_effect=ValueError("probe")):
+        with pytest.raises(ValueError, match="Occupation reduction: probe"):
+            gravity_corrections(record, invalid)
+
+
+@pytest.mark.parametrize("equal_endpoints", [False, True])
+def test_occupation_overflow_before_sampling(survey_mark, tmp_path, equal_endpoints):
+    from thegeodesy.fields import ScalarField
+
+    from gmeterpy.io import gravity_corrections
+
+    visits = _visits()
+    keys = "AB" if equal_endpoints else "A"
+    large = Quantity.exact(1e308 * u.uGal)
+    data = occupation_record(
+        {key: replace(visits[key], gravity=large) for key in keys},
+        {key: survey_mark(key) for key in keys},
+        differences={"ab": ("A", "B")} if equal_endpoints else None,
+    )
+    # Opposite signs overflow the residual. Equal endpoints give zero
+    # difference but overflow the sum of absolute input magnitudes.
+    if not equal_endpoints:
+        data["observations"] = replace(
+            data["observations"], values=Quantity.exact([-1e308] * u.uGal)
+        )
+    path = tmp_path / "overflow"
+    save_record(path, data)
+    record = load_record(path)
+    field = ScalarField(u.uGal, lambda _: pytest.fail("Invalid visit reached field"))
+    with pytest.raises(ValueError, match="Occupation reduction") as caught:
+        gravity_corrections(record, field)
+    assert isinstance(caught.value.__cause__, FloatingPointError)
+    assert str(caught.value.__cause__) in str(caught.value)
 
 
 def test_repeated_gabl_reduction_uses_visits_as_samples(repeated_campaign, survey_mark):
@@ -434,3 +575,329 @@ def test_reject_reversed_occupation_field_before_sampling(survey_mark):
     model = ScalarField(u.uGal, lambda sites: pytest.fail("Invalid field support"))
     with pytest.raises(ValueError, match="reduction"):
         gravity_corrections(data, model)
+
+
+@pytest.mark.parametrize("dtype", [np.float16, np.float32])
+@pytest.mark.parametrize("unit", [u.m / u.s**2, u.nGal])
+def test_mixed_difference_conversion(survey_mark, tmp_path, dtype, unit):
+    from thegeodesy.data import ObservationVector
+    from thegeodesy.fields import ScalarField
+
+    from gmeterpy.io import gravity_corrections
+
+    step = float(np.finfo(dtype).eps)
+    visits = _visits()
+    pair = {}
+    for key, x in (("A", 1 + step), ("B", 4)):
+        nominal = u.Quantity(np.asarray(x, dtype=dtype), u.uGal)
+        source = Quantity(x * u.uGal, uncertainty=1)
+        pair[key] = replace(
+            visits[key], gravity=Quantity.from_responses(nominal, source.responses)
+        )
+    record = occupation_record(
+        pair,
+        {k: survey_mark(k) for k in pair},
+        differences={"ab": ("A", "B"), "ba": ("B", "A")},
+        means={"m": {"A": 0.5, "B": 0.5}},
+    )
+    obs = record["observations"]
+    # A rounded change and an independently promoted reverse change.
+    values = obs.values.with_nominal([3.0, step - 3, 2.5 + step / 2] * u.uGal).to(unit)
+    converted = Quantity.from_responses(values.nominal, values.responses)
+    path = tmp_path / "converted"
+    save_record(path, record | {"observations": replace(obs, values=converted)})
+    field = ScalarField(
+        u.uGal, lambda p: ObservationVector(p.ids, Quantity.exact([2, 2] * u.uGal))
+    )
+    with pytest.raises(ValueError, match="Occupation gravity"):
+        gravity_corrections(load_record(path), field)
+    for change in (3.0, 3.0 - step):
+        values = obs.values.with_nominal([change, -change, 2.5 + step / 2] * u.uGal).to(
+            unit
+        )
+        converted = Quantity.from_responses(values.nominal, values.responses)
+        path = tmp_path / str(change)
+        save_record(path, record | {"observations": replace(obs, values=converted)})
+        result = gravity_corrections(load_record(path), field)
+        assert result.values.nominal.magnitude.tolist() == [0, 0, 2]
+    # 64 eps times the input scale of 5 + step is below 400 eps.
+    bad = obs.values.with_nominal(
+        [3 + 400 * np.finfo(float).eps, -3, 2.5 + step / 2] * u.uGal
+    )
+    with pytest.raises(ValueError, match="Occupation gravity"):
+        gravity_corrections(record | {"observations": replace(obs, values=bad)}, field)
+    effects = obs.values.responses.copy()
+    key = next(iter(effects))
+    effects[key] = -effects[key]
+    wrong = Quantity.from_responses(obs.values.nominal, effects)
+    with pytest.raises(ValueError, match="Occupation uncertainty"):
+        gravity_corrections(
+            record | {"observations": replace(obs, values=wrong)}, field
+        )
+
+
+def test_integer_difference_stacked_with_mean(survey_mark, tmp_path):
+    from thegeodesy.data import ObservationVector
+    from thegeodesy.fields import ScalarField
+
+    from gmeterpy.io import gravity_corrections
+
+    visits = _visits()
+    pair = {
+        k: replace(
+            visits[k],
+            gravity=Quantity.from_responses(
+                u.Quantity(np.asarray(x, dtype=np.int64), u.uGal), {}
+            ),
+        )
+        for k, x in (("A", 1), ("B", 2**53 + 2))
+    }
+    marks = {k: survey_mark(k) for k in pair}
+    rows = dict(differences={"ab": ("A", "B")}, means={"m": {"A": 0.5, "B": 0.5}})
+    # The current writer refuses to round 2**53 + 1 when stacking.
+    with pytest.raises(ValueError, match="No common exact representation"):
+        occupation_record(pair, marks, **rows)
+
+    # Reconstruct the earlier stack from the exact integer difference
+    # and the separately evaluated mean, retaining the same row metadata.
+    difference = occupation_record(pair, marks, differences=rows["differences"])
+    mean = occupation_record(pair, marks, means=rows["means"])
+    change = difference["observations"].values.nominal.magnitude[0]
+    assert int(change) == 2**53 + 1
+    levels = np.array([change, mean["observations"].values.nominal.magnitude[0]])
+    data = occupation_record({k: visits[k] for k in pair}, marks, **rows)
+    data["parents"] = difference["parents"]
+    data["observations"] = replace(
+        data["observations"], values=Quantity.exact(levels * u.uGal)
+    )
+    save_record(tmp_path / "wide", data)
+    record = load_record(tmp_path / "wide")
+    obs = record["observations"]
+    assert obs.values.nominal.magnitude.tolist() == [2**53, 2**52 + 2]
+    field = ScalarField(
+        u.uGal, lambda p: ObservationVector(p.ids, Quantity.exact([2, 2] * u.uGal))
+    )
+    assert gravity_corrections(record, field).values.nominal.magnitude.tolist() == [
+        0,
+        2,
+    ]
+    bad = Quantity.exact([2**53, 2**52 + 200] * u.uGal)
+    with pytest.raises(ValueError, match="Occupation gravity"):
+        gravity_corrections(record | {"observations": replace(obs, values=bad)}, field)
+
+
+def test_field_difference_precision(survey_mark):
+    from thegeodesy.data import ObservationVector
+    from thegeodesy.fields import ScalarField
+
+    from gmeterpy.io import gravity_corrections
+
+    visits = _visits()
+    data = occupation_record(
+        {k: visits[k] for k in "AB"},
+        {k: survey_mark(k) for k in "AB"},
+        differences={"ab": ("A", "B"), "ba": ("B", "A")},
+    )
+    raw = np.array([1 + 2**-23, 4], dtype=np.float32)
+    source = Quantity([1, 4] * u.uGal, uncertainty=1)
+    levels = Quantity.from_responses(u.Quantity(raw, u.uGal), source.responses)
+    result = gravity_corrections(
+        data, ScalarField(u.uGal, lambda p: ObservationVector(p.ids, levels))
+    )
+    assert result.values.nominal.dtype == np.float64
+    assert result.values.nominal.magnitude.tolist() == [3 - 2**-23, 2**-23 - 3]
+    for key, matrix in levels.responses.items():
+        np.testing.assert_array_equal(
+            result.values.responses[key].toarray(),
+            np.array([[-1, 1], [1, -1]]) @ matrix.toarray(),
+        )
+
+
+@pytest.mark.parametrize("unit", [u.nGal, u.mGal, u.uGal, u.m / u.s**2])
+@pytest.mark.parametrize(
+    "edges", ["ab", "ab ba", "ba ab", "bc ca ab", "ab ca bc", "ac ab", "ab ac"]
+)
+def test_difference_writer_vector(survey_mark, tmp_path, unit, edges):
+    from thegeodesy.data import ObservationVector
+    from thegeodesy.fields import ScalarField
+
+    from gmeterpy.io import gravity_corrections
+
+    # End minus start. Both B and C are even, so subtracting A rounds
+    # away its last bit in binary32. A constant field cancels exactly.
+    x = {"A": 1 + 2**-23, "B": 4, "C": 8}
+    rows = {key: tuple(key.upper()) for key in edges.split()}
+    visits = {k: v for k, v in _visits().items() if k.lower() in edges}
+    record = occupation_record(
+        visits, {k: survey_mark(k) for k in visits}, differences=rows
+    )
+    parents = record["parents"]
+    obs = record["observations"]
+
+    def quantity(raw):
+        return Quantity.from_responses(u.Quantity(raw, unit), {})
+
+    raw = np.array([x[k] for k in parents.ids], dtype=np.float32)
+    record["parents"] = replace(parents, values=quantity(raw))
+    promoted = np.array([x[b] - x[a] for a, b in rows.values()])
+    narrow = promoted.astype(np.float32)
+
+    def replay(values, label):
+        path = tmp_path / label
+        record["observations"] = replace(obs, values=values)
+        save_record(path, record)
+        return load_record(path)
+
+    field = ScalarField(
+        u.uGal,
+        lambda p: ObservationVector(p.ids, Quantity.exact([2] * len(p.ids) * u.uGal)),
+    )
+    for levels in (narrow, promoted):
+        for i, values in enumerate((quantity(levels), quantity(levels).to(u.uGal))):
+            result = gravity_corrections(replay(values, f"{levels.dtype}-{i}"), field)
+            assert result.values.nominal.magnitude.tolist() == [0] * len(rows)
+    if len(rows) > 1:
+        hybrid = promoted.copy()
+        index = np.flatnonzero(narrow != promoted)[0]
+        hybrid[index] = narrow[index]
+        invalid = ScalarField(u.uGal, lambda _: pytest.fail("Hybrid reached field"))
+        for i, values in enumerate((quantity(hybrid), quantity(hybrid).to(u.uGal))):
+            with pytest.raises(ValueError, match="Occupation gravity"):
+                gravity_corrections(replay(values, f"hybrid-{i}"), invalid)
+
+
+@pytest.mark.parametrize("samples", [(1, 2**26), (-3e38, 3e38)])
+def test_promoted_export_and_correction(survey_mark, tmp_path, samples):
+    from thegeodesy.data import ObservationVector
+    from thegeodesy.fields import ScalarField
+
+    from gmeterpy.io import gravity_corrections
+
+    raw = np.array(samples, dtype=np.float32)
+    expected = np.array([float(raw[1]) - float(raw[0])])
+    visits = _visits()
+
+    def measured(x):
+        return Quantity.from_responses(u.Quantity(np.asarray(x), u.uGal), {})
+
+    pair = {
+        k: replace(visits[k], gravity=measured(x))
+        for k, x in zip("AB", raw, strict=True)
+    }
+    record = occupation_record(
+        pair, {k: survey_mark(k) for k in pair}, differences={"ab": ("A", "B")}
+    )
+    np.testing.assert_array_equal(
+        record["observations"].values.nominal.magnitude, expected, strict=True
+    )
+    path = tmp_path / "promoted"
+    save_record(path, record)
+    field = ScalarField(u.uGal, lambda p: ObservationVector(p.ids, measured(raw)))
+    result = gravity_corrections(load_record(path), field)
+    np.testing.assert_array_equal(
+        result.values.nominal.magnitude, expected, strict=True
+    )
+
+
+@pytest.mark.parametrize("mixed", [False, True])
+@pytest.mark.parametrize("unit", [u.nGal, u.mGal, u.m / u.s**2])
+def test_operator_on_displayed_parents(survey_mark, tmp_path, mixed, unit):
+    from thegeodesy.data import ObservationVector
+    from thegeodesy.fields import ScalarField
+
+    from gmeterpy.io import gravity_corrections
+
+    visits = _visits()
+    pair = {}
+    for key, x in (("A", 1 + 2**-23), ("B", 4)):
+        nominal = u.Quantity(np.asarray(x, dtype=np.float32), u.uGal)
+        source = Quantity(x * u.uGal, uncertainty=1)
+        pair[key] = replace(
+            visits[key], gravity=Quantity.from_responses(nominal, source.responses)
+        )
+    record = occupation_record(
+        pair,
+        {k: survey_mark(k) for k in pair},
+        differences={"ab": ("A", "B")},
+        means={"m": {"A": 0.5, "B": 0.5}} if mixed else None,
+    )
+    parents = record["parents"]
+    displayed = replace(parents, values=parents.values.to(unit))
+    record["parents"] = displayed
+    rows = {k: analysis.ObservationRow(**v) for k, v in record["rows"].items()}
+    operator = analysis.ObservationOperator(parents.ids, rows)
+    field = ScalarField(
+        u.uGal, lambda p: ObservationVector(p.ids, Quantity.exact([2, 2] * u.uGal))
+    )
+
+    paths = count()
+
+    def replay(obs, values):
+        path = tmp_path / str(next(paths))
+        save_record(path, record | {"observations": replace(obs, values=values)})
+        return gravity_corrections(load_record(path), field).values.nominal.magnitude
+
+    # Subtract B minus A before stacking with the binary64 mean. A
+    # constant cancels in the difference and passes through the mean.
+    for samples in (parents, displayed):
+        obs = operator.apply(samples)
+        a, b = samples.values.nominal.magnitude
+        for delta in (b - a, float(b) - float(a)):
+            levels = [delta]
+            if mixed:
+                levels.append((float(a) + float(b)) / 2)
+            nominal = u.Quantity(np.asarray(levels), samples.values.nominal.units)
+            values = obs.values.with_nominal(nominal)
+            for output in (values.to(unit), values.to(u.uGal)):
+                expected = [0, 2] if mixed else [0]
+                assert replay(obs, output).tolist() == expected
+                # Rebuilding after conversion loses the arithmetic unit.
+                rebuilt = Quantity.from_responses(output.nominal, output.responses)
+                assert replay(obs, rebuilt).tolist() == expected
+
+    if mixed:
+        # A mean computed before display conversion cannot be combined
+        # with a difference computed afterwards.
+        hybrid = obs.values.nominal.copy()
+        hybrid[1] = record["observations"].values.to(unit).nominal[1]
+        with pytest.raises(ValueError, match="Occupation gravity"):
+            replay(obs, obs.values.with_nominal(hybrid))
+        converted = obs.values.with_nominal(hybrid).to(u.uGal)
+        with pytest.raises(ValueError, match="Occupation gravity"):
+            replay(obs, Quantity.from_responses(converted.nominal, converted.responses))
+
+    effects = obs.values.responses.copy()
+    key = next(iter(effects))
+    effects[key] = -effects[key]
+    with pytest.raises(ValueError, match="Occupation uncertainty"):
+        replay(obs, Quantity.from_responses(obs.values.nominal, effects))
+
+
+@pytest.mark.parametrize("dtype, level", [(np.float16, 40), (np.float32, 2e35)])
+def test_promoted_difference_display_overflow(survey_mark, tmp_path, dtype, level):
+    from thegeodesy.data import ObservationVector
+    from thegeodesy.fields import ScalarField
+
+    from gmeterpy.io import gravity_corrections
+
+    visits = _visits()
+    record = occupation_record(
+        {k: visits[k] for k in "AB"},
+        {k: survey_mark(k) for k in "AB"},
+        differences={"ab": ("A", "B")},
+    )
+    raw = u.Quantity(np.array([-level, level], dtype=dtype), u.mGal)
+    parents = replace(record["parents"], values=Quantity.from_responses(raw, {}))
+    record["parents"] = parents
+    row = analysis.ObservationRow("difference", ("A", "B"), (-1, 1))
+    record["observations"] = analysis.ObservationOperator(
+        parents.ids, {"ab": row}
+    ).apply(parents)
+    path = tmp_path / "converted"
+    save_record(path, record)
+    field = ScalarField(
+        u.uGal, lambda p: ObservationVector(p.ids, Quantity.exact([2, 2] * u.uGal))
+    )
+    result = gravity_corrections(load_record(path), field)
+    assert result.values.nominal.units == u.uGal
+    np.testing.assert_array_equal(result.values.nominal.magnitude, [0.0], strict=True)
