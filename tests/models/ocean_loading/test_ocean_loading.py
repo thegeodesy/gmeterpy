@@ -12,7 +12,7 @@ from thegeodesy.referencing import Epoch
 
 from gmeterpy.io import BLQTable, read_blq, write_blq
 from gmeterpy.models.ocean_loading import OceanLoadingHarmonics, ocean_loading
-from gmeterpy.models.ocean_loading._admittance import _expand, _interpolate
+from gmeterpy.models.ocean_loading._admittance import _expand
 from gmeterpy.models.ocean_loading._prediction import _predict
 from gmeterpy.survey import Readings
 
@@ -270,12 +270,41 @@ def test_admittance_order_blocks_and_single_long_period():
     )
 
 
-def test_admittance_spline_reproduces_quadratics_and_holds_endpoints():
+def test_admittance_spline_reproduces_quadratics_and_holds_endpoints(monkeypatch):
     knots = np.array([0.9, 0.93, 0.997, 1.003])
     targets = np.array([0.8, 0.913, 0.98, 1.001, 1.1])
     clipped = np.clip(targets, knots[0], knots[-1])
 
-    result = _interpolate(knots, knots**2 + 2j * knots, targets)
+    # Synthetic HW95 spectrum with four diurnal anchors and five
+    # inferred lines. Undo the inferred diurnal quarter turn below.
+    codes = np.array([[1, k, 0, 0, 0, 0] for k in range(9)])
+    codes[:4] = [
+        [1, -2, 0, 1, 0, 0],
+        [1, -1, 0, 0, 0, 0],
+        [1, 1, -2, 0, 0, 0],
+        [1, 1, 0, 0, 0, 0],
+    ]
+    # Short mode requires the four semidiurnal anchors as well.
+    codes = np.vstack(
+        (
+            codes,
+            [
+                [2, -1, 0, 1, 0, 0],
+                [2, 0, 0, 0, 0, 0],
+                [2, 2, -2, 0, 0, 0],
+                [2, 2, 0, 0, 0, 0],
+            ],
+        )
+    )
+    monkeypatch.setattr(
+        "gmeterpy.models.ocean_loading._admittance._catalogue",
+        lambda raw: (codes, np.ones(13), np.r_[knots, targets, 2 * knots], "synthetic"),
+    )
+    station = replace(
+        _subset(slice(8)), coefficients_uGal=tuple(knots**2 + 2j * knots) + (0j,) * 4
+    )
+    _, expanded, _ = _expand(station, "short")
+    result = expanded[4:9] / 1j
 
     np.testing.assert_allclose(result, clipped**2 + 2j * clipped, atol=1e-14, rtol=0)
 
@@ -357,10 +386,10 @@ def test_invalid_epochs_and_input():
     [
         ("off", 10, ("thegeodesy",)),
         ("auto", 1, ("thegeodesy",)),
-        ("short", 8, ("pyTMD",)),
+        ("short", 8, ("pyTMD", "thegeodesy")),
         ("short", 10, ("pyTMD", "thegeodesy")),
-        ("auto", 10, ("pyTMD",)),
-        ("full", 10, ("pyTMD",)),
+        ("auto", 10, ("pyTMD", "thegeodesy")),
+        ("full", 10, ("pyTMD", "thegeodesy")),
     ],
 )
 def test_prediction_provenance(mode, count, packages, monkeypatch):
@@ -375,6 +404,10 @@ def test_prediction_provenance(mode, count, packages, monkeypatch):
     monkeypatch.setattr(
         "pyTMD.constituents.arguments",
         lambda *a, **kw: pytest.fail("unexpected pyTMD FES prediction"),
+    )
+    monkeypatch.setattr(
+        "pyTMD.astro.mean_longitudes",
+        lambda *a, **kw: pytest.fail("unexpected pyTMD ephemeris"),
     )
     result = ocean_loading(epoch, station, admittance=mode)
     assert result.metadata["prediction"] == ", ".join(
