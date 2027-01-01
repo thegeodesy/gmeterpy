@@ -1,5 +1,6 @@
 """Tide gauge observations and Greenwich water-level constants."""
 
+import csv
 from hashlib import sha256
 
 import numpy as np
@@ -7,6 +8,7 @@ import pytest
 from thegeodesy.referencing import Epoch
 
 from gmeterpy.models._iers import installed_orientation
+from gmeterpy.models.ocean_loading import _gauge
 from gmeterpy.models.ocean_loading._gauge import gauge_heights
 from gmeterpy.models.ocean_loading._harmonics import MAJOR
 from gmeterpy.models.ocean_loading._prediction import _fes_arguments
@@ -15,7 +17,10 @@ CONSTANTS = "constituent,amplitude_m,greenwich_lag_deg\n"
 OBSERVATIONS = "time_utc,water_level_m\n"
 
 
-def test_gauge_constants_are_complex_metres(tmp_path):
+def test_gauge_constants_are_complex_metres(tmp_path, monkeypatch):
+    monkeypatch.setattr(
+        _gauge, "fit_constituents", lambda *a, **kw: pytest.fail("unexpected fit")
+    )
     path = tmp_path / "harbour.csv"
     data = (CONSTANTS + "m2,0.25,90\nK1,1,270\nQ1,0,0\n").encode("utf-8-sig")
     path.write_bytes(data)
@@ -49,6 +54,35 @@ def test_fit_gapped_utc_record_with_datum_trend_and_other_tides(tmp_path):
 
     heights, method, sources = gauge_heights(path)
 
+    # Independent dense layout: pair each cosine with its positive sine
+    # and put the datum and trend last. The lag convention negates sine.
+    phase, factor, greenwich = _fes_arguments(
+        rotation.mjd, rotation.tt_minus_ut1 / 86400, _gauge._FIT
+    )
+    angles = np.deg2rad(greenwich) + phase
+    pairs = np.stack((factor * np.cos(angles), factor * np.sin(angles)), axis=2)
+    design = np.column_stack(
+        (pairs.reshape(len(hours), -1), np.ones(len(hours)), hours / (24 * 365.25))
+    )
+    dense, _, rank, _ = np.linalg.lstsq(design, levels, rcond=1e-3)
+    assert rank == 64
+    constants = dict(zip(_gauge._FIT, dense[:-2:2] - 1j * dense[1:-2:2], strict=True))
+
+    with path.open(encoding="utf-8") as stream:
+        rows = csv.reader(stream)
+        next(rows)
+        smaller, description, digest = _gauge._fit_levels(rows, block_size=997)
+
+    assert description == method
+    assert digest == table.final.source_sha256
+    # Allow repeated QR rounding well below one micrometre.
+    for fitted in (heights, smaller):
+        np.testing.assert_allclose(
+            [fitted[name] for name in MAJOR],
+            [constants[name] for name in MAJOR],
+            atol=1e-10,
+            rtol=0,
+        )
     assert tuple(heights) == MAJOR
     for name, value in heights.items():
         assert value == pytest.approx(expected.get(name, 0j), abs=1e-10)
@@ -100,3 +134,15 @@ def test_daily_samples_cannot_separate_the_tides(tmp_path):
 
     with pytest.raises(ValueError, match="cannot separate"):
         gauge_heights(path)
+
+
+def test_gauge_relative_rank_cutoff():
+    # Two nuisance columns and one wave. At equality the design condition
+    # number is 1000 and the smaller quadrature must be rejected.
+    reduced = np.diag([1.0, 1.0, 1.0, 1e-3, 0.0])
+    reduced[:4, -1] = [2.0, -3.0, 4.0, 0.005]
+    with pytest.raises(ValueError, match="cannot separate"):
+        _gauge._solve(reduced)
+
+    reduced[3, 3] = 0.002
+    np.testing.assert_allclose(_gauge._solve(reduced), [4 + 2.5j], atol=1e-14, rtol=0)
