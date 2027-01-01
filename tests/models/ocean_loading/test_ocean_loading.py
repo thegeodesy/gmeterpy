@@ -2,6 +2,7 @@
 
 import json
 from dataclasses import replace
+from importlib.metadata import version
 
 import numpy as np
 import pandas as pd
@@ -349,3 +350,33 @@ def test_invalid_epochs_and_input():
 
     with pytest.raises(TypeError, match="OceanLoadingHarmonics"):
         ocean_loading(Epoch.from_iso("2020-01-01", scale="utc"), {"M2": 1})
+
+
+@pytest.mark.parametrize(
+    "mode,count,packages",
+    [
+        ("off", 10, ("thegeodesy",)),
+        ("auto", 1, ("thegeodesy",)),
+        ("short", 8, ("pyTMD",)),
+        ("short", 10, ("pyTMD", "thegeodesy")),
+        ("auto", 10, ("pyTMD",)),
+        ("full", 10, ("pyTMD",)),
+    ],
+)
+def test_prediction_provenance(mode, count, packages, monkeypatch):
+    station = replace(
+        STATION,
+        constituents=STATION.constituents[:count],
+        coefficients_uGal=STATION.coefficients_uGal[:count],
+    )
+    epoch = Epoch.from_iso("2016-12-31T23:59:60", scale="utc")
+    # The wider gauge spectrum still uses pyTMD's FES arguments.
+    # Supplied station waves must no longer take that path.
+    monkeypatch.setattr(
+        "pyTMD.constituents.arguments",
+        lambda *a, **kw: pytest.fail("unexpected pyTMD FES prediction"),
+    )
+    result = ocean_loading(epoch, station, admittance=mode)
+    assert result.metadata["prediction"] == ", ".join(
+        f"{name} {version(name)}" for name in packages
+    )
