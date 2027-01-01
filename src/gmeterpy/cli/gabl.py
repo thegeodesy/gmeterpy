@@ -12,6 +12,7 @@ from pathlib import Path
 from thegeodesy import u
 
 from gmeterpy.meters.gabl import process_project
+from gmeterpy.meters.gabl._provenance import write_source
 from gmeterpy.meters.gabl.workflow import CHOICES, GROUPS
 
 
@@ -23,7 +24,7 @@ def _config_defaults(path):
     defaults = {}
     for option, value in config.items("ProjectParams"):
         key = option.replace("-", "_")
-        if key == "plot_residuals":
+        if key in ("plot_residuals", "andrews_sessions"):
             value = config.getboolean("ProjectParams", option)
         elif key in ("tide", "ocean_blq"):
             value = path.parent / value
@@ -65,7 +66,7 @@ Check how PROLET BODY was predicted. Historical replay can count loading twice.
 PyGTide and geocentric polar motion require the WGS84 ellipsoidal height.
 BLQ gravity uses the sensor height above the water reference.
 Use otl to prepare a gravity BLQ file from a local ocean tide model.
-The reports include ocean_loading.json with the active correction source.
+Occupation reports include ocean_loading.json with the active correction source.
 Each model uses final IERS B by default. Rapid permits observed IERS A
 values. Predicted also permits forecasts.""",
     )
@@ -226,6 +227,12 @@ values. Predicted also permits forecasts.""",
         help="light-time correction for equal distances (esd, OLS default) "
         "or equal times (est, historical replay and RLM default)",
     )
+    processing.add_argument(
+        "--andrews-sessions",
+        action=argparse.BooleanOptionalAction,
+        default=False,
+        help="fit Andrews' wave per session instead of clipping and combining drops",
+    )
     processing.add_argument("--plot-residuals", action="store_true")
 
     if config_args.conf_file:
@@ -240,6 +247,8 @@ values. Predicted also permits forecasts.""",
 
 
 def _validate_args(parser, args):
+    if args.andrews_sessions and args.plot_residuals:
+        parser.error("--andrews-sessions cannot be combined with --plot-residuals")
     if not math.isfinite(args.sigma) or args.sigma <= 0:
         parser.error("--sigma must be finite and positive")
 
@@ -282,6 +291,7 @@ def _process(args):
         sigma=args.sigma,
         reject_by=args.reject_by,
         mean_by=args.mean_by,
+        andrews_sessions=args.andrews_sessions,
         drop_model=args.drop_model,
         light_sampling=args.light_sampling,
         progress=True,
@@ -290,7 +300,7 @@ def _process(args):
 
 
 def main(argv=None):
-    """Process a GABL occupation and write reports in its data directory.
+    """Reduce a GABL occupation or individual sessions in the data directory.
 
     Parameters
     ----------
@@ -304,9 +314,16 @@ def main(argv=None):
     Returns
     -------
     None
-        Writes the standard GABL reports and any requested residual plots.
-        Reports use UTC and express gravity and corrections in µGal.
-        Each run writes ``ocean_loading.json`` beside the tables, including
+        With ``--andrews-sessions``, write only ``andrews_sessions.csv``,
+        ``andrews_drops.csv`` and ``andrews_ocean_loading.json``. The
+        session report gives downward gravity and H1 sampling error in
+        µGal. The drop table gives UTC times and dimensionless weights.
+        This mode bypasses sigma clipping and occupation averaging.
+        It requires default grouping and sigma settings and no plots.
+
+        Otherwise write the standard GABL reports and any requested
+        residual plots. Occupation reports use UTC and express gravity and
+        corrections in µGal. They include ``ocean_loading.json`` with
         the ocean source, UTC span and report checksums. For a BLQ
         prediction it also records the station, coefficients, input
         digests, prediction settings and IERS data. A short summary
@@ -379,6 +396,13 @@ def main(argv=None):
         parser.error(str(exc))
 
     with chdir(args.path):
+        if args.andrews_sessions:
+            tables = ["andrews_sessions.csv", "andrews_drops.csv"]
+            project.summary.to_csv(tables[0])
+            project.drops.to_csv(tables[1], index=False)
+            write_source(project.ocean_loading, tables, "andrews_ocean_loading.json")
+            return
+
         project.report()
         if args.plot_residuals:
             Path("plot").mkdir(exist_ok=True)

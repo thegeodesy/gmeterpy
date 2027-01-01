@@ -64,8 +64,8 @@ def _source(project, name):
     return {"source": "supplied"}
 
 
-def write_ocean_report(project):
-    """Link the active ocean loading solution to the current text reports."""
+def ocean_source(project):
+    """Describe the current ocean loading solution and its inputs."""
     epochs = project.index
     if epochs.tz is not None:
         epochs = epochs.tz_convert(None)
@@ -96,18 +96,28 @@ def write_ocean_report(project):
             "allow_extrapolation": project._transfer.allow_extrapolation,
         }
 
+    return report
+
+
+def write_ocean_report(project):
+    """Link the active ocean loading solution to the current text reports."""
     files = ["drops.txt", "set.txt", "azimuths.txt", "final.txt"]
     if project._set._seances is not None:
         files.append("seances.txt")
+    write_source(ocean_source(project), files, "ocean_loading.json")
+
+
+def write_source(report, files, filename):
+    """Link the ocean source to the emitted reduction tables."""
     hashes = {}
     for name in files:
         with open(name, "rb") as stream:
             hashes[name] = file_digest(stream, "sha256").hexdigest()
-    report["reports_sha256"] = hashes
+    report = {**report, "reports_sha256": hashes}
 
     # Publish only complete JSON. On a rerun, even an omitted correction
     # must replace the preceding station solution.
-    target = Path("ocean_loading.json")
+    target = Path(filename)
     with NamedTemporaryFile(
         "w", dir=target.parent, encoding="utf-8", delete_on_close=False
     ) as stream:

@@ -20,6 +20,7 @@ from gmeterpy.meters.freefall import (
 )
 from gmeterpy.meters.freefall.fsol import LIGHT_SAMPLING
 from gmeterpy.meters.gabl import _review, corrections, processing
+from gmeterpy.meters.gabl._andrews import AndrewsSessions, fit_sessions
 from gmeterpy.meters.gabl._height import HeightTransfer
 from gmeterpy.meters.gabl._pressure import ATMOSPHERE, drop_order, revise_pressure
 from gmeterpy.meters.gabl._provenance import write_ocean_report
@@ -1379,6 +1380,49 @@ class GABLProject(Readings):
         self._needs_filter = False
         self._sync_acceptance()
         return self
+
+    def andrews_sessions(self) -> AndrewsSessions:
+        """Fit Andrews' wave to corrected downward gravity in each session.
+
+        Returns
+        -------
+        AndrewsSessions
+            Detached session statistics in µGal and per-drop weights.
+            The project, its acceptance flags and occupation are unchanged.
+
+        Raises
+        ------
+        ValueError
+            For invalid sessions, incomplete corrections or a height
+            transfer, or if any session lacks two finite eligible drops,
+            positive residual scale or a stable converged fit.
+
+        Notes
+        -----
+        Use original effective heights and one independent, equally precise
+        sample of drops per session. The fit pools series within a session
+        and reconsiders automatic sigma exclusions. Prior exclusions and
+        explicit review decisions are respected. Reinstatement makes a
+        drop eligible but cannot guarantee positive weight.
+
+        The location and H1 sampling error follow
+        `thegeodesy.analysis.andrews_location`. The error excludes systematic
+        sources and time correlation. No occupation estimate is formed.
+
+        Examples
+        --------
+        >>> import pandas as pd
+        >>> from gmeterpy.meters.gabl import GABLProject
+        >>> data = pd.DataFrame(
+        ...     dict(seance="north", azimuth="n", series=1, nn=[1, 2, 3],
+        ...          g=[981000000., 981000001., 981000002.], accepted=True),
+        ...     index=pd.date_range("2025-01-01", periods=3, freq="10s"),
+        ... )
+        >>> result = GABLProject(data=data).andrews_sessions()
+        >>> result.summary.g_result.item()
+        981000001.0
+        """
+        return fit_sessions(self)
 
     @property
     def drop_review(self) -> pd.DataFrame:
