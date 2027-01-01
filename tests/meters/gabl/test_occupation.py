@@ -663,3 +663,17 @@ def test_occupation_reports(tmp_path, monkeypatch, by, sets):
     final = project._set._final.iloc[0]
     assert abs(reported.g_result - final.g_result) <= 0.005
     assert abs(reported.err - final.err) <= 0.005
+
+
+def test_rescreen_keeps_boundary_drop_after_outlier():
+    project, _, _ = make_occupation(we_shift=0)
+    first = project.data.seance == "north_1"
+    project.data.loc[first, "g_result"] = [GRAVITY] * 9 + [
+        GRAVITY + 0.05,
+        GRAVITY + 200,
+    ]
+
+    project.filter(sigma=3.0)
+
+    assert project.data.loc[first, "accepted"].tolist() == [True] * 10 + [False]
+    assert len(project.get_drops(seance="north_1")) == 10
