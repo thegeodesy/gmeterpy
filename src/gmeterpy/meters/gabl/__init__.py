@@ -2,6 +2,7 @@
 
 from . import corrections
 from ._andrews import AndrewsSessions
+from ._andrews_occupation import AndrewsOccupation
 from ._repeatability import RepeatabilityModel
 from .calibration import CalibrationCertificate, CalibrationSchedule
 from .comparison import GABLComparison
@@ -19,6 +20,7 @@ from .uncertainty import GABLEstimate, UncertaintyInputs
 from .workflow import process_project
 
 __all__ = [
+    "AndrewsOccupation",
     "AndrewsSessions",
     "CalibrationCertificate",
     "CalibrationSchedule",

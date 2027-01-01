@@ -64,9 +64,9 @@ def _gravity(data, unit):
     return gravity
 
 
-def fit_sessions(project):
+def fit_sessions(project, *, occupation=False):
     """Run the provider once per session, using positions for repeated epochs."""
-    if project.height_profile is not None:
+    if project.height_profile is not None and not occupation:
         raise ValueError("Estimate Andrews sessions before height transfer")
     if project.occupation is not None:
         project._check_occupation_rows()
@@ -85,6 +85,11 @@ def fit_sessions(project):
         _review.initial_flags(data, positions, project._reviews)
         for edit in project._reviews:
             used[positions[edit.key]] = edit.accepted
+    if (
+        project.height_profile is not None
+        and not np.isfinite(data.c_height[used]).all()
+    ):
+        raise ValueError("Height transfer must cover all eligible Andrews drops")
     used &= np.isfinite(gravity)
 
     weights = np.zeros(len(data))

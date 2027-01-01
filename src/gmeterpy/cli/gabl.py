@@ -24,7 +24,7 @@ def _config_defaults(path):
     defaults = {}
     for option, value in config.items("ProjectParams"):
         key = option.replace("-", "_")
-        if key in ("plot_residuals", "andrews_sessions"):
+        if key in ("plot_residuals", "andrews_sessions", "andrews_occupation"):
             value = config.getboolean("ProjectParams", option)
         elif key in ("tide", "ocean_blq"):
             value = path.parent / value
@@ -56,6 +56,7 @@ def _parse_args(argv):
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog="""Examples:
   gabl DATA --tide tide.dat --prolet-ocean embedded
+  gabl DATA --tide tide.dat --prolet-ocean embedded --andrews-occupation
   gabl DATA --tide tide.dat --prolet-ocean separate
   gabl DATA --tide tide.dat --prolet-ocean separate --ocean-blq site.blq
   gabl DATA --tide tide.dat --prolet-ocean replay
@@ -66,7 +67,9 @@ Check how PROLET BODY was predicted. Historical replay can count loading twice.
 PyGTide and geocentric polar motion require the WGS84 ellipsoidal height.
 BLQ gravity uses the sensor height above the water reference.
 Use otl to prepare a gravity BLQ file from a local ocean tide model.
-Occupation reports include ocean_loading.json with the active correction source.
+Standard reports include ocean_loading.json with the active correction source.
+Andrews occupation reports use the prefix andrews_occupation_.
+Choose only one Andrews mode and leave sigma and grouping at their defaults.
 Each model uses final IERS B by default. Rapid permits observed IERS A
 values. Predicted also permits forecasts.""",
     )
@@ -233,6 +236,12 @@ values. Predicted also permits forecasts.""",
         default=False,
         help="fit Andrews' wave per session instead of clipping and combining drops",
     )
+    processing.add_argument(
+        "--andrews-occupation",
+        action=argparse.BooleanOptionalAction,
+        default=False,
+        help="combine Andrews session estimates from complete opposing pairs",
+    )
     processing.add_argument("--plot-residuals", action="store_true")
 
     if config_args.conf_file:
@@ -247,8 +256,10 @@ values. Predicted also permits forecasts.""",
 
 
 def _validate_args(parser, args):
-    if args.andrews_sessions and args.plot_residuals:
-        parser.error("--andrews-sessions cannot be combined with --plot-residuals")
+    if args.andrews_sessions and args.andrews_occupation:
+        parser.error("choose either --andrews-sessions or --andrews-occupation")
+    if (args.andrews_sessions or args.andrews_occupation) and args.plot_residuals:
+        parser.error("Andrews estimates cannot be combined with --plot-residuals")
     if not math.isfinite(args.sigma) or args.sigma <= 0:
         parser.error("--sigma must be finite and positive")
 
@@ -292,6 +303,7 @@ def _process(args):
         reject_by=args.reject_by,
         mean_by=args.mean_by,
         andrews_sessions=args.andrews_sessions,
+        andrews_occupation=args.andrews_occupation,
         drop_model=args.drop_model,
         light_sampling=args.light_sampling,
         progress=True,
@@ -319,7 +331,15 @@ def main(argv=None):
         session report gives downward gravity and H1 sampling error in
         µGal. The drop table gives UTC times and dimensionless weights.
         This mode bypasses sigma clipping and occupation averaging.
-        It requires default grouping and sigma settings and no plots.
+
+        With ``--andrews-occupation``, write five CSV tables for sessions,
+        drops, azimuths, directions and the final estimate. Their filenames
+        and ``ocean_loading.json`` have the prefix ``andrews_occupation_``.
+        The final table reports downward gravity, H1 sampling error and
+        known physical standard uncertainty in µGal. Missing uncertainty
+        sources are listed separately. The error measures may overlap.
+        Both Andrews modes require default grouping and sigma settings and
+        no plots. Choose only one mode.
 
         Otherwise write the standard GABL reports and any requested
         residual plots. Occupation reports use UTC and express gravity and
@@ -401,6 +421,21 @@ def main(argv=None):
             project.summary.to_csv(tables[0])
             project.drops.to_csv(tables[1], index=False)
             write_source(project.ocean_loading, tables, "andrews_ocean_loading.json")
+            return
+
+        if args.andrews_occupation:
+            tables = {
+                "andrews_occupation_sessions.csv": project.summary,
+                "andrews_occupation_drops.csv": project.drops,
+                "andrews_occupation_azimuths.csv": project.azimuths,
+                "andrews_occupation_directions.csv": project.directions,
+                "andrews_occupation_final.csv": project.final,
+            }
+            for name, table in tables.items():
+                table.to_csv(name, index=table.index.name is not None)
+            write_source(
+                project.ocean_loading, tables, "andrews_occupation_ocean_loading.json"
+            )
             return
 
         project.report()

@@ -558,6 +558,13 @@ def estimate(project, settings):
         raise RuntimeError(
             "Process a fitted GABL occupation before estimating uncertainty"
         )
+    rows = project.drop_contributions
+    selected, inputs = _drop_errors(project, settings, rows)
+    return _project_estimate(project, rows, selected, inputs)
+
+
+def _drop_errors(project, settings, rows):
+    """Resolve shared sources for the supplied selection in project order."""
     if settings is None:
         settings = UncertaintyInputs()
     if not isinstance(settings, UncertaintyInputs):
@@ -575,7 +582,6 @@ def estimate(project, settings):
     ):
         raise ValueError("Height errors require a transferred occupation")
 
-    rows = project.drop_contributions
     if rows.id.isna().any() or not rows.id.is_unique:
         raise ValueError("Expected unique GABL drop IDs")
     inputs = _Inputs(project, settings, rows)
@@ -595,4 +601,4 @@ def estimate(project, settings):
             project, inputs, rows.loc[accepted], geometry[accepted]
         )
 
-    return _project_estimate(project, rows, selected, inputs)
+    return selected, inputs
