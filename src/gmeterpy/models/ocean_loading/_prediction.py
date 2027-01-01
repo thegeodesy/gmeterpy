@@ -3,7 +3,10 @@
 from importlib.metadata import version
 
 import numpy as np
+from thegeodesy import __version__ as geodesy_version
 from thegeodesy import u
+from thegeodesy.celestial import fes_arguments
+from thegeodesy.earth import synthesise_constituents
 from thegeodesy.referencing import Epoch
 
 from gmeterpy.models.measurement import Measurement
@@ -14,6 +17,7 @@ from ._harmonics import MAJOR, OceanLoadingHarmonics
 
 
 def _fes_arguments(ut1_mjd, tt_minus_ut1, constituents):
+    """Return pyTMD arguments for the wider gauge fitting spectrum."""
     from pyTMD.constituents import arguments
 
     return arguments(
@@ -26,9 +30,14 @@ def _fes_arguments(ut1_mjd, tt_minus_ut1, constituents):
 
 def _supplied(ut1, delta, waves, coefficients):
     """Predict the additive correction from FES-modulated waves in µGal."""
-    phase, factor, greenwich = _fes_arguments(ut1, delta, waves)
-    phasors = factor * np.exp(1j * (np.deg2rad(greenwich) + phase))
-    return -(phasors @ coefficients).real
+    arguments = fes_arguments(ut1, ut1 + delta, waves=waves)
+    downward = synthesise_constituents(
+        coefficients * u.uGal,
+        arguments.phasors,
+        waves=waves,
+        phasor_waves=arguments.waves,
+    )
+    return -downward.magnitude
 
 
 def _predict(ut1, delta, harmonics, admittance):
@@ -105,10 +114,12 @@ def ocean_loading(time, harmonics, *, earth_orientation="final", admittance="off
         supplied coefficients, the requested mode (``requested_admittance``),
         the mode used (``admittance``), total line count, Earth
         orientation policy, the IERS data actually used and source
-        credits. Expanded predictions identify the potential catalogue,
-        its SHA-256 digest and whether Ssa was inferred. Preparation
-        hashes declared in a BLQ file remain separate from the computed
-        digests of the file and prediction inputs.
+        credits. The ``prediction`` field lists the packages and versions
+        used for wave prediction. Expanded predictions identify the
+        potential catalogue, its SHA-256 digest and whether Ssa was
+        inferred. Preparation hashes declared in a BLQ file remain
+        separate from the computed digests of the file and prediction
+        inputs.
 
     Raises
     ------
@@ -127,8 +138,10 @@ def ocean_loading(time, harmonics, *, earth_orientation="final", admittance="off
     -----
     For each complex downward coefficient z, the effect is the real part
     of z f exp(i (G + u)). The correction is the negative sum of these
-    effects. pyTMD supplies the Greenwich arguments G and FES nodal factors
-    f and u using UT1 for Earth rotation and TT for ephemeris time [1]_.
+    effects. For unexpanded waves thegeodesy supplies the Greenwich
+    arguments G and FES nodal factors f and u using UT1 for Earth
+    rotation and TT for ephemeris time, following the FES convention
+    in pyTMD [1]_.
     For SSA the argument is twice the mean longitude of the Sun in TT,
     with unit nodal amplitude and zero nodal phase. This convention for
     unexpanded waves is independent of the ocean atlas.
@@ -153,9 +166,9 @@ def ocean_loading(time, harmonics, *, earth_orientation="final", admittance="off
     from just Mm and Mf. Consider whether this extrapolation is suitable
     for the station, especially if Ssa includes non-tidal effects.
 
-    On first import pyTMD creates its user cache directory. On a read-only
-    home directory set ``PYTMD_CACHE_DIR`` to a writable directory before
-    prediction.
+    Expansion imports pyTMD, which creates its user cache directory.
+    On a read-only home directory set ``PYTMD_CACHE_DIR`` to a writable
+    directory before prediction.
 
     References
     ----------
@@ -219,6 +232,14 @@ def ocean_loading(time, harmonics, *, earth_orientation="final", admittance="off
         raise RuntimeError("Incomplete ocean loading prediction")
 
     correction = values.reshape(time.shape) * u.uGal
+    predictors = []
+    if admittance != "off":
+        predictors.append("pyTMD " + version("pyTMD"))
+    if admittance == "off" or (
+        admittance == "short" and any(w not in MAJOR for w in harmonics.constituents)
+    ):
+        predictors.append("thegeodesy " + geodesy_version)
+
     metadata = {
         "effect": "ocean_tide_loading",
         "point": harmonics.point,
@@ -243,7 +264,7 @@ def ocean_loading(time, harmonics, *, earth_orientation="final", admittance="off
         "admittance": admittance,
         "ssa_inferred": admittance == "full" and "SSA" not in harmonics.constituents,
         "line_count": line_count,
-        "prediction": "pyTMD " + version("pyTMD"),
+        "prediction": ", ".join(predictors),
         "source_sha256": dict(harmonics.source_sha256),
         "earth_orientation_policy": earth_orientation,
         "earth_orientation": table.metadata,
