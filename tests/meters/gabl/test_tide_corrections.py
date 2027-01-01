@@ -288,3 +288,80 @@ def test_replace_solid_tide_preserves_ocean_loading_and_raw_gravity():
     np.testing.assert_allclose(project.data.c_tide, [-2, 3, -5], rtol=0, atol=1e-12)
     np.testing.assert_array_equal(project.data.c_ocean, [4, 1, -2])
     np.testing.assert_array_equal(project.data.g_result - raw, [2, 4, -7])
+
+
+@pytest.mark.parametrize(
+    ("component", "wrong"),
+    [("solid", "c_ocean"), ("both", "c_ocean"), ("ocean", "c_tide")],
+)
+def test_editing_prolet_samples_cannot_switch_effect(
+    tide_file, drops, component, wrong
+):
+    project = GABLProject(data=drops)
+    samples = read_prolet(tide_file, component)
+    samples.iloc[0] += 1
+    before = project.data.copy()
+    with pytest.raises(ValueError, match="edited PROLET"):
+        project.set_correction(wrong, samples)
+    pd.testing.assert_frame_equal(project.data, before)
+
+
+def test_paired_replay_and_embedded_occupation(fitted_project, tmp_path):
+    # The rounded combined column is deliberately distinct from BODY + Ocean.
+    path = tmp_path / "tide.dat"
+    path.write_text("20250101 000000 120.001 100 20\n20250101 000100 138.001 112 26\n")
+    replay = fitted_project.copy()
+    replay.set_correction("c_tide", read_prolet(path, "solid", ocean_loading="replay"))
+    replay.set_correction("c_ocean", read_prolet(path, "ocean"))
+    replay.reprocess()
+    baseline = replay.estimate()
+    drops = replay.drop_contributions
+    seconds = (drops.time - drops.time.min()).dt.total_seconds().to_numpy()
+    np.testing.assert_allclose(drops.c_tide, -10 - 0.02 * seconds, atol=1e-13, rtol=0)
+    np.testing.assert_allclose(drops.c_ocean, -2 - 0.01 * seconds, atol=1e-13, rtol=0)
+
+    # Hold the original weights fixed before repeating screening and weighting.
+    fixed = -np.dot(drops.weight, drops.c_ocean)
+    embedded = replay.copy()
+    embedded.del_correction("c_ocean")
+    embedded.set_correction(
+        "c_tide", read_prolet(path, "solid", ocean_loading="embedded")
+    )
+    embedded.reprocess()
+    revised = embedded.estimate()
+    assert baseline.drop_ids == revised.drop_ids
+    updated = embedded.drop_contributions
+    assert updated.id.tolist() == drops.id.tolist()
+    np.testing.assert_array_equal(updated.g, drops.g)
+    np.testing.assert_allclose(
+        updated.g_result - drops.g_result, -drops.c_ocean, atol=2e-7, rtol=0
+    )
+    reweight = (updated.weight - drops.weight) @ (
+        updated.g_result - drops.g_result.mean()
+    )
+    delta = revised.compare(baseline)
+    # Allow several binary64 rounding steps at absolute gravity near 1e9 µGal.
+    assert delta.gravity.nominal.m_as(u.uGal) == pytest.approx(
+        fixed + reweight, abs=6e-7
+    )
+    assert "c_ocean" in delta.uncertainty_budget.missing
+    with pytest.raises(ValueError, match="Unknown"):
+        revised.gravity.covariance(baseline.gravity)
+    cross = revised.gravity.covariance(baseline.gravity, known_only=True).m_as(
+        u.uGal**2
+    )
+    assert cross > 0
+    original_variance = baseline.uncertainty_budget.known_std.m_as(u.uGal) ** 2
+    revised_variance = revised.uncertainty_budget.known_std.m_as(u.uGal) ** 2
+    assert delta.uncertainty_budget.known_std.m_as(u.uGal) ** 2 == pytest.approx(
+        original_variance + revised_variance - 2 * cross, abs=1e-14
+    )
+
+
+def test_interpolated_body_retains_ocean_restriction(tide_file, drops):
+    project = GABLProject(data=drops)
+    body = read_prolet(tide_file, "solid", ocean_loading="embedded")
+    project.set_correction("c_tide", project.interpolate_from_ts(body))
+
+    with pytest.raises(ValueError, match="ocean loading"):
+        project.set_correction("c_ocean", -2.0)

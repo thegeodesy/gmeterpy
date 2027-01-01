@@ -225,6 +225,7 @@ def predict(time, latitude_deg, longitude_deg, height_m, *, earth_orientation="f
         inputs = worker.inputs.copy()
 
     return periodic + permanent, {
+        "effect": "solid_earth_tide",
         "model": "pygtide",
         "version": pygtide.__version__,
         "potential": "KSM03",

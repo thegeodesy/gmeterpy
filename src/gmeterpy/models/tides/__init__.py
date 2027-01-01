@@ -65,7 +65,8 @@ def solid_earth_tide(
         correction. An array gives one value per epoch in the original order,
         including repetitions.
 
-        ``correction.metadata`` contains the station coordinates, model
+        ``correction.metadata`` identifies the effect as ``solid_earth_tide``
+        and contains the station coordinates, model
         version, tide convention, IERS release and coverage, SHA-256
         checksums of the input files and a list of prediction blocks.
         The Earth orientation status reports the least certain UT1 data

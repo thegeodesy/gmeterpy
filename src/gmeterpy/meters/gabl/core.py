@@ -184,6 +184,13 @@ def _check_station(data):
             raise ValueError(f"Expected one finite GABL station {label} for all drops")
 
 
+def _solid_tide(metadata):
+    # Older PyGTide measurements predate the explicit effect tag.
+    return metadata.get("effect") == "solid_earth_tide" or (
+        metadata.get("model") == "pygtide" and "tide_system" in metadata
+    )
+
+
 def _is_prolet(source):
     return isinstance(source, pd.Series) and "prolet" in source.attrs
 
@@ -224,7 +231,13 @@ def _check_tide_sources(terms, epochs, *, complete=False):
         _check_prolet_coverage(source, epochs)
         record = _prolet_source(source)
         if record is None:
-            if name not in ("c_tide", "c_ocean"):
+            # Editing a grid invalidates its digest, but cannot turn BODY
+            # into an independent ocean correction or vice versa.
+            origin = source.attrs["prolet"]
+            component = origin.get("component") if isinstance(origin, dict) else None
+            if component not in ("body", "body_ocean", "ocean") or name != (
+                "c_ocean" if component == "ocean" else "c_tide"
+            ):
                 raise ValueError("Cannot register edited PROLET samples under an alias")
             if name == "c_tide" and "c_ocean" in terms:
                 raise ValueError("Cannot verify ocean loading in edited PROLET samples")
@@ -755,21 +768,30 @@ class GABLProject(Readings):
         source, _ = self._corrections.get("c_polar", (None, {}))
         return source is corrections.polar_motion
 
+    def _tidal_column(self, value):
+        """Recognise a named copy even when pandas dropped the metadata."""
+        if not isinstance(value, pd.Series) or _is_prolet(value):
+            return False
+        key = value.name
+        if key not in self.data:
+            return False
+        metadata = self._column_meta.get(key) or {}
+        tidal = (
+            key in ("c_tide", "c_ocean")
+            or "prolet" in metadata
+            or _solid_tide(metadata)
+            or metadata.get("effect") == "ocean_tide_loading"
+        )
+        return tidal and value.equals(self.data[key])
+
     def _bind_tide_columns(self, changed):
         """Restore the original grid when reactivating an interpolated column."""
         rebound = {}
         for name in changed & self.corrections.keys():
             source, _ = self.corrections[name]
-            # Selecting a DataFrame column loses the original Series.attrs.
-            # Match the named column, its epochs and its values together.
-            if (
-                isinstance(source, pd.Series)
-                and source.name in ("c_tide", "c_ocean")
-                and source.name in self.data
-                and source.equals(self.data[source.name])
-                and not _is_prolet(source)
-            ):
+            if self._tidal_column(source):
                 source = source.name
+                self._corrections[name] = (source, {})
 
             if not isinstance(source, str) or source not in ("c_tide", "c_ocean"):
                 continue
@@ -829,6 +851,8 @@ class GABLProject(Readings):
         metadata = self._column_meta.get(name) or {}
         if "prolet" in metadata:
             raise ValueError("Register the PROLET series directly with set_correction")
+        if _solid_tide(metadata) and name != "c_tide":
+            raise ValueError("Register the solid Earth tide as c_tide")
         if metadata.get("effect") == "ocean_tide_loading" and name != "c_ocean":
             raise ValueError("Register ocean loading as c_ocean")
 
@@ -870,7 +894,10 @@ class GABLProject(Readings):
                     ts = ts.tz_localize("UTC")
                 ts = ts.tz_convert(self.index.tz)
 
-        return super().interpolate_from_ts(ts)
+        result = super().interpolate_from_ts(ts)
+        if _is_prolet(ts):
+            result.attrs["prolet"] = ts.attrs["prolet"].copy()
+        return result
 
     def _inputs(self, name):
         inputs = super()._inputs(name)
@@ -908,6 +935,8 @@ class GABLProject(Readings):
             raise ValueError("Register polar motion as c_polar")
 
         result = super()._evaluate_model(name, source, kwargs)
+        if self._tidal_column(result):
+            raise ValueError("Register tidal columns directly as c_tide or c_ocean")
         if _is_prolet(result):
             raise ValueError("Register the PROLET series directly with set_correction")
         if isinstance(result, corrections.PolarMotion):
