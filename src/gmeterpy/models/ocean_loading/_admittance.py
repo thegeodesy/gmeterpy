@@ -7,6 +7,9 @@ from io import BytesIO
 
 import erfa
 import numpy as np
+from thegeodesy import u
+from thegeodesy.celestial import tidal_arguments
+from thegeodesy.earth import expand_admittance, synthesise_constituents
 
 from ._harmonics import MAJOR
 
@@ -38,15 +41,6 @@ def resolve_admittance(constituents, mode):
     return mode
 
 
-def _angles(ut1, tt):
-    """Greenwich arguments in degrees, with the negative lunar node of HW95."""
-    from pyTMD.astro import mean_longitudes
-
-    s, h, p, node, peri = mean_longitudes(tt, method="ASTRO5")
-    tau = 360 * (ut1 % 1) - s + h
-    return np.column_stack((tau, s, h, p, -node, peri))
-
-
 @lru_cache(maxsize=1)
 def _catalogue(raw):
     """Combine HW95 potential heights in metres before selecting the lines."""
@@ -66,23 +60,14 @@ def _catalogue(raw):
     # the order and date range of the query. No angle wraps in this half day
     # centred on J2000. The phases themselves use the observation epochs.
     days = erfa.DJM00 + np.array([-0.25, 0.25])
-    start, end = _angles(days, days)
+    start, end = np.rad2deg(tidal_arguments(days, days))
     frequencies = codes @ ((end - start) / 0.5)
     return codes, heights[keep], frequencies, sha256(raw).hexdigest()
 
 
-def _interpolate(x, y, frequencies):
-    """Interpolate complex admittance within a band, holding both ends flat."""
-    from scipy.interpolate import CubicSpline
-
-    if x.size <= 3:
-        return np.interp(frequencies, x, y)
-
-    # Each endpoint slope is the derivative of the parabola through
-    # its nearest three (unequally spaced) admittances.
-    slopes = np.gradient(y, x, edge_order=2)
-    spline = CubicSpline(x, y, bc_type=((1, slopes[0]), (1, slopes[-1])))
-    return spline(np.clip(frequencies, x[0], x[-1]))
+def _line_names(codes):
+    """Identify each HW95 line by its six signed multipliers."""
+    return tuple(",".join(map(str, code)) for code in codes)
 
 
 def _expand(harmonics, mode):
@@ -100,41 +85,42 @@ def _expand(harmonics, mode):
     given = dict(zip(names, harmonics.coefficients_uGal, strict=True))
     values = np.array([given[name] for name in waves], dtype=complex)
     arguments = coefficients_table([name.lower() for name in waves], corrections="FES")
-    index = {tuple(code): i for i, code in enumerate(codes)}
-    knots = np.array([index[tuple(code)] for code in arguments[:6].T])
-
-    species = codes[:, 0]
-    admittance = values / np.abs(heights[knots])
-    response = np.empty(len(codes), dtype=complex)
-    for band in np.unique(species):
-        selected = species == band
-        anchors = species[knots] == band
-        x = frequencies[knots[anchors]]
-        order = np.argsort(x)
-        response[selected] = _interpolate(
-            x[order], admittance[anchors][order], frequencies[selected]
-        )
-
-    # Convert signed Cartwright-Tayler heights to the Greenwich phase
-    # convention. Agnew (2008) explains the long-period sign reversal.
-    phase = np.array([-1, 1j, 1])[species]
-    coefficients = response * heights * phase
-    coefficients[knots] = values * (1j ** arguments[6])
-    return codes, coefficients, digest
+    # HW95 has signed potential heights. Inferred waves carry offsets
+    # of 90, 0 and 180 degrees in the three respective bands. Supplied
+    # anchors retain their individual Greenwich offsets instead.
+    rules = {1: ("cubic", 1), 2: ("cubic", 0)}
+    if mode == "full":
+        rules[0] = ("linear", 2)
+    coefficients = expand_admittance(
+        values * u.uGal,
+        lines=_line_names(codes),
+        frequencies=frequencies,
+        heights=heights * u.m,
+        bands=codes[:, 0],
+        anchors=_line_names(arguments[:6].T.astype(int)),
+        offsets=arguments[6].astype(int),
+        rules=rules,
+    )
+    return codes, coefficients.magnitude, digest
 
 
 def predict(ut1, tt, harmonics, mode):
     """Sum the expanded bands in µGal, with nodal satellites already present."""
     codes, coefficients, digest = _expand(harmonics, mode)
-    values = np.empty_like(ut1)
+    lines = _line_names(codes)
+    values = np.empty(len(ut1), dtype=float)
 
-    # Bound the epoch-by-line matrix for long records. The additive
-    # correction is minus the real part of the complex gravity effect.
+    # Bound the epoch-by-line matrix. Bare arguments already include
+    # the negative lunar node. Apply the correction sign exactly once.
     for start in range(0, len(ut1), 2048):
         rows = slice(start, start + 2048)
-        phase = np.deg2rad(_angles(ut1[rows], tt[rows]) @ codes.T)
-        values[rows] = (
-            np.sin(phase) @ coefficients.imag - np.cos(phase) @ coefficients.real
+        angles = tidal_arguments(ut1[rows], tt[rows])
+        downward = synthesise_constituents(
+            coefficients * u.uGal,
+            np.exp(1j * (angles @ codes.T)),
+            waves=lines,
+            phasor_waves=lines,
         )
+        values[rows] = -downward.magnitude
 
     return values, len(codes), digest

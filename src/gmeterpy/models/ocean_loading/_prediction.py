@@ -147,7 +147,9 @@ def ocean_loading(time, harmonics, *, earth_orientation="final", admittance="off
     unexpanded waves is independent of the ocean atlas.
 
     Admittance interpolation [2]_, [3]_ uses the degree-two Hartmann and
-    Wenzel potential [4]_ from pyTMD. Sum signed heights at identical
+    Wenzel potential [4]_ and anchor multipliers from pyTMD. The
+    thegeodesy package computes the arguments, interpolates the
+    admittances and sums the expanded lines. Sum signed heights at identical
     arguments, omit the permanent term and retain magnitudes of at least
     0.05 mm. Interpolate the real and imaginary parts of z divided by the
     absolute potential height separately in each frequency band. Use
@@ -235,10 +237,7 @@ def ocean_loading(time, harmonics, *, earth_orientation="final", admittance="off
     predictors = []
     if admittance != "off":
         predictors.append("pyTMD " + version("pyTMD"))
-    if admittance == "off" or (
-        admittance == "short" and any(w not in MAJOR for w in harmonics.constituents)
-    ):
-        predictors.append("thegeodesy " + geodesy_version)
+    predictors.append("thegeodesy " + geodesy_version)
 
     metadata = {
         "effect": "ocean_tide_loading",
