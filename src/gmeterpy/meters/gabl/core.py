@@ -21,6 +21,7 @@ from gmeterpy.meters.freefall import (
 from gmeterpy.meters.freefall.fsol import LIGHT_SAMPLING
 from gmeterpy.meters.gabl import _review, corrections, processing
 from gmeterpy.meters.gabl._andrews import AndrewsSessions, fit_sessions
+from gmeterpy.meters.gabl._andrews_occupation import AndrewsOccupation, combine_sessions
 from gmeterpy.meters.gabl._height import HeightTransfer
 from gmeterpy.meters.gabl._pressure import ATMOSPHERE, drop_order, revise_pressure
 from gmeterpy.meters.gabl._provenance import write_ocean_report
@@ -1423,6 +1424,61 @@ class GABLProject(Readings):
         981000001.0
         """
         return fit_sessions(self)
+
+    def andrews_occupation(self, inputs=None) -> AndrewsOccupation:
+        """Combine robust session estimates into one balanced occupation.
+
+        Parameters
+        ----------
+        inputs : UncertaintyInputs, optional
+            Calibration and model errors for fitted drops, as in `estimate`.
+            Missing sources remain unknown. For a table without trajectory
+            fits, omit this argument. Only sampling precision is then available.
+
+        Returns
+        -------
+        AndrewsOccupation
+            Detached results for downward gravity in µGal. Without a
+            `transfer` these refer to the original effective heights,
+            which can differ between drops. A prior transfer applies to
+            each drop before the robust fit.
+
+        Raises
+        ------
+        ValueError
+            For unpaired azimuths, invalid session fits, a non-unique
+            linearisation or inconsistent calibration or height inputs.
+        TypeError
+            If inputs are not an UncertaintyInputs instance.
+
+        Notes
+        -----
+        Fit as in `andrews_sessions`. Assume independent session sampling
+        errors. Weight repeat sessions by inverse squared H1 error within
+        each azimuth. Average the two sides of each opposing pair equally,
+        then give each complete pair equal weight. This cancels additive
+        effects that reverse sign across a pair. The statistical error
+        excludes drift and excess scatter between sessions.
+
+        Propagate physical sources at fixed session combination weights
+        through the local Andrews fit including its residual scale.
+        The two uncertainty estimates can overlap through drop noise.
+        Do not add them in quadrature.
+
+        Examples
+        --------
+        >>> import pandas as pd
+        >>> rows = pd.DataFrame(
+        ...     dict(seance=["A"] * 3 + ["B"] * 3, azimuth=list("nnnsss"),
+        ...          series=1, nn=[1, 2, 3] * 2, accepted=True,
+        ...          g=[99., 100., 101., 103., 104., 105.]),
+        ...     index=pd.date_range("2025-01-01", periods=6, freq="10s"),
+        ... )
+        >>> result = GABLProject(data=rows).andrews_occupation()
+        >>> float(result.gravity.nominal.m_as(u.uGal))
+        102.0
+        """
+        return combine_sessions(self, inputs)
 
     @property
     def drop_review(self) -> pd.DataFrame:

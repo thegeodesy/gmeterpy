@@ -211,6 +211,7 @@ def process_project(
     reject_by="series",
     mean_by="series",
     andrews_sessions=False,
+    andrews_occupation=False,
     drop_model="OLS",
     light_sampling=None,
     progress=False,
@@ -218,9 +219,9 @@ def process_project(
 ):
     """Reduce one directory of GABL sessions to a gravity estimate in memory.
 
-    Fit the binary drops, apply the selected corrections, screen corrected
-    gravity and combine group means. The returned project retains the
-    rejected drops as well as the observations used for the estimate.
+    Fit the binary drops and apply the selected corrections. By default,
+    screen corrected gravity and combine group means. Either Andrews
+    option fits corrected drops directly before automatic screening.
 
     Parameters
     ----------
@@ -295,9 +296,14 @@ def process_project(
         Independent grouping for screening and averaging. Both default
         to series within each session and azimuth.
     andrews_sessions : bool, optional
-        With True, fit Andrews' wave to each session before any automatic
-        screening. Use the default sigma, reject_by and mean_by settings,
-        which apply only to the ordinary occupation (default False).
+        Fit Andrews' wave to each session separately (default False).
+        Both Andrews options bypass automatic screening and require the
+        default ``sigma``, ``reject_by`` and ``mean_by`` settings.
+    andrews_occupation : bool, optional
+        Combine Andrews session estimates from opposing azimuths into
+        one occupation (default False). Leave ``andrews_sessions`` false.
+        For custom calibration inputs, call `GABLProject.andrews_occupation`
+        on a fitted project.
     drop_model : {"OLS", "RLM"}, optional
         Fit each trajectory by ordinary least squares (default) or
         robust linear regression.
@@ -314,10 +320,12 @@ def process_project(
 
     Returns
     -------
-    GABLProject or AndrewsSessions
+    GABLProject, AndrewsSessions or AndrewsOccupation
         With ``andrews_sessions=True``, return the session statistics and
-        drop weights from `GABLProject.andrews_sessions`. Otherwise return
-        the processed project described below.
+        drop weights from `GABLProject.andrews_sessions`. With
+        ``andrews_occupation=True``, return `GABLProject.andrews_occupation`
+        results including the occupation weights and uncertainty estimates.
+        Otherwise return the processed project described below.
 
         ``data`` contains one row per drop indexed by UTC, with signed
         corrections, downward-positive gravity in µGal and acceptance
@@ -346,10 +354,14 @@ def process_project(
 
     PROLET supplies downward effects. BLQ gravity is positive upward with
     Greenwich phase lags. Both are converted to additive corrections
-    before screening. See `process_occupation` for the weighting of groups
-    and opposing azimuths. No reports or plots are written and the working
-    directory is unchanged. Both polar models use the installed IERS
-    files without downloading updates or extrapolating coordinates.
+    before screening. See `process_occupation` for the default weighting
+    of groups and opposing azimuths. For a robust occupation, sessions
+    within an azimuth receive inverse H1 variance weights. Opposing
+    azimuths and complete pairs receive equal weights.
+
+    No reports or plots are written and the working directory is unchanged.
+    Both polar models use the installed IERS files without downloading
+    updates or extrapolating coordinates.
 
     Examples
     --------
@@ -413,11 +425,15 @@ def process_project(
 
     if not isinstance(andrews_sessions, bool):
         raise ValueError("andrews_sessions must be a boolean")
-    if andrews_sessions and (
+    if not isinstance(andrews_occupation, bool):
+        raise ValueError("andrews_occupation must be a boolean")
+    if andrews_sessions and andrews_occupation:
+        raise ValueError("Choose either andrews_sessions or andrews_occupation")
+    if (andrews_sessions or andrews_occupation) and (
         sigma != 3.0 or reject_by != "series" or mean_by != "series"
     ):
         raise ValueError(
-            "Andrews sessions cannot use custom sigma, reject_by or mean_by"
+            "Andrews sessions and occupations cannot use custom sigma, reject_by or mean_by"
         )
 
     if not math.isfinite(sigma) or sigma <= 0:
@@ -536,6 +552,8 @@ def process_project(
 
     if andrews_sessions:
         return project.andrews_sessions()
+    if andrews_occupation:
+        return project.andrews_occupation()
 
     project.reprocess(sigma=sigma, reject_by=reject_by, mean_by=mean_by)
 
