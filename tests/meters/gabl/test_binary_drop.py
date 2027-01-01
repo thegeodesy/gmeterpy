@@ -1974,3 +1974,73 @@ def test_cli_blq_preserves_the_station_check_across_sessions(tmp_path, capsys):
     assert error.value.code == 2
     assert "one GABL station" in capsys.readouterr().err
     assert not (tmp_path / "final.txt").exists()
+
+
+def test_pressure_units_in_occupation(tmp_path):
+    write_series(tmp_path)
+    tide = tmp_path / "tide.dat"
+    tide.write_text("20250101 120000 400 100 20\n20250101 121500 400 100 20\n")
+    settings = dict(tide=tide, prolet_ocean="embedded")
+    legacy = process_project(tmp_path, **settings)
+    factor = 0.3 * u.uGal / u.hPa
+    project = process_project(tmp_path, baro_factor=factor, **settings)
+    revised = legacy.revise_pressure(baro_factor=factor)
+
+    # Independent pressure in hPa at the session elevation of 250 m.
+    reference = 1013.25 * (1 - 0.0065 * 250 / 288.15) ** 5.2559
+    observed = legacy.data.pres * 1.33322387415
+    expected = 0.3 * (observed - reference)
+    np.testing.assert_array_equal(project.data.pres, legacy.data.pres)
+    # Allow rounding in the pressure subtraction and conversions.
+    np.testing.assert_allclose(project.data.c_atm, expected, atol=2e-12, rtol=0)
+    np.testing.assert_allclose(
+        legacy.data.c_atm, expected / 1.33322387415, atol=2e-12, rtol=0
+    )
+    pd.testing.assert_frame_equal(
+        project.occupation.final, revised.occupation.final, check_exact=True
+    )
+    assert project.estimate().drop_ids == revised.estimate().drop_ids
+
+
+@pytest.mark.parametrize(
+    "factor",
+    [
+        True,
+        np.nan,
+        np.inf,
+        u.Quantity(np.ma.array(0.4, mask=True), u.uGal / u.hPa),
+        u.Quantity(np.array(True), u.uGal / u.hPa),
+        1 * u.m,
+        [0.3] * u.uGal / u.hPa,
+    ],
+)
+def test_invalid_pressure_factor_before_loading(tmp_path, factor):
+    with pytest.raises(ValueError, match="baro_factor"):
+        process_project(tmp_path, tide_model="pygtide", baro_factor=factor)
+
+
+def test_pressure_unit_overrides(tmp_path):
+    config = tmp_path / "settings.ini"
+    config.write_text("[ProjectParams]\nbaro_factor = 0.3uGal/hPa\n")
+    args = ["data", "-c", str(config)]
+    assert gabl._parse_args(args)[1].baro_factor == 0.3 * u.uGal / u.hPa
+    for text in ("0.4", "0.4uGal/mmHg"):
+        value = gabl._parse_args([*args, "--baro-factor", text])[1].baro_factor
+        assert value == (0.4 if text == "0.4" else 0.4 * u.uGal / u.mmHg)
+    with pytest.raises(SystemExit):
+        gabl._parse_args([*args, "--baro-factor", "0.3hPa"])
+
+
+def test_narrow_pressure_coefficient(tmp_path):
+    write_series(tmp_path)
+    tide = tmp_path / "tide.dat"
+    tide.write_text("20250101 120000 400 100 20\n20250101 121500 400 100 20\n")
+    value = np.float16(1e-6)
+    factor = u.Quantity(value, u.m / u.s**2 / u.hPa)
+    project = process_project(
+        tmp_path, tide=tide, prolet_ocean="embedded", baro_factor=factor
+    )
+
+    # The conversion scale alone exceeds the binary16 range.
+    expected = float(value) * 1e8 * 1.33322387415
+    np.testing.assert_allclose(project.data.baro_factor, expected, rtol=1e-14, atol=0)

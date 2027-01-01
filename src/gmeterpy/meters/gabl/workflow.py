@@ -1,8 +1,10 @@
 """Process a GABL occupation from binary drops through the final estimate."""
 
 import math
+from numbers import Real
 from pathlib import Path
 
+import numpy as np
 from thegeodesy import u
 
 from gmeterpy.io import read_blq, read_prolet
@@ -16,6 +18,7 @@ from gmeterpy.models.ocean_loading._admittance import (
 from gmeterpy.models.polar_motion import get_polar_motion
 
 from . import corrections
+from ._pressure import FACTOR
 from .core import GROUPS, GABLProject
 
 _IERS = ("final", "rapid", "predicted")
@@ -240,8 +243,13 @@ def process_project(
     timezone : float, optional
         Instrument time minus UTC in hours (default 0). This finite
         offset is subtracted from each recorded drop time.
-    baro_factor : float, optional
-        Barometric admittance in µGal/mmHg (default 0.3).
+    baro_factor : float or pint.Quantity, optional
+        Finite signed scalar multiplying observed minus normal pressure.
+        Bare numbers use µGal/mmHg (default 0.3). To use 0.3 µGal/hPa,
+        pass ``0.3 * u.uGal / u.hPa`` with ``u`` from thegeodesy.
+        This gives about 0.39997 µGal/mmHg. The readings are unchanged.
+        Use `GABLProject.revise_pressure` for calibrated observations
+        or a coefficient with uncertainty.
     tide : str or path-like, optional
         UTC PROLET file covering all drops. Required for PROLET BODY.
         With PyGTide only the Ocean column is used.
@@ -375,6 +383,25 @@ def process_project(
     if ocean_blq is not None:
         ocean_blq = Path(ocean_blq)
 
+    if isinstance(baro_factor, u.Quantity):
+        if baro_factor.ndim or not baro_factor.is_compatible_with(FACTOR):
+            raise ValueError(
+                "Expected a scalar baro_factor in acceleration per pressure"
+            )
+        # Convert in binary64 even when the input uses a narrow dtype.
+        magnitude = baro_factor.magnitude
+        if np.ma.is_masked(magnitude) or magnitude.dtype.kind not in "iuf":
+            raise ValueError("Expected a real scalar baro_factor")
+        baro_factor = float(
+            u.Quantity(float(magnitude), baro_factor.units).m_as(FACTOR)
+        )
+    if (
+        isinstance(baro_factor, bool)
+        or not isinstance(baro_factor, Real)
+        or not math.isfinite(baro_factor)
+    ):
+        raise ValueError("Expected a finite scalar baro_factor")
+
     if not math.isfinite(sigma) or sigma <= 0:
         raise ValueError("--sigma must be finite and positive")
 
@@ -426,7 +453,7 @@ def process_project(
             ocean_admittance,
         )
 
-    meta = {"sid": station_id, "baro_factor": baro_factor}
+    meta = {"sid": station_id, "baro_factor": float(baro_factor)}
     # Preserve session labels for the single-station check unless overridden.
     if station:
         meta["station"] = station

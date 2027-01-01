@@ -9,6 +9,8 @@ import sys
 from contextlib import chdir
 from pathlib import Path
 
+from thegeodesy import u
+
 from gmeterpy.meters.gabl import process_project
 from gmeterpy.meters.gabl.workflow import CHOICES, GROUPS
 
@@ -30,6 +32,14 @@ def _config_defaults(path):
     if "timedelta" in defaults:
         defaults.setdefault("timezone", defaults.pop("timedelta"))
     return defaults
+
+
+def _baro_factor(text):
+    """Keep the coefficient and its unit together across INI overrides."""
+    for suffix, pressure in (("uGal/hPa", u.hPa), ("uGal/mmHg", u.mmHg)):
+        if text.endswith(suffix):
+            return float(text.removesuffix(suffix)) * u.uGal / pressure
+    return float(text)
 
 
 def _parse_args(argv):
@@ -87,9 +97,11 @@ values. Predicted also permits forecasts.""",
     )
     station.add_argument(
         "--baro-factor",
-        type=float,
+        type=_baro_factor,
         default=0.3,
-        help="barometric admittance in µGal/mmHg (default 0.3)",
+        help="signed barometric admittance, e.g. 0.3uGal/hPa or 0.4uGal/mmHg "
+        "(bare numbers in µGal/mmHg, default 0.3). For negative values use "
+        "--baro-factor=-0.3uGal/hPa",
     )
 
     parser.add_argument("--meter-type", default="GBL-M", help="gravimeter type")
