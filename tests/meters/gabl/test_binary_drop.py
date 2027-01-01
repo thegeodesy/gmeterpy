@@ -2044,3 +2044,45 @@ def test_narrow_pressure_coefficient(tmp_path):
     # The conversion scale alone exceeds the binary16 range.
     expected = float(value) * 1e8 * 1.33322387415
     np.testing.assert_allclose(project.data.baro_factor, expected, rtol=1e-14, atol=0)
+
+
+def test_andrews_session_reports(tmp_path, monkeypatch):
+    data = tmp_path / "data"
+    write_series(data)
+    tide = tmp_path / "tide.dat"
+    tide.write_text("20250101 120000 400 100 20\n20250101 121500 400 100 20\n")
+
+    def forbid_occupation(*args, **kwargs):
+        pytest.fail("Andrews sessions must bypass clipping and occupation averaging")
+
+    monkeypatch.setattr(GABLProject, "reprocess", forbid_occupation)
+    result = process_project(
+        data, tide=tide, prolet_ocean="embedded", andrews_sessions=True
+    )
+    assert result.summary.used.item() == 80
+    assert result.summary.drops.item() < 80
+
+    config = tmp_path / "gabl.ini"
+    config.write_text(
+        "[ProjectParams]\ntide = tide.dat\nprolet_ocean = embedded\nandrews_sessions = yes\n"
+    )
+    args = [str(data), "-c", str(config)]
+    with pytest.raises(SystemExit, match="2"):
+        gabl.main([*args, "--plot-residuals"])
+    assert not gabl._parse_args([*args, "--no-andrews-sessions"])[1].andrews_sessions
+    gabl.main(args)
+
+    assert not (data / "final.txt").exists()
+    summary = pd.read_csv(data / "andrews_sessions.csv", index_col="seance")
+    drops = pd.read_csv(data / "andrews_drops.csv", parse_dates=["time"])
+    pd.testing.assert_frame_equal(summary, result.summary, rtol=0, atol=2e-7)
+    pd.testing.assert_frame_equal(
+        drops, result.drops, rtol=0, atol=2e-7, check_dtype=False
+    )
+    report = json.loads((data / "andrews_ocean_loading.json").read_text())
+    assert report["body_tide"]["ocean_loading"] == "embedded"
+    for name in ("andrews_sessions.csv", "andrews_drops.csv"):
+        assert (
+            report["reports_sha256"][name]
+            == sha256((data / name).read_bytes()).hexdigest()
+        )

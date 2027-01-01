@@ -210,6 +210,7 @@ def process_project(
     sigma=3.0,
     reject_by="series",
     mean_by="series",
+    andrews_sessions=False,
     drop_model="OLS",
     light_sampling=None,
     progress=False,
@@ -293,6 +294,10 @@ def process_project(
     reject_by, mean_by : {"series", "seance", "azimuth"}, optional
         Independent grouping for screening and averaging. Both default
         to series within each session and azimuth.
+    andrews_sessions : bool, optional
+        With True, fit Andrews' wave to each session before any automatic
+        screening. Use the default sigma, reject_by and mean_by settings,
+        which apply only to the ordinary occupation (default False).
     drop_model : {"OLS", "RLM"}, optional
         Fit each trajectory by ordinary least squares (default) or
         robust linear regression.
@@ -309,7 +314,11 @@ def process_project(
 
     Returns
     -------
-    GABLProject
+    GABLProject or AndrewsSessions
+        With ``andrews_sessions=True``, return the session statistics and
+        drop weights from `GABLProject.andrews_sessions`. Otherwise return
+        the processed project described below.
+
         ``data`` contains one row per drop indexed by UTC, with signed
         corrections, downward-positive gravity in µGal and acceptance
         flags. ``inventory`` links all drops, including rejections, to
@@ -401,6 +410,15 @@ def process_project(
         or not math.isfinite(baro_factor)
     ):
         raise ValueError("Expected a finite scalar baro_factor")
+
+    if not isinstance(andrews_sessions, bool):
+        raise ValueError("andrews_sessions must be a boolean")
+    if andrews_sessions and (
+        sigma != 3.0 or reject_by != "series" or mean_by != "series"
+    ):
+        raise ValueError(
+            "Andrews sessions cannot use custom sigma, reject_by or mean_by"
+        )
 
     if not math.isfinite(sigma) or sigma <= 0:
         raise ValueError("--sigma must be finite and positive")
@@ -515,6 +533,9 @@ def process_project(
     if notify is not None:
         for note in _source_notes(project):
             notify(note)
+
+    if andrews_sessions:
+        return project.andrews_sessions()
 
     project.reprocess(sigma=sigma, reject_by=reject_by, mean_by=mean_by)
 
