@@ -223,7 +223,15 @@ def test_precomputed_loading_cannot_be_added_twice(project):
     project.add_quantity_column("preview", prediction)
     before = project.data.copy()
 
-    for source in (prediction, scalar, "preview", lambda: prediction):
+    for source in (
+        prediction,
+        scalar,
+        "preview",
+        project.data.preview.copy(),
+        lambda: project.data.preview,
+        lambda: project.data.c_ocean,
+        lambda: prediction,
+    ):
         with pytest.raises(ValueError, match="c_ocean"):
             project.set_correction("c_extra", source)
 
@@ -492,3 +500,27 @@ def test_forecasts_require_separate_opt_ins(project):
         meta = project.metadata(name)
         assert meta["earth_orientation"]["status"] == "predicted"
         assert "iers_a" in meta["inputs_sha256"]
+
+
+def test_solid_tide_cannot_be_counted_twice(project):
+    prediction = solid_earth_tide(project.time, 48 * u.deg, 15 * u.deg, 280 * u.m)
+    assert prediction.metadata["effect"] == "solid_earth_tide"
+    legacy = Measurement(prediction.quantity, prediction.metadata)
+    legacy.metadata.pop("effect")
+    project.set_correction("c_tide", prediction)
+    project.add_quantity_column("preview", prediction)
+    before = project.data.copy()
+
+    for source in (
+        prediction,
+        legacy,
+        "preview",
+        project.data.preview.copy(),
+        lambda: project.data.preview,
+        lambda: project.data.c_tide,
+        lambda: prediction,
+    ):
+        with pytest.raises(ValueError, match="c_tide"):
+            project.set_correction("c_extra", source)
+        pd.testing.assert_frame_equal(project.data, before)
+        assert "c_extra" not in project.corrections
