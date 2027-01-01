@@ -10,6 +10,7 @@ from math import isfinite, radians
 from pathlib import Path
 
 import numpy as np
+from thegeodesy.analysis.constituents import fit_constituents
 from thegeodesy.referencing import Epoch
 
 from .._iers import installed_orientation
@@ -73,7 +74,27 @@ def _constants(rows):
     return heights
 
 
-def _fit_levels(rows):
+def _solve(reduced):
+    """Recover complex coefficients from the streamed augmented QR factor.
+
+    Left orthogonal reduction preserves the least-squares objective and
+    singular values. Restore the complex columns from [Re(z), -Im(z)].
+    Only use coefficients and rank here. The reduced row count cannot
+    supply the residual degrees of freedom of the original record.
+    """
+    real, negative_imag = np.split(reduced[:, 2:-1], 2, axis=1)
+    fit = fit_constituents(
+        reduced[:, -1],
+        real - 1j * negative_imag,
+        nuisance=reduced[:, :2],
+        rtol=1e-3,
+    )
+    if fit.rank < reduced.shape[1] - 1:
+        raise ValueError("Gauge sampling cannot separate the fitted constituents")
+    return fit.coefficients
+
+
+def _fit_levels(rows, *, block_size=8192):
     """Fit a mean, linear trend and 31 tide constituents to UTC observations.
 
     Reduce the augmented least-squares system by QR in blocks. This keeps
@@ -85,7 +106,7 @@ def _fit_levels(rows):
     start = last = None
     count = 0
 
-    for block in batched(rows, 8192):
+    for block in batched(rows, block_size):
         if any(
             len(row) != 2 or "T" not in row[0] or not row[0].endswith("Z")
             for row in block
@@ -134,15 +155,7 @@ def _fit_levels(rows):
     if start is None or last.mjd - start.mjd < 365:
         raise ValueError("Gauge observations must span at least 365 days")
 
-    # A long record alone cannot prevent aliasing. Reject any design
-    # with a singular value below one thousandth of the largest.
-    design = reduced[:, :-1]
-    solution, _, rank, _ = np.linalg.lstsq(design, reduced[:, -1], rcond=1e-3)
-    if rank < design.shape[1]:
-        raise ValueError("Gauge sampling cannot separate the fitted constituents")
-
-    real, imag = np.split(solution[2:], 2)
-    coefficients = dict(zip(_FIT, real + 1j * imag, strict=True))
+    coefficients = dict(zip(_FIT, _solve(reduced), strict=True))
     description = (
         f"31-wave gauge fit with final IERS B and FES nodal factors, "
         f"{count} levels from {start.isoformat()} to {last.isoformat()} UTC"
